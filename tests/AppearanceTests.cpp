@@ -1,0 +1,385 @@
+#include "TestSupport.h"
+#include "Aperture.h"
+#include "WindowPolicy.h"
+#include "WindowCoverage.h"
+#include "Environment.h"
+#include "ShadowPolicy.h"
+#include "EffectAnimation.h"
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+using namespace ws;
+using test::Require;
+namespace
+{
+void CheckEffectAnimation()
+{
+    EffectCurve scroll{8, 0, 0, 2, .5f, 1, {0, 1, 2}};
+    Require(std::abs(scroll.Value(.25) - .75f) < .0001f,
+            "Authored flame UV curve did not advance between scene ticks");
+    Require(std::abs(scroll.Value(2.25) - .75f) < .0001f, "Flame loop lost its captured phase");
+    scroll.cycle = 1;
+    Require(std::abs(scroll.Value(2) - 1.5f) < .0001f, "Reverse controller failed to reflect at its end");
+    scroll.cycle = 2;
+    Require(scroll.Value(100) == 2, "Clamped controller looped");
+    scroll.cycle = 0;
+    scroll.frequency = -1;
+    Require(std::abs(scroll.Value(1) - 1.5f) < .0001f, "Backwards flame controller did not wrap");
+    RenderParams flame;
+    ApplyEffectCurves({EffectCurve{0, 0, 0, 1, 0, 1, {1, 3}}, EffectCurve{5, 0, 0, 1, 0, 1, {0, 1}},
+                       EffectCurve{6, 0, 0, 1, 0, 1, {0, 2}}},
+                      .25, flame);
+    Require(flame.effect.w == 1.5f && flame.surface.z == .25f && flame.uvTransform.z == .5f,
+            "Authored fire emission/opacity/UV channels were not applied");
+}
+
+void CheckClimateTiming()
+{
+    Require(ParticleWeatherWeight(.1f, false, 128) == 0 && ParticleWeatherWeight(.9f, true, 128) == 0,
+            "Weather particles ignored authored fade thresholds");
+    Require(ParticleWeatherWeight(1, false, 255) == 1 && ParticleWeatherWeight(0, true, 0) == 1 &&
+                ParticleWeatherWeight(.01f, true, 0) == 0,
+            "Degenerate weather fade divided by zero");
+    for (float hour = -48; hour <= 72; hour += 0.125f)
+    {
+        auto w = TimeWeights(hour, {});
+        float sum = 0;
+        for (auto v : w)
+        {
+            Require(v >= 0 && v <= 1, "Invalid time weight");
+            sum += v;
+        }
+        Require(std::abs(sum - 1) < 1e-5f, "Time weights do not sum to one");
+    }
+    Require(TimeWeights(0, {})[3] == 1 && TimeWeights(24, {})[3] == 1, "Midnight wraps incorrectly");
+    Require(TimeWeights(12, {})[1] == 1 && TimeWeights(7, {})[0] == 1 && TimeWeights(19, {})[2] == 1,
+            "Climate color keys do not match time");
+    Require(TimeWeights(8, {8, 10, 20, 22})[3] == 1 && TimeWeights(9, {8, 10, 20, 22})[0] == 1,
+            "Climate sunrise ignored");
+    Require(TimeWeights(12, {20, 1, 3, 2})[1] == 1, "Invalid climate timing was not rejected");
+    Require(Mix({1, 0, 0, 0}, {0, 0, 1, 0}, 0.25f).x == 0.75f, "Weather transition blend incorrect");
+    Require(SameHour(0, 24) && !SameHour(12, 8), "Stale engine sky clock accepted");
+    const float engineBlend[]{.1f, .9f, 0, 0};
+    auto engineWeights = ColorTimeWeights(0, 1, engineBlend, TimeWeights(7, {}));
+    Require(engineWeights[1] == .9f && engineWeights[0] == .1f, "Engine sky color timing ignored");
+    Require(ColorTimeWeights(9, 1, engineBlend, TimeWeights(12, {}))[1] == 1,
+            "Invalid engine color keys accepted");
+}
+
+void CheckSolarPath()
+{
+    // Lighting must evolve without an exterior capture or an active Sky update.
+    for (float h = -48; h < 72; h += .125f)
+    {
+        const auto s = SolarDirection(h, {4, 6, 20, 22});
+        Require(std::abs(s.x * s.x + s.y * s.y + s.z * s.z - 1) < .00001f, "Sun direction is not normalized");
+        const auto wrapped = SolarDirection(h + 24, {4, 6, 20, 22});
+        Require(std::abs(s.z - wrapped.z) < .00001f, "Sun orbit does not repeat across days");
+    }
+    Require(SolarDirection(12, {}).z > .95f && SolarDirection(0, {}).z < -.95f,
+            "Noon/midnight solar elevation incorrect");
+    const auto beforeMidnight = SolarDirection(23.999f, {4, 6, 20, 22}),
+               afterMidnight = SolarDirection(.001f, {4, 6, 20, 22});
+    Require(std::abs(beforeMidnight.z - afterMidnight.z) < .001f,
+            "Non-default climate sun jumps at midnight");
+    const auto anchored = SolarDirection(12, {}, Float4{0, -.6f, .8f, 12}, true);
+    Require(std::abs(anchored.y + .6f) < .00001f && std::abs(anchored.z - .8f) < .00001f,
+            "Observed outdoor sun path was not preserved");
+    auto sunTransform = Mat4::Identity();
+    sunTransform.m[0][3] = 100000000;
+    sunTransform.m[1][3] = -100000000;
+    const auto preciseSun = TransformDirection(sunTransform, {.123f, .456f, .789f});
+    Require(preciseSun.x == .123f && preciseSun.y == .456f,
+            "Large world coordinates corrupted lighting directions");
+}
+
+void CheckWeatherTransitions()
+{
+    WeatherTransition transition;
+    Require(transition.Update(1, 2, .2f, 100, true) == .2f, "Initial engine weather blend ignored");
+    Require(std::abs(transition.Update(1, 2, .4f, 100.5f, true) - .4f) < .0001f,
+            "Live engine transition ignored");
+    Require(std::abs(transition.Update(1, 2, .4f, 101, false) - .6f) < .0001f,
+            "Frozen indoor transition did not advance at observed rate");
+    Require(transition.Update(1, 2, .4f, 149, false) == 1,
+            "Sleep/multi-day skip left weather transition frozen");
+    Require(transition.Update(1, 2, .8f, 150, false) == .8f, "Live engine weather failed to take precedence");
+    Require(transition.Update(3, 1, .1f, 150.1f, false) == .1f,
+            "New weather inherited the previous transition");
+    Require(transition.Update(3, 1, .1f, 20, false) == .1f,
+            "Rewinding the calendar did not reset transition state");
+}
+
+void CheckShadowProjection()
+{
+    const Vec3 shadowCenter{50000, -70000, 2000};
+    const auto shadow = DirectionalShadowView(shadowCenter, {0, 0, 1, 0}, 1000, 4096);
+    Require(std::abs(Transform(shadow, shadowCenter).z - .5f) < .00001f,
+            "Shadow volume lost its outdoor origin");
+    Require(Transform(shadow, shadowCenter + Vec3{0, 0, 900}).z < Transform(shadow, shadowCenter).z,
+            "Shadow depth runs away from the light");
+    Require(SphereVisible(shadow, shadowCenter, 1) &&
+                !SphereVisible(shadow, shadowCenter + Vec3{0, 0, 3000}, 1),
+            "Shadow caster frustum is invalid");
+    Require(!ShadowLightChanged({0, 0, 1}, {.0001f, 0, 1}) &&
+                ShadowLightChanged({0, 0, 1}, {.02f, 0, .9998f}),
+            "Shadow refresh repeats on tiny clock steps or ignores time skips");
+    Require(ShadowBlend(0, 1) == 0 && ShadowBlend(.25f, 1) == .25f && ShadowBlend(.75f, 1) == .75f &&
+                ShadowBlend(2, 1) == 1,
+            "Shadow presentation still steps between clock samples");
+    Require(ShadowBlend(-1, 1) == 0 && ShadowBlend(.05f, 0) == .5f,
+            "Shadow blend duration/elapsed bounds failed");
+    Require(ShadowBlendDuration(.7f) == .7f && ShadowBlendDuration(3600) == 2 &&
+                ShadowBlendDuration(0) == .1f,
+            "Menus or looking away left shadows blending for minutes");
+}
+
+void CheckShadowBatches()
+{
+    // A fragmented mesh alone can exceed a frame's submission budget. Resume
+    // exactly where it stopped and keep culled draws from exhausting the CPU.
+    struct Caster
+    {
+        std::vector<unsigned> ranges;
+        bool visible{true};
+    };
+    std::vector<Caster> casters{{std::vector<unsigned>(300)}};
+    for (unsigned i = 0; i < 300; ++i)
+    {
+        casters[0].ranges[i] = i;
+    }
+    casters.push_back({{300}, true});
+    ShadowCursor cursor;
+    std::vector<unsigned> submitted;
+    auto batch = [&](auto expired)
+    {
+        return RenderShadowBatch(
+            casters, cursor, [](const Caster& c) { return c.visible; },
+            [&](unsigned r) { submitted.push_back(r); }, expired);
+    };
+    Require(!batch([] { return false; }) && submitted.size() == 128,
+            "Shadow batch exceeded its GPU submission limit");
+    Require(!batch([] { return false; }) && submitted.size() == 256,
+            "Fragmented shadow mesh did not resume correctly");
+    Require(batch([] { return false; }) && submitted.size() == 301,
+            "Completed shadow map was not published after all ranges");
+    for (unsigned i = 0; i < submitted.size(); ++i)
+    {
+        Require(submitted[i] == i, "Shadow batching skipped or duplicated caster ranges");
+    }
+    cursor = {};
+    submitted.clear();
+    Require(!batch([] { return true; }) && submitted.empty() && cursor.draw == 0,
+            "Expired shadow CPU budget still submitted work");
+    casters.assign(1000, Caster{{0}, false});
+    cursor = {};
+    unsigned visited = 0;
+    Require(!RenderShadowBatch(
+                casters, cursor,
+                [&](const Caster&)
+                {
+                    ++visited;
+                    return false;
+                },
+                [](unsigned) {}, [] { return false; }) &&
+                visited == 256,
+            "Culled shadow casters bypassed the CPU work limit");
+}
+
+void CheckAperturePolicies()
+{
+    std::istringstream input(
+        "[textures/test.dds]\nSize=100\nModel=Architecture/Test.nif\nShape=glass\nPolygon=10,10 40,10 40,90 "
+        "10,90\nPolygon=60,10 90,10 90,90 60,90\n");
+    const auto profiles = ReadApertures(input);
+    const auto& p = profiles.at(0);
+    Require(p.Contains(.2f, .5f) && !p.Contains(.5f, .5f) && !p.Contains(.01f, .5f),
+            "Frame or leading selected as glass");
+    Require(p.Matches("Textures\\Test.dds", "architecture/test.nif", "GLASS"),
+            "Asset identity normalization failed");
+    Require(!p.Matches("textures/test.dds", "architecture/other.nif", "glass"),
+            "Profile ignored model restriction");
+    const auto explicitWindow =
+        SelectWindow(profiles, "Textures\\Test.dds", "architecture/test.nif", "GLASS", {"window"}, {});
+    Require(explicitWindow.candidate && explicitWindow.aperture == 0,
+            "Verified glass requires a window texture keyword");
+    Require(!SelectWindow(profiles, "textures/test.dds", "architecture/other.nif", "glass", {"window"}, {})
+                 .candidate,
+            "Window discovery ignored profile model restriction");
+    Require(!SelectWindow(profiles, "textures/test.dds", "architecture/test.nif", "frame", {"window"}, {})
+                 .candidate,
+            "Window discovery ignored profile shape restriction");
+    Require(!SelectWindow(profiles, "textures/test.dds", "architecture/test.nif", "glass", {}, {"test"})
+                 .candidate,
+            "Explicit profile bypassed user exclusion");
+    Require(
+        !SelectWindow(profiles, "textures/test.dds", "architecture/test.nif", "glass", {}, {"TEXTURES\\TEST"})
+             .candidate,
+        "Texture filter case/slash normalization failed");
+    const auto unknownWindow = SelectWindow(profiles, "textures/customwindow.dds", "", "", {"window"}, {});
+    Require(unknownWindow.candidate && unknownWindow.aperture == std::numeric_limits<unsigned>::max(),
+            "Unknown keyword candidates were treated as verified glass");
+    Require(UseTextureAperture(profiles, unknownWindow.aperture, 1),
+            "Unprofiled window did not receive texture-based coverage");
+    Require(!UseTextureAperture(profiles, unknownWindow.aperture, 0),
+            "Profile-only mode enabled automatic detection");
+    Require(!UseTextureAperture(profiles, 0, 2),
+            "Automatic detection bypassed a model/shape-specific override");
+    auto general = profiles;
+    general[0].model.clear();
+    general[0].shape.clear();
+    Require(!UseTextureAperture(general, 0, 1) && UseTextureAperture(general, 0, 2),
+            "Verified/texture-only aperture precedence changed");
+    auto overrides = profiles;
+    overrides.push_back(p);
+    overrides[1].model.clear();
+    overrides[1].shape.clear();
+    Require(SelectWindow(overrides, "textures/test.dds", "architecture/test.nif", "glass", {}, {}).aperture ==
+                    0 &&
+                SelectWindow(overrides, "textures/test.dds", "architecture/other.nif", "glass", {}, {})
+                        .aperture == 1,
+            "Specific-first profile precedence changed");
+    const auto mask = p.Rasterize(32);
+    Require(mask[16 * 32 + 6] == 255 && mask[16 * 32 + 16] == 0, "Raster mask does not preserve leading");
+    for (const auto text :
+         {"[x]\nPolygon=0,0 100,0\n", "[x]\nSize=0\n", "[x]\nPolygon=nan,0 0,1 1,1\n", "[x]\nGlassOnly=2\n",
+          "[x]\nPolygon=0,0 10,0 10,10 garbage\n", "[x]\nUnknown=1\n"})
+    {
+        bool rejected = false;
+        try
+        {
+            std::istringstream bad(text);
+            ReadApertures(bad);
+        }
+        catch (const std::exception&)
+        {
+            rejected = true;
+        }
+        Require(rejected, "Invalid aperture configuration accepted");
+    }
+}
+
+void CheckPortalInverse()
+{
+    Mat4 m = ExteriorToInterior({100, 200, 300}, .4f, {5000, -6000, 800}, 1.7f, 0, 1.3f), inverse{};
+    Require(Inverse(m, inverse), "Portal inverse failed");
+    auto identity = m * inverse;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        for (unsigned j = 0; j < 4; ++j)
+        {
+            Require(std::abs(identity.m[i][j] - (i == j ? 1 : 0)) < 0.002f,
+                    "Inverse corrupted sky direction or camera mapping");
+        }
+    }
+    Require(!Inverse(Mat4{}, inverse), "Singular camera matrix accepted");
+}
+
+void CheckShippedProfiles(const char* profilePath)
+{
+    std::ifstream file(profilePath);
+    Require(bool(file), "Missing shipped aperture profiles");
+    auto shipped = ReadApertures(file);
+    Require(shipped.size() == 5, "Missing supported architecture profiles");
+    const auto& solitude = shipped.at(4);
+    Require(SelectWindow(shipped, "Textures\\Architecture\\Solitude\\SWindow03.dds",
+                         "architecture/solitude/interiors/slgcwalwin01.nif", "SLgCWalWin01:18", {"window"},
+                         {"palace", "stained"})
+                    .aperture == 4,
+            "Blue Palace window not discovered through its shared atlas profile");
+    const auto solitudeMask = solitude.Rasterize(2048);
+    for (const auto uv : solitudeGlass)
+    {
+        Require(solitude.Contains(uv.x / 2048, uv.y / 2048) &&
+                    solitudeMask[unsigned(uv.y) * 2048 + unsigned(uv.x)] == 255,
+                "Solitude glass missing");
+    }
+    for (const auto uv : solitudeOpaque)
+    {
+        Require(!solitude.Contains(uv.x / 2048, uv.y / 2048) &&
+                    solitudeMask[unsigned(uv.y) * 2048 + unsigned(uv.x)] == 0,
+                "Solitude stone or leading selected as glass");
+    }
+    auto& farm = shipped.at(0);
+    Require(farm.polygons.size() == 24, "Farmhouse panes missing");
+    Require(farm.Contains(90.f / 1024, 100.f / 1024) && !farm.Contains(178.f / 1024, 100.f / 1024) &&
+                !farm.Contains(.5f, .5f),
+            "Farmhouse mask removed painted bars");
+    const auto& windhelm = shipped.at(3);
+    Require(windhelm.Contains(202.f / 2048, 125.f / 2048) && !windhelm.Contains(202.f / 2048, 200.f / 2048),
+            "Windhelm diamond lattice intersection selected as glass");
+    Require(windhelm.Matches("textures/architecture/windhelm/whwindowmaps.dds",
+                             "architecture/windhelm/interiorkits/wood/whintinn01.nif", "Object01:4"),
+            "Candlehearth shared atlas profile missing");
+    for (const auto uv : {UVPoint{540, 175}, UVPoint{620, 175}, UVPoint{576, 310}, UVPoint{499, 375},
+                          UVPoint{653, 375}, UVPoint{576, 440}})
+    {
+        Require(windhelm.Contains(uv.x / 2048, uv.y / 2048), "Windhelm small arched pane missing");
+    }
+    for (const auto uv : {UVPoint{577, 175}, UVPoint{576, 236}, UVPoint{576, 375}, UVPoint{460, 310},
+                          UVPoint{695, 310}, UVPoint{490, 120}, UVPoint{675, 120}})
+    {
+        Require(!windhelm.Contains(uv.x / 2048, uv.y / 2048),
+                "Windhelm arched cross, leading, bevel or wall selected as glass");
+    }
+    const auto archMask = windhelm.Rasterize(2048);
+    Require(archMask[310 * 2048 + 576] == 255 && archMask[236 * 2048 + 576] == 0 &&
+                archMask[175 * 2048 + 577] == 0,
+            "Rasterized Windhelm arch lost glass or opaque cross");
+    for (const auto uv : windhelmGlass)
+    {
+        Require(windhelm.Contains(uv.x / 2048, uv.y / 2048) &&
+                    archMask[unsigned(uv.y) * 2048 + unsigned(uv.x)] == 255,
+                "Windhelm edge, top, side or quarter-circle glass missing");
+    }
+    for (const auto uv : windhelmOpaque)
+    {
+        Require(!windhelm.Contains(uv.x / 2048, uv.y / 2048) &&
+                    archMask[unsigned(uv.y) * 2048 + unsigned(uv.x)] == 0,
+                "Windhelm leading, frame or outside wall overwritten");
+    }
+    // Cover the full height and width of all five tall lights, not just their
+    // centers. The former three-rectangle mask missed both sides and all heads.
+    for (const auto span :
+         {UVPoint{456, 493}, UVPoint{528, 611}, UVPoint{642, 722}, UVPoint{757, 840}, UVPoint{880, 914}})
+    {
+        for (unsigned y = 1700; y <= 1970; y += 15)
+        {
+            for (unsigned x = unsigned(span.x); x <= unsigned(span.y); x += 5)
+            {
+                Require(archMask[y * 2048 + x] == 255, "Tall Windhelm glass contains an unmasked strip");
+            }
+        }
+    }
+    const auto& whiterun = shipped.at(2);
+    for (unsigned row = 0; row < 10; ++row)
+    {
+        for (unsigned col = 0; col < 4; ++col)
+        {
+            const float x = 1483.f + col * 150, y = 120.f + row * 200;
+            Require(whiterun.Contains(x / 2048, y / 2048), "Whiterun diamond glass center missing");
+            Require(!whiterun.Contains((x + 70) / 2048, y / 2048),
+                    "Whiterun diagonal metal selected as glass");
+        }
+    }
+    Require(whiterun.Contains(1558.f / 2048, 220.f / 2048) && !whiterun.Contains(1483.f / 2048, 220.f / 2048),
+            "Whiterun staggered lattice misaligned");
+}
+} // namespace
+int main(int argc, char** argv)
+{
+    return test::Run({{"effect animation", CheckEffectAnimation},
+                      {"climate timing", CheckClimateTiming},
+                      {"solar paths", CheckSolarPath},
+                      {"weather transitions", CheckWeatherTransitions},
+                      {"shadow projection", CheckShadowProjection},
+                      {"bounded shadow batches", CheckShadowBatches},
+                      {"aperture selection", CheckAperturePolicies},
+                      {"portal inverse", CheckPortalInverse},
+                      {"shipped window profiles", [&]
+                       {
+                           Require(argc == 2, "Expected shipped profile path");
+                           CheckShippedProfiles(argv[1]);
+                       }}});
+}

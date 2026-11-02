@@ -1,0 +1,86 @@
+#pragma once
+#include "PCH.h"
+#include "Environment.h"
+#include "HostGeometry.h"
+#include "GeometryRanges.h"
+#include "EffectAnimation.h"
+#include "Billboard.h"
+
+namespace ws
+{
+struct Draw
+{
+    // Keep engine texture owners alive as well as our independent D3D views.
+    // Declared first so views are released before the last NiSourceTexture owner.
+    std::vector<RE::NiPointer<RE::NiSourceTexture>> textureOwners;
+    ComPtr<ID3D11Buffer> vertices, indices;
+    ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise;
+    std::vector<IndexRange> ranges;
+    Mat4 world;
+    Vec3 center;
+    float radius{};
+    std::uint64_t descriptor{};
+    unsigned stride{}, uvOffset{}, colorOffset{}, normalOffset{}, count{}, aperture{UINT_MAX}, clampMode{3};
+    bool fullPrecision{}, hasUV{}, hasColor{}, hasVertexNormal{}, diffuseSRGB{}, distant{}, objectLODProxy{},
+        landscape{}, alphaBlend{}, decal{}, autoAperture{};
+    Float4 uvTransform{1, 1, 0, 0};
+    Float4 surface{-1, 4, 1, 0};
+    Float4 effect{}; // effect shader, palette color, palette alpha, color scale
+    Float4 tint{1, 1, 1, 1};
+    Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
+    std::vector<EffectCurve> animation;
+    std::vector<BillboardStep> billboards;
+    unsigned sourceBlend{6}, destinationBlend{7};
+    std::string texture, shape, model;
+    RE::FormID owner{};
+};
+struct Door
+{
+    RE::FormID exterior{}, interior{}, cell{}, worldspace{}, host{};
+    Vec3 outside{}, inside{};
+    float outsideYaw{}, insideYaw{};
+};
+struct Snapshot
+{
+    struct Shell
+    {
+        RE::FormID owner;
+        Vec3 center;
+        float radius;
+        HostVolume volume;
+    };
+    std::vector<Draw> geometry;
+    std::vector<Door> doors;
+    std::vector<Shell> shells;
+    RE::FormID worldspace{};
+    Vec3 origin;
+    float hour{12};
+    Environment environment;
+    std::uint64_t retainedBytes{};
+    double animationTime{};
+};
+struct Frame
+{
+    std::shared_ptr<const Snapshot> exterior;
+    std::vector<Draw> panes;
+    Mat4 portal{Mat4::Identity()};
+    RE::FormID cell{};
+    HostVolume hostVolume;
+    RE::FormID host{};
+    Environment environment;
+    Float4 reflection{0.04f, 0.04f, 0.04f, 0};
+    struct Cloud
+    {
+        ComPtr<ID3D11ShaderResourceView> texture;
+        Float4 params, color;
+    };
+    std::array<Cloud, 4> clouds;
+    struct WeatherParticles
+    {
+        ComPtr<ID3D11ShaderResourceView> texture;
+        Float4 shape, motion, atlas, volume;
+        unsigned count{};
+    };
+    std::array<WeatherParticles, 2> particles;
+};
+} // namespace ws

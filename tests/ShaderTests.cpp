@@ -1,0 +1,30 @@
+#include "ShaderFixture.h"
+int main(int argc, char** argv)
+try
+{
+    test::Require(argc == 2, "Expected shipped profile path");
+    shader_test::ShaderFixture fixture(argv[1]);
+    return test::Run({
+        {"CheckHostClipping", [&] { fixture.CheckHostClipping(); }},
+        {"CheckWindowReveals", [&] { fixture.CheckWindowReveals(); }},
+        {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
+        {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
+        {"CheckProfileMasks", [&] { fixture.CheckProfileMasks(); }},
+        {"CheckGlassReflections", [&] { fixture.CheckGlassReflections(); }},
+        {"CheckGlassColorAndRetention", [&] { fixture.CheckGlassColorAndRetention(); }},
+        {"CheckLighting", [&] { fixture.CheckLighting(); }},
+        {"CheckShadowFiltering", [&] { fixture.CheckShadowFiltering(); }},
+        {"CheckMaterialsAndSky", [&] { fixture.CheckMaterialsAndSky(); }},
+        {"CheckRetainedLod", [&] { fixture.CheckRetainedLod(); }},
+        {"CheckEffectsAndTerrain", [&] { fixture.CheckEffectsAndTerrain(); }},
+        {"CheckDistantDepth", [&] { fixture.CheckDistantDepth(); }},
+        {"CheckSpatialResolve", [&] { fixture.CheckSpatialResolve(); }},
+        {"CheckWeatherSprites", [&] { fixture.CheckWeatherSprites(); }},
+        {"CheckHostContext", [&] { fixture.CheckHostContext(); }},
+    });
+}
+catch (const std::exception& error)
+{
+    std::cerr << "Shader fixture setup failed: " << error.what() << '\n';
+    return 1;
+}

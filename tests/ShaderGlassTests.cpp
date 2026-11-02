@@ -1,0 +1,419 @@
+#include "ShaderFixture.h"
+namespace shader_test
+{
+void ShaderFixture::CheckGlassOcclusion()
+{
+    // Restore the exterior fixture for glass, foreground, and weather checks.
+    context->PSSetShaderResources(1, 1, &nullView);
+    target = exterior.rtv.Get();
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, ~0u);
+    context->PSSetShader(scenePS.Get(), nullptr, 0);
+    params.hostVolume = host.worldToBox;
+    params.hostClipping = {1, 0, 0, 0};
+    params.model.m[2][3] = .25f;
+    UploadParameters();
+    tex = diffuse.srv.Get();
+    context->PSSetShaderResources(0, 1, &tex);
+    context->Draw(6, 0);
+    params.model = Mat4::Identity();
+    UploadParameters();
+    Composite(glass.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Foreground depth did not occlude pane");
+    Composite(glass.srv.Get(), depthBehind.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Unrendered pane incorrectly replaced background");
+    const unsigned char maskPixels[]{255, 0};
+    aperture = MakeTexture(DXGI_FORMAT_R8_UNORM, 2, 1, maskPixels, 2);
+    apertureView = aperture.srv.Get();
+    context->PSSetShaderResources(3, 1, &apertureView);
+    params.material.z = 1;
+    UploadParameters();
+    Composite(lead.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 150 && ReadPixel(54)[2] > 250,
+            "Profile mask failed to separate black glass from painted leading");
+    Composite(masked.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 150, "Opaque diffuse material-mask alpha incorrectly hid the exterior");
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 150 && ReadPixel(54)[2] > 250,
+            "Dark zero-alpha glass or opaque leading handled incorrectly");
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Profile mask overwrote foreground bars or furniture");
+    Composite(tinted.srv.Get(), depthBehind.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Profile mask drew through a hidden pane");
+}
+
+void ShaderFixture::CheckProfileMasks()
+{
+    // A repeated atlas can minify the glass/leading mask to a fractional value
+    // everywhere. Alpha blending then leaves the original frosted window over
+    // otherwise sharp scenery, even at the center of a glass cutout.
+    D3D11_TEXTURE2D_DESC latticeDesc{};
+    latticeDesc.Width = 256;
+    latticeDesc.Height = 1;
+    latticeDesc.MipLevels = 9;
+    latticeDesc.ArraySize = latticeDesc.SampleDesc.Count = 1;
+    latticeDesc.Format = DXGI_FORMAT_R8_UNORM;
+    latticeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    latticeDesc.Usage = D3D11_USAGE_IMMUTABLE;
+    std::array<std::vector<unsigned char>, 9> latticePixels;
+    std::array<D3D11_SUBRESOURCE_DATA, 9> latticeData{};
+    for (unsigned mip = 0, w = 256; mip < 9; ++mip, w /= 2)
+    {
+        latticePixels[mip].resize(w);
+        for (unsigned x = 0; x < w; ++x)
+        {
+            latticePixels[mip][x] =
+                mip ? static_cast<unsigned char>(
+                          (unsigned(latticePixels[mip - 1][x * 2]) + latticePixels[mip - 1][x * 2 + 1] + 1) /
+                          2)
+                    : (x % 8 < 4 ? 255 : 0);
+        }
+        latticeData[mip] = {latticePixels[mip].data(), w, 0};
+    }
+    ComPtr<ID3D11Texture2D> latticeTexture;
+    ComPtr<ID3D11ShaderResourceView> latticeView;
+    CheckD3D(device->CreateTexture2D(&latticeDesc, latticeData.data(), &latticeTexture));
+    CheckD3D(device->CreateShaderResourceView(latticeTexture.Get(), nullptr, &latticeView));
+    auto* lattice = latticeView.Get();
+    context->PSSetShaderResources(3, 1, &lattice);
+    apertureDesc.AddressU = apertureDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    ComPtr<ID3D11SamplerState> repeatedApertureSampler;
+    CheckD3D(device->CreateSamplerState(&apertureDesc, &repeatedApertureSampler));
+    auto* repeatedSampling = repeatedApertureSampler.Get();
+    context->PSSetSamplers(3, 1, &repeatedSampling);
+    params.uvTransform = {2, 2, -2.f / 256, -1};
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    auto clearGlass = ReadPixel(10);
+    Require(clearGlass[0] > 200 && clearGlass[2] < 10,
+            "Minified aperture blended frosted glass over the exterior at a glass center");
+    Require(ReadPixel(42)[1] > 200 && ReadPixel(42)[2] < 10,
+            "Repeated aperture UVs lost clear exterior transmission");
+    params.uvTransform.z += 4.f / 256;
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Sharp aperture sampling overwrote the lattice");
+    params.uvTransform.z -= 4.f / 256;
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Sharp aperture sampling overwrote foreground depth");
+    // Exercise the shipped shared Windhelm atlas through the production glass
+    // shader, including the small arch and UVs outside the first texture tile.
+    std::ifstream profilesFile(profilePath);
+    Require(bool(profilesFile), "Missing shipped aperture profiles");
+    const auto profiles = ReadApertures(profilesFile);
+    const auto windhelm =
+        std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
+                     { return p.texture == "textures/architecture/windhelm/whwindowmaps.dds"; });
+    Require(windhelm != profiles.end(), "Missing Windhelm atlas profile");
+    const auto windhelmPixels = windhelm->Rasterize(2048);
+    auto windhelmMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 2048, 2048, windhelmPixels.data(), 2048);
+    auto* windhelmView = windhelmMask.srv.Get();
+    context->PSSetShaderResources(3, 1, &windhelmView);
+    for (const auto uv : windhelmGlass)
+    {
+        params.uvTransform = {0, 0, 1 + uv.x / 2048, -1 + uv.y / 2048};
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        const auto pixel = ReadPixel(10);
+        Require(pixel[0] > 200 && pixel[2] < 10,
+                "Shared Windhelm glass did not transmit exterior scenery with repeated UVs");
+    }
+    for (const auto uv : windhelmOpaque)
+    {
+        params.uvTransform = {0, 0, 1 + uv.x / 2048, -1 + uv.y / 2048};
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        Require(ReadPixel(10)[2] > 250, "Windhelm aperture overwrote opaque cross, leading, frame or wall");
+    }
+    params.uvTransform = {0, 0, 576.f / 2048, 310.f / 2048};
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Windhelm arch overwrote foreground occlusion");
+    // Feed the generated resource through the production glass/entry shaders.
+    // The same transformed/repeated UVs and room depth must protect the trim.
+    ComPtr<ID3DBlob> autoCode, autoErrors;
+    CheckD3D(CompileTextureAperture(&autoCode, &autoErrors));
+    ComPtr<ID3D11ComputeShader> autoCS;
+    CheckD3D(device->CreateComputeShader(autoCode->GetBufferPointer(), autoCode->GetBufferSize(), nullptr,
+                                         &autoCS));
+    std::array<unsigned, 64> autoPixels{};
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        autoPixels[i] = i < 32 ? 0x00404040 : 0xff080808;
+    }
+    auto autoSource = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 1, autoPixels.data(), 256);
+    ComPtr<ID3D11ShaderResourceView> autoMask;
+    CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), autoSource.srv.Get(), nullptr,
+                                 false, &autoMask));
+    auto* autoView = autoMask.Get();
+    context->PSSetShaderResources(3, 1, &autoView);
+    params.material.z = 1;
+    params.uvTransform = {0, 0, -.75f, 1.5f};
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 200, "Generated mask lost glass under repeated UVs");
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Generated mask overwrote foreground depth");
+    params.uvTransform.z = -.25f;
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Generated mask overwrote opaque trim");
+    // EntryPS shares the generated mask; sample glass then leading at the center.
+    auto autoEntry = [&](float u)
+    {
+        context->PSSetShaderResources(7, 1, &nullView);
+        target = entries.rtv.Get();
+        context->OMSetRenderTargets(1, &target, nullptr);
+        const float empty[4]{};
+        context->ClearRenderTargetView(target, empty);
+        context->OMSetBlendState(nullptr, nullptr, ~0u);
+        context->PSSetShader(entryPS.Get(), nullptr, 0);
+        auto* d = depthMatch.srv.Get();
+        context->PSSetShaderResources(2, 1, &d);
+        params.uvTransform = {0, 0, u, .5f};
+        UploadParameters();
+        context->Draw(6, 0);
+        D3D11_TEXTURE2D_DESC desc{};
+        entries.texture->GetDesc(&desc);
+        desc.BindFlags = 0;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> readback;
+        CheckD3D(device->CreateTexture2D(&desc, nullptr, &readback));
+        context->CopyResource(readback.Get(), entries.texture.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        CheckD3D(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &m));
+        std::array<float, 4> entry{};
+        std::memcpy(entry.data(), static_cast<char*>(m.pData) + 32 * m.RowPitch + 32 * 16, 16);
+        context->Unmap(readback.Get(), 0);
+        return entry;
+    };
+    Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0,
+            "Generated mask did not constrain exterior-shell entry planes");
+    const auto solitude =
+        std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
+                     { return p.texture == "textures/architecture/solitude/swindow03.dds"; });
+    Require(solitude != profiles.end(), "Missing Blue Palace shared atlas profile");
+    const auto solitudePixels = solitude->Rasterize(2048);
+    auto solitudeMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 2048, 2048, solitudePixels.data(), 2048);
+    auto* solitudeView = solitudeMask.srv.Get();
+    context->PSSetShaderResources(3, 1, &solitudeView);
+    for (const auto uv : solitudeGlass)
+    {
+        params.uvTransform = {0, 0, -1 + uv.x / 2048, 1 + uv.y / 2048};
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        Require(ReadPixel(10)[0] > 200, "Solitude glass did not transmit exterior with repeated UVs");
+    }
+    for (const auto uv : solitudeOpaque)
+    {
+        params.uvTransform = {0, 0, uv.x / 2048, uv.y / 2048};
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        Require(ReadPixel(10)[2] > 250, "Solitude leading or stone overwritten");
+    }
+    params.uvTransform = {0, 0, 1230.f / 2048, 1400.f / 2048};
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Solitude glass overwrote foreground");
+    params.uvTransform = {1, 1, 0, 0};
+    UploadParameters();
+    context->PSSetShaderResources(3, 1, &apertureView);
+    context->PSSetSamplers(3, 1, &apertureSampling);
+}
+
+void ShaderFixture::CheckGlassReflections()
+{
+    params.settings.z = 1;
+    params.reflection = {0, 1, 0, 0};
+    UploadParameters();
+    Composite(glass.srv.Get(), depthMatch.srv.Get());
+    auto straight = ReadPixel(10);
+    params.camera = {100, 0, .5f, 0};
+    UploadParameters();
+    Composite(glass.srv.Get(), depthMatch.srv.Get());
+    auto grazing = ReadPixel(10);
+    Require(straight[0] > 200 && grazing[1] > 230 && grazing[0] < 20,
+            "Glass lost transmission or Fresnel reflection at grazing incidence");
+    const unsigned normalPixel = 0xff807fff;
+    auto normal = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &normalPixel, 4);
+    auto* normalView = normal.srv.Get();
+    context->PSSetShaderResources(4, 1, &normalView);
+    params.camera = {-.671875f, -.015625f, -1, 0};
+    params.material.x = 1;
+    params.glass.z = 1;
+    UploadParameters();
+    Composite(glass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[1] > 230 && ReadPixel(10)[0] < 90, "Glass normal map did not affect reflection");
+    params.material.x = 0;
+    params.glass.z = 0;
+    params.camera = {100, 0, .5f, 0};
+    D3D11_TEXTURE2D_DESC cubeDesc{};
+    cubeDesc.Width = cubeDesc.Height = 2;
+    cubeDesc.MipLevels = 2;
+    cubeDesc.ArraySize = 6;
+    cubeDesc.SampleDesc.Count = 1;
+    cubeDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    cubeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    cubeDesc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+    const unsigned greenPixels[]{0xff00ff00, 0xff00ff00, 0xff00ff00, 0xff00ff00}, bluePixel = 0xffff0000;
+    std::array<D3D11_SUBRESOURCE_DATA, 12> cubeData{};
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        cubeData[i * 2] = {greenPixels, 8, 0};
+        cubeData[i * 2 + 1] = {&bluePixel, 4, 0};
+    }
+    ComPtr<ID3D11Texture2D> cube;
+    ComPtr<ID3D11ShaderResourceView> cubeView;
+    CheckD3D(device->CreateTexture2D(&cubeDesc, cubeData.data(), &cube));
+    CheckD3D(device->CreateShaderResourceView(cube.Get(), nullptr, &cubeView));
+    auto* cubeSRV = cubeView.Get();
+    context->PSSetShaderResources(5, 1, &cubeSRV);
+    params.material.y = 1;
+    params.glass.y = 0;
+    UploadParameters();
+    Composite(glass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[1] > 250, "Glass environment reflection missing");
+    params.glass.y = 1;
+    UploadParameters();
+    Composite(glass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Glass roughness did not select filtered reflection mip");
+    params.material.y = 0;
+    params.settings.z = 0;
+    params.camera = {0, 0, -1, 0};
+    params.material.z = 2;
+}
+
+void ShaderFixture::CheckGlassColorAndRetention()
+{
+    // Original glass colors filter the same neutral scenery per texel. Include
+    // zero-alpha pigments: alpha must not erase the verified glass replacement.
+    const auto beforeGlass = params;
+    const unsigned pigments[]{0x001020c0, 0x00c02010}, grayDetail[]{0xff404040, 0xffc0c0c0};
+    auto coloredGlass = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 2, 1, pigments, 8);
+    auto coloredGlassSRGB = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 2, 1, pigments, 8);
+    auto texturedGlass = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 2, 1, grayDetail, 8);
+    params.settings.y = RenderParams{}.settings.y;
+    DrawScene(glass.srv.Get());
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    const auto redGlass = ReadPixel(10), blueGlass = ReadPixel(54);
+    Require(redGlass[0] > 230 && redGlass[0] > redGlass[1] + 70 && redGlass[1] > 100,
+            "Default source-red glass lost its visible tint or hid the exterior");
+    Require(blueGlass[2] > 230 && blueGlass[2] > blueGlass[1] + 70 && blueGlass[1] > 100,
+            "Glass filter ignored local source-blue texture color");
+    params.material.w = 1;
+    UploadParameters();
+    Composite(coloredGlassSRGB.srv.Get(), depthMatch.srv.Get());
+    const auto srgbRed = ReadPixel(10), srgbBlue = ReadPixel(54);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        Require(std::abs(int(srgbRed[i]) - redGlass[i]) <= 2 &&
+                    std::abs(int(srgbBlue[i]) - blueGlass[i]) <= 2,
+                "Source glass tint depends on whether its texture view decodes sRGB");
+    }
+    params.material.w = 0;
+    params.settings.y = 1;
+    UploadParameters();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    const auto fullRed = ReadPixel(10);
+    Require(fullRed[0] > 230 && fullRed[1] < 60 && fullRed[2] < 30,
+            "Full glass tint did not preserve source saturation");
+    params.uvTransform.z = .5f;
+    UploadParameters();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[2] > 230 && ReadPixel(10)[0] < 30,
+            "Source glass filter ignored material UV transforms");
+    params.uvTransform.z = 0;
+    params.settings.y = RenderParams{}.settings.y;
+    UploadParameters();
+    Composite(texturedGlass.srv.Get(), depthMatch.srv.Get());
+    const auto darkDetail = ReadPixel(10), lightDetail = ReadPixel(54);
+    Require(lightDetail[0] > darkDetail[0] + 8 && darkDetail[0] > 220 && darkDetail[0] == darkDetail[1] &&
+                darkDetail[1] == darkDetail[2],
+            "Neutral glass lost its authored surface variation, acquired a blue cast, or became opaque");
+    Composite(lead.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 220, "Black source glass became opaque");
+    Composite(coloredGlass.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(10)[2] > 250 && ReadPixel(10)[0] < 2,
+            "Source-colored glass overwrote foreground depth");
+    params.material.z = 1;
+    UploadParameters();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 230 && ReadPixel(54)[2] > 250 && ReadPixel(54)[0] < 2,
+            "Source glass color overwrote opaque leading outside the aperture");
+    params.material.z = 2;
+    params.settings.y = 0;
+    UploadParameters();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 253 && ReadPixel(10)[1] > 253 && ReadPixel(10)[2] > 253,
+            "Disabling source glass tint did not restore neutral transmission");
+    params.settings.y = 1;
+    params.quality.x = 3;
+    UploadParameters();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[0] > 253 && ReadPixel(10)[1] > 253 && ReadPixel(10)[2] > 253,
+            "Exterior debug view unexpectedly included the glass filter");
+    // The host already rendered the actual material. Retain its per-pixel
+    // appearance over both bright and black scenery, regardless of diffuse alpha.
+    params.quality.x = 0;
+    params.settings.y = 0;
+    params.reflection.w = RenderParams{}.reflection.w;
+    params.settings.z = 0;
+    params.material.z = 2;
+    UploadParameters();
+    std::array<unsigned, 64 * 64> originalGlass{};
+    for (unsigned y = 0; y < 64; ++y)
+    {
+        for (unsigned x = 0; x < 64; ++x)
+        {
+            originalGlass[y * 64 + x] = x < 32 ? 0xff804020 : 0xffe09060;
+        }
+    }
+    auto restoreGlass = [&]()
+    { context->UpdateSubresource(output.texture.Get(), 0, nullptr, originalGlass.data(), 64 * 4, 0); };
+    const float darkness[]{0, 0, 0, 0};
+    context->ClearRenderTargetView(exterior.rtv.Get(), darkness);
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    const auto retainedDark = ReadPixel(10), retainedLight = ReadPixel(54);
+    Require(std::abs(int(retainedDark[0]) - 11) <= 1 && std::abs(int(retainedLight[0]) - 34) <= 1 &&
+                retainedLight[2] > retainedDark[2] + 25,
+            "Original glass texture vanished against black scenery or opacity blended incorrectly");
+    params.reflection.w = 0;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(10)[2] < 2 && ReadPixel(54)[2] < 2,
+            "Zero opacity did not restore a fully replaced opening");
+    params.reflection.w = 1;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(10)[0] == 32 && ReadPixel(54)[2] == 224,
+            "Full opacity failed to retain the original rendered glass");
+    params.reflection.w = .35f;
+    UploadParameters();
+    DrawScene(glass.srv.Get());
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(10)[0] > 170 && ReadPixel(54)[0] > 190 && ReadPixel(54)[2] > ReadPixel(10)[2] + 25,
+            "Glass surface detail or exterior disappeared against bright scenery");
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthFront.srv.Get(), true);
+    Require(ReadPixel(10)[0] == 32, "Glass opacity changed foreground depth occlusion");
+    params.material.z = 1;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(54)[0] == 96, "Glass opacity altered opaque leading");
+    params.quality.x = 3;
+    params.material.z = 2;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(10)[0] > 253, "Glass opacity affected exterior-only debug view");
+    params = beforeGlass;
+    UploadParameters();
+}
+} // namespace shader_test

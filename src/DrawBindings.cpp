@@ -1,0 +1,203 @@
+#include "DrawBindings.h"
+#include "D3DHelpers.h"
+#include "TextureAperture.h"
+
+namespace ws
+{
+bool DrawBindings::Bind(const Draw& draw)
+{
+    auto it = layouts.find(draw.descriptor);
+    if (it == layouts.end())
+    {
+        const D3D11_INPUT_ELEMENT_DESC elements[]{
+            {"POSITION", 0, draw.fullPrecision ? DXGI_FORMAT_R32G32B32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT,
+             0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 0, DXGI_FORMAT_R16G16_FLOAT, 0, draw.hasUV ? draw.uvOffset : 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.hasColor ? draw.colorOffset : 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.hasVertexNormal ? draw.normalOffset : 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        ComPtr<ID3D11InputLayout> layout;
+        if (FAILED(gpu.device->CreateInputLayout(elements, 4, gpu.vertexCode->GetBufferPointer(),
+                                                 gpu.vertexCode->GetBufferSize(), &layout)))
+        {
+            return false;
+        }
+        it = layouts.emplace(draw.descriptor, std::move(layout)).first;
+    }
+    gpu.context->IASetInputLayout(it->second.Get());
+    UINT stride = draw.stride, offset = 0;
+    auto* vb = draw.vertices.Get();
+    gpu.context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    gpu.context->IASetIndexBuffer(draw.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+    auto* texture = draw.diffuse.Get();
+    gpu.context->PSSetShaderResources(0, 1, &texture);
+    ID3D11ShaderResourceView* mask = nullptr;
+    if (draw.autoAperture)
+    {
+        const auto found = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                        [&](const auto& item) { return item.Matches(draw); });
+        // Pending/failed masks keep the original window. Never clear a whole mesh.
+        if (found == textureMasks.end() || !found->mask)
+        {
+            return false;
+        }
+        mask = found->mask.Get();
+    }
+    else if (draw.aperture < settings.apertures.size() && !settings.apertures[draw.aperture].glassOnly)
+    {
+        auto it = masks.find(draw.aperture);
+        if (it == masks.end())
+        {
+            const auto size = std::min(settings.apertures[draw.aperture].size, 2048u);
+            const auto pixels = settings.apertures[draw.aperture].Rasterize(size);
+            D3D11_SUBRESOURCE_DATA data{pixels.data(), size, 0};
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = desc.Height = size;
+            desc.MipLevels = 1;
+            desc.ArraySize = desc.SampleDesc.Count = 1;
+            desc.Format = DXGI_FORMAT_R8_UNORM;
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> aperture;
+            ComPtr<ID3D11ShaderResourceView> view;
+            if (!Check(gpu.device->CreateTexture2D(&desc, &data, &aperture), "Aperture texture") ||
+                !Check(gpu.device->CreateShaderResourceView(aperture.Get(), nullptr, &view), "Aperture SRV"))
+            {
+                return false;
+            }
+            it = masks.emplace(draw.aperture, std::move(view)).first;
+        }
+        mask = it->second.Get();
+    }
+    ID3D11ShaderResourceView* surfaces[]{mask, draw.normal.Get(), draw.environment.Get()};
+    gpu.context->PSSetShaderResources(3, 3, surfaces);
+    auto* palette = draw.palette.Get();
+    gpu.context->PSSetShaderResources(13, 1, &palette);
+    auto* noise = draw.terrainNoise.Get();
+    gpu.context->PSSetShaderResources(14, 1, &noise);
+    auto* sampler = gpu.samplers[draw.clampMode].Get();
+    gpu.context->PSSetSamplers(0, 1, &sampler);
+    auto* apertureSampler = gpu.apertureSamplers[draw.clampMode].Get();
+    gpu.context->PSSetSamplers(3, 1, &apertureSampler);
+    return true;
+}
+void DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
+{
+    // Keep only resources used by this interior. Bound generation work to one
+    // new material per Present; subsequent draws reuse its texture-space mask.
+    std::erase_if(textureMasks,
+                  [&](const auto& item)
+                  {
+                      return std::none_of(panes.begin(), panes.end(), [&](const Draw& pane)
+                                          { return pane.autoAperture && item.Matches(pane); });
+                  });
+    for (const auto& pane : panes)
+    {
+        if (pane.autoAperture && std::none_of(textureMasks.begin(), textureMasks.end(),
+                                              [&](const auto& item) { return item.Matches(pane); }))
+        {
+            TextureMask item{pane.diffuse, pane.normal, {}, pane.diffuseSRGB};
+            const auto hr =
+                MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
+                                    pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask);
+            if (FAILED(hr))
+            {
+                spdlog::warn("Texture aperture retained original window: {} ({:08X})", pane.texture,
+                             static_cast<unsigned>(hr));
+            }
+            else if (settings.diagnostics)
+            {
+                spdlog::info("Generated aperture from loaded diffuse/normal textures: {}", pane.texture);
+            }
+            textureMasks.push_back(std::move(item));
+            break;
+        }
+    }
+}
+bool DrawBindings::Upload(const RenderParams& params)
+{
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(gpu.context->Map(gpu.constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+    {
+        return false;
+    }
+    std::memcpy(mapped.pData, &params, sizeof(params));
+    gpu.context->Unmap(gpu.constants.Get(), 0);
+    return true;
+}
+bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params,
+                               double animationElapsed)
+{
+    if (!Bind(draw))
+    {
+        return false;
+    }
+    params.model = model;
+    params.viewport.w = draw.hasUV ? 1.0f : 0.0f;
+    params.uvTransform = draw.uvTransform;
+    params.surface = draw.surface;
+    params.effect = draw.effect;
+    params.tint = draw.tint;
+    params.detail = draw.detail;
+    float apertureMode = 0;
+    if (draw.autoAperture)
+    {
+        apertureMode = 1;
+    }
+    else if (draw.aperture < settings.apertures.size())
+    {
+        apertureMode = settings.apertures[draw.aperture].glassOnly ? 2.f : 1.f;
+    }
+    params.material = {draw.normal ? 1.f : 0.f, draw.environment ? 1.f : 0.f, apertureMode,
+                       draw.diffuseSRGB ? 1.f : 0.f};
+    params.quality.y = draw.hasColor ? 1.f : 0.f;
+    ApplyEffectCurves(draw.animation, animationElapsed, params);
+    return Upload(params);
+}
+void DrawBindings::DrawRanges(const Draw& draw)
+{
+    for (const auto& range : draw.ranges)
+    {
+        gpu.context->DrawIndexed(range.count, range.first, 0);
+    }
+}
+bool DrawBindings::BlendSurface(const Draw& draw)
+{
+    // NiAlphaProperty factor ordinals differ from D3D11_BLEND.
+    static constexpr D3D11_BLEND factors[]{D3D11_BLEND_ONE,          D3D11_BLEND_ZERO,
+                                           D3D11_BLEND_SRC_COLOR,    D3D11_BLEND_INV_SRC_COLOR,
+                                           D3D11_BLEND_DEST_COLOR,   D3D11_BLEND_INV_DEST_COLOR,
+                                           D3D11_BLEND_SRC_ALPHA,    D3D11_BLEND_INV_SRC_ALPHA,
+                                           D3D11_BLEND_DEST_ALPHA,   D3D11_BLEND_INV_DEST_ALPHA,
+                                           D3D11_BLEND_SRC_ALPHA_SAT};
+    if (draw.sourceBlend >= std::size(factors) || draw.destinationBlend >= std::size(factors))
+    {
+        return false;
+    }
+    const unsigned key = draw.sourceBlend | (draw.destinationBlend << 4);
+    auto it = surfaceBlends.find(key);
+    if (it == surfaceBlends.end())
+    {
+        D3D11_BLEND_DESC desc{};
+        auto& b = desc.RenderTarget[0];
+        b.BlendEnable = true;
+        b.RenderTargetWriteMask = 15;
+        b.SrcBlend = factors[draw.sourceBlend];
+        b.DestBlend = factors[draw.destinationBlend];
+        b.BlendOp = D3D11_BLEND_OP_ADD;
+        b.SrcBlendAlpha = D3D11_BLEND_ONE;
+        b.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        ComPtr<ID3D11BlendState> state;
+        if (!Check(gpu.device->CreateBlendState(&desc, &state), "Exterior transparency"))
+        {
+            return false;
+        }
+        it = surfaceBlends.emplace(key, std::move(state)).first;
+    }
+    gpu.context->OMSetBlendState(it->second.Get(), nullptr, 0xffffffff);
+    return true;
+}
+} // namespace ws

@@ -1,0 +1,292 @@
+#include "Scene.h"
+#include "ExteriorCapture.h"
+#include "EnvironmentSampling.h"
+#include "SceneDiscovery.h"
+#include "SceneTraversal.h"
+#include "ProcessLifetime.h"
+
+namespace ws
+{
+Scene& Scene::Get()
+{
+    // Engine and GPU owners may be gone at DLL detach; see ProcessLifetime.h.
+    static auto* instance = new Scene(config);
+    return *instance;
+}
+void Scene::ClearFrame()
+{
+    std::scoped_lock lock(mutex);
+    frame.reset();
+}
+void Scene::Reset()
+{
+    std::scoped_lock updateLock(updateMutex);
+    std::scoped_lock lock(mutex);
+    frame.reset();
+    snapshot.reset();
+    panes.clear();
+    currentCell = 0;
+    anchorDoor = 0;
+    loggedWeather = 0;
+    lastCapture = {};
+    lastPanes = {};
+    lastStatus.clear();
+    weatherTransition = {};
+}
+std::shared_ptr<const Frame> Scene::GetFrame()
+{
+    std::scoped_lock lock(mutex);
+    return frame;
+}
+void Scene::Status(std::string message)
+{
+    if (message != lastStatus)
+    {
+        spdlog::info("Scene: {}", message);
+        lastStatus = std::move(message);
+    }
+}
+void Scene::Tick()
+{
+    std::scoped_lock updateLock(updateMutex);
+    // Do not release or acquire graphics resources once engine shutdown starts.
+    if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
+    {
+        return;
+    }
+    AnimationTime();
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    auto* ui = RE::UI::GetSingleton();
+    auto* cell = player ? player->GetParentCell() : nullptr;
+    if (!settings.enabled || !cell || !ui || ui->GameIsPaused() ||
+        ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
+    {
+        Status(!settings.enabled ? "disabled"
+               : !cell           ? "waiting for player cell"
+               : !ui             ? "waiting for UI"
+                                 : "paused or loading");
+        ClearFrame();
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    auto* tes = RE::TES::GetSingleton();
+    if (!tes)
+    {
+        Status("TES singleton unavailable");
+        return;
+    }
+    // The loading menu can disappear while the player's parent and TES still
+    // describe different sides of a door transition. Never walk that scene.
+    if (!cell->IsAttached() ||
+        (cell->IsInteriorCell() ? tes->interiorCell != cell : tes->interiorCell != nullptr))
+    {
+        Status("waiting for attached destination cell");
+        ClearFrame();
+        return;
+    }
+    if (cell->IsExteriorCell())
+    {
+        ClearFrame();
+        currentCell = 0;
+        anchorDoor = 0;
+        panes.clear();
+        if (std::chrono::duration<float>(now - lastCapture).count() < settings.captureSeconds)
+        {
+            return;
+        }
+        CaptureExterior(*player, *tes, *cell, now);
+        return;
+    }
+    UpdateInterior(*player, *cell, now);
+}
+
+void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESObjectCELL& cell,
+                            std::chrono::steady_clock::time_point now)
+{
+    lastCapture = now;
+    auto captured = CaptureExteriorSnapshot(player, tes, settings, weatherTransition);
+    auto fresh = std::move(captured.snapshot);
+    if (!fresh)
+    {
+        Status("exterior worldspace unavailable");
+        return;
+    }
+    if (!captured.candidates)
+    {
+        Status(fmt::format("exterior {:08X}: no supported GPU geometry ({} entrances)", cell.GetFormID(),
+                           fresh->doors.size()));
+        return;
+    }
+    if (fresh->geometry.empty())
+    {
+        Status("exterior geometry exceeds retention budget");
+        return;
+    }
+    if (settings.diagnostics && (!snapshot || snapshot->worldspace != fresh->worldspace))
+    {
+        LogTextureDiagnostics(*fresh);
+    }
+    const auto candidates = captured.candidates;
+    const auto& selection = captured.selection;
+    if (!snapshot || settings.diagnostics)
+    {
+        spdlog::info("Exterior snapshot: {} of {} supported draws ({} distant LOD), {} entrances, {:.1f}/{} "
+                     "MiB retained; {} draws dropped by resource/draw budgets",
+                     fresh->geometry.size(), candidates,
+                     std::count_if(fresh->geometry.begin(), fresh->geometry.end(),
+                                   [](const Draw& d) { return d.distant; }),
+                     fresh->doors.size(), fresh->retainedBytes / (1024.0 * 1024.0), settings.maxRetainedMiB,
+                     candidates - fresh->geometry.size());
+        spdlog::info(
+            "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
+            selection.segmented, selection.meshLOD, selection.hiddenTriangles);
+        spdlog::info("Exterior effects: {} supported effect surfaces, {} heat-distortion surfaces excluded "
+                     "from color capture",
+                     selection.effects, selection.refraction);
+    }
+
+    Status(fmt::format("exterior {:08X}: snapshot ready", cell.GetFormID()));
+    snapshot = std::move(fresh);
+    spdlog::debug("Captured {} outdoor draws and {} entrances", snapshot->geometry.size(),
+                  snapshot->doors.size());
+}
+
+void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
+                           std::chrono::steady_clock::time_point now)
+{
+    if (!snapshot)
+    {
+        Status(
+            fmt::format("interior {:08X}: no exterior snapshot; go outdoors and return", cell.GetFormID()));
+        ClearFrame();
+        return;
+    }
+    const Door* link = ResolveEntrance(player, cell);
+    if (!link)
+    {
+        Status(fmt::format("interior {:08X}: no entrance matches captured world {:08X} ({} stored entrances)",
+                           cell.GetFormID(), snapshot->worldspace, snapshot->doors.size()));
+        ClearFrame();
+        return;
+    }
+    anchorDoor = link->exterior;
+    if (currentCell != cell.GetFormID() || std::chrono::duration<float>(now - lastPanes).count() > 1.0f)
+    {
+        RefreshPanes(player, cell, *link, now);
+    }
+    auto next = BuildFrame(cell, *link);
+    if (!next->environment.current)
+    {
+        Status("exterior weather unavailable; original windows retained");
+        ClearFrame();
+        return;
+    }
+    LogEnvironment(next->environment, now);
+    std::scoped_lock lock(mutex);
+    frame = std::move(next);
+}
+
+void Scene::RefreshPanes(RE::PlayerCharacter& player, RE::TESObjectCELL& cell, const Door& link,
+                         std::chrono::steady_clock::time_point now)
+{
+    const bool changed = currentCell != cell.GetFormID();
+    currentCell = cell.GetFormID();
+    lastPanes = now;
+    panes.clear();
+    auto discovered = DiscoverPanes(cell, player, settings, changed);
+    panes = std::move(discovered.panes);
+    if (changed)
+    {
+        spdlog::info("Interior {:08X}: {} qualifying panes; exterior entrance {:08X}, shell {:08X}",
+                     currentCell, panes.size(), link.exterior, link.host);
+    }
+    Status(fmt::format("interior {:08X}: {} panes, {} window textures, {} unsupported shapes, {} without "
+                       "usable aperture inputs",
+                       currentCell, panes.size(), discovered.windowTextures, discovered.unsupported,
+                       discovered.unprofiled));
+}
+const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCELL& cell)
+{
+    const Door* link = nullptr;
+    float best = 1e30f;
+    for (const auto& door : snapshot->doors)
+    {
+        if (door.cell == cell.GetFormID())
+        {
+            if (currentCell == cell.GetFormID() && anchorDoor == door.exterior)
+            {
+                link = &door;
+                break;
+            }
+            const auto distance = Distance2(ToVector(player.GetPosition()), door.inside);
+            if (distance < best)
+            {
+                best = distance;
+                link = &door;
+            }
+        }
+    }
+    if (!link)
+    {
+        auto recovered = RecoverEntrance(*snapshot, cell, player, settings);
+        if (recovered)
+        {
+            auto updated = std::make_shared<Snapshot>(*snapshot);
+            updated->doors.push_back(*recovered);
+            snapshot = std::move(updated);
+            link = &snapshot->doors.back();
+            spdlog::info("Recovered entrance from loaded interior door {:08X}", link->interior);
+        }
+    }
+
+    return link;
+}
+std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& link)
+{
+    auto next = std::make_shared<Frame>();
+    next->exterior = snapshot;
+    next->panes = panes;
+    next->cell = currentCell;
+    next->host = link.host;
+    for (const auto& shell : snapshot->shells)
+    {
+        if (shell.owner == link.host)
+        {
+            next->hostVolume = shell.volume;
+            break;
+        }
+    }
+    next->portal = ExteriorToInterior(link.inside, link.insideYaw, link.outside, link.outsideYaw,
+                                      settings.yawCorrection, settings.interiorScale);
+    auto* calendar = RE::Calendar::GetSingleton();
+    const float hour = calendar ? calendar->GetHour() : snapshot->hour;
+    next->environment = SampleEnvironment(snapshot.get(), hour, &weatherTransition);
+    SampleClouds(*next);
+    SamplePrecipitation(*next);
+
+    if (auto* lighting = cell.GetLighting())
+    {
+        const auto c = lighting->ambient;
+        next->reflection = {std::pow(c.red / 255.0f, 2.2f), std::pow(c.green / 255.0f, 2.2f),
+                            std::pow(c.blue / 255.0f, 2.2f), 0};
+    }
+
+    return next;
+}
+void Scene::LogEnvironment(const Environment& environment, std::chrono::steady_clock::time_point now)
+{
+    if (loggedWeather != environment.current ||
+        (settings.diagnostics && now - lastCapture > std::chrono::seconds(10)))
+    {
+        loggedWeather = environment.current;
+        lastCapture = now;
+        auto* sky = RE::Sky::GetSingleton();
+        spdlog::info("Exterior environment: weather={:08X}, previous={:08X}, blend={:.3f}, climate={:08X}, "
+                     "hour={:.2f}, source={}, sky colors={}, sky mode={}, sky clock={:.2f}",
+                     environment.current, environment.previous, environment.weatherBlend, environment.climate,
+                     environment.hour, environment.engineWeather ? "engine weather" : "retained weather",
+                     environment.engineColors ? "engine evaluated" : "record fallback",
+                     sky ? static_cast<unsigned>(sky->mode.get()) : 0, sky ? sky->currentGameHour : 0);
+    }
+}
+} // namespace ws

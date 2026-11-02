@@ -1,0 +1,129 @@
+#pragma once
+#include "D3DTestSupport.h"
+#include <Windows.h>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include "TextureAperture.h"
+#include <d3d11shader.h>
+#include <wrl/client.h>
+#include <array>
+#include <cstring>
+#include <cstddef>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <fstream>
+#include "Aperture.h"
+#include "WindowCoverage.h"
+#include "Shader.h"
+#include "EffectAnimation.h"
+#include "Billboard.h"
+#include "PortalMath.h"
+#include "Environment.h"
+#include "HostGeometry.h"
+#include "GeometryRanges.h"
+#include "GeometryPolicy.h"
+#include "ProjectionPolicy.h"
+#include "SurfacePolicy.h"
+
+namespace shader_test
+{
+using Microsoft::WRL::ComPtr;
+using namespace ws;
+using test::CheckD3D;
+using test::Require;
+using Params = RenderParams;
+struct Texture
+{
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11RenderTargetView> rtv;
+};
+// One suite owns a WARP pipeline; named scenarios preserve its authored render sequence.
+class ShaderFixture final : public test::SoftwareDevice
+{
+  public:
+    explicit ShaderFixture(const char* profilePath);
+    void CheckHostClipping();
+    void CheckWindowReveals();
+    void CheckTwoSidedScenery();
+    void CheckGlassOcclusion();
+    void CheckProfileMasks();
+    void CheckGlassReflections();
+    void CheckGlassColorAndRetention();
+    void CheckLighting();
+    void CheckShadowFiltering();
+    void CheckMaterialsAndSky();
+    void CheckRetainedLod();
+    void CheckEffectsAndTerrain();
+    void CheckDistantDepth();
+    void CheckSpatialResolve();
+    void CheckWeatherSprites();
+    void CheckHostContext();
+
+  private:
+    void CreateShadersAndLayout();
+    void CreateGeometryAndParameters();
+    void CreateMaterialsAndTargets();
+    void BindInitialPipeline();
+    void UploadParameters();
+    Texture MakeTexture(DXGI_FORMAT format, unsigned w, unsigned h, const void* pixels, unsigned pitch,
+                        bool target = false);
+    std::array<unsigned char, 4> ReadPixel(unsigned x, unsigned y = 32);
+    std::vector<unsigned char> ReadImage();
+    void Composite(ID3D11ShaderResourceView* pane, ID3D11ShaderResourceView* gameDepth,
+                   bool keepOriginal = false);
+    void DrawScene(ID3D11ShaderResourceView* source = nullptr);
+    std::array<unsigned char, 4> DrawLitScene();
+    const char* profilePath;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11VertexShader> skyVS;
+    ComPtr<ID3D11VertexShader> particleVS;
+    ComPtr<ID3D11PixelShader> scenePS;
+    ComPtr<ID3D11PixelShader> glassPS;
+    ComPtr<ID3D11PixelShader> skyPS;
+    ComPtr<ID3D11PixelShader> entryPS;
+    ComPtr<ID3D11PixelShader> shadowPS;
+    ComPtr<ID3D11PixelShader> particlePS;
+    ComPtr<ID3D11Buffer> vb;
+    ComPtr<ID3D11Buffer> cb;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Texture2D> staging;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11SamplerState> apertureSampler;
+    ComPtr<ID3D11SamplerState> comparisonSampler;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11DepthStencilView> shadowDSV;
+    ComPtr<ID3D11ShaderResourceView> shadowSRV;
+    ComPtr<ID3D11DepthStencilState> shadowState;
+    Texture diffuse;
+    Texture glass;
+    Texture lead;
+    Texture tinted;
+    Texture masked;
+    Texture wood;
+    Texture depthMatch;
+    Texture depthFront;
+    Texture depthBehind;
+    Texture exterior;
+    Texture output;
+    Texture entries;
+    Texture aperture;
+    Params params, beforeLighting;
+    HostVolume host;
+    D3D11_SAMPLER_DESC sd{}, apertureDesc{};
+    D3D11_DEPTH_STENCIL_DESC shadowStateDesc{};
+    D3D11_VIEWPORT viewport{};
+    Mat4 stableLens;
+    ID3D11RenderTargetView* target{};
+    ID3D11ShaderResourceView* tex{};
+    ID3D11ShaderResourceView* entryDepth{};
+    ID3D11ShaderResourceView* nullView{};
+    ID3D11ShaderResourceView* apertureView{};
+    ID3D11SamplerState* apertureSampling{};
+    static constexpr float blue[]{0, 0, 1, 1};
+    static constexpr float front = .25f;
+};
+} // namespace shader_test

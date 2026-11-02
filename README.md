@@ -1,0 +1,152 @@
+# Windowsill
+
+Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
+
+Version 0.2.24 addresses the live snapshot-replacement crash reported outside the Blue Palace. Captured draws retain their source texture owners and create independent D3D texture views, so cleanup no longer releases the engine's old view pointers after a cell unload. Cloud and precipitation capture use independent views as well. Restart Skyrim after updating and repeat the outdoor/interior transitions; live confirmation remains pending.
+
+It retains loaded exterior geometry before you enter a building, maps it to the interior through the linked entrance, and renders it from your current camera. Moving around the room changes the view through each window, giving the scenery geometric parallax.
+
+## Features
+
+- Exterior views through profiled windows and automatic texture-based detection for other window materials.
+- Two-sided retained scenery and shadow casters to preserve ground and surfaces exposed by the mapped interior viewpoint; localized window reveals remove identified shell backing.
+- Glass masks that preserve painted frames and leading, with depth checks so room objects still obscure the view.
+- Current-hour weather lighting, directional ambient colors, moving sunlight and retained-scenery shadows, exterior image-space grading, fog, selected cloud layers, and precipitation using the active weather's particle textures and settings.
+- Glass transmission with the original texture's color and surface variation, subtle distortion, and angle-dependent reflections.
+- Palette-colored fire/effect surfaces with captured UV, opacity and intensity animation curves, camera-facing flame cards, authored alpha/additive blending, and exclusion of heat-distortion volumes from color rendering.
+- Landscape LOD normal decoding and available terrain noise detail.
+- An independent reversed floating-point exterior depth range, preserving closely spaced distant surfaces and scenery beyond the room camera's far plane.
+- Stable presentation projection, jitter-corrected room-depth sampling, and four-sample spatial antialiasing from the first frame, including during camera motion.
+- Light-space receiver-plane shadow filtering and source-flagged decal layering, avoiding camera-dependent shadow-bias dropouts and coplanar overlay depth conflicts.
+- Configurable capture budgets, material filters, and diagnostic views.
+
+Windowsill does not replace architecture or override cells, worldspaces, placed references, or navigation meshes. Its lightweight companion ESP contains only a metadata global. No Papyrus scripts or plugin save data are used.
+
+For component responsibilities, dependency contracts and the scene/render workflow, see [the architecture guide](ARCHITECTURE.md).
+
+**The project is experimental. Automated checks cover rendering and geometry logic, but in-game visual acceptance, performance, and broad compatibility remain unverified.** See [validation](VALIDATION.md) and the [development roadmap](IMPLEMENTATION_PLAN.md).
+
+## Requirements
+
+- A supported x64 Skyrim Special Edition or Anniversary Edition runtime, with matching SKSE64 and Address Library.
+- D3D11.1 support and SDR output.
+- The Microsoft Visual C++ x64 runtime.
+
+The plugin enforces a runtime allowlist in [Plugin.cpp](src/Plugin.cpp); inclusion is not a tested compatibility guarantee. Original Skyrim and Skyrim VR are unsupported. ENB, HDR, frame generation, and Direct3D conversion layers are unsupported. The exterior lighting simulation runs independently of vanilla or Community Shaders and adds no Community Shaders dependency. Live compatibility with Community Shaders remains unverified; its custom tone mapping, linear lighting, PBR and other advanced effects are not reproduced.
+
+## Installation
+
+1. Install a packaged Windowsill mod archive with Mod Organizer 2 or another mod manager. A GitHub source download is not an installable mod archive.
+2. Enable the mod and `Windowsill.esp`. Ensure `Windowsill.dll` and `Windowsill.ini` are installed under `SKSE/Plugins`. The optional `Windowsill.apertures` supplies precise overrides for known layouts.
+3. Launch Skyrim through SKSE.
+4. Start outdoors, approach a building's entrance, wait at least two seconds for capture, and enter normally.
+
+Starting directly indoors provides no exterior snapshot until you go outside and enter again. To uninstall, disable the mod and its ESP, then restart Skyrim.
+
+## Configuration
+
+Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim. The [shipped configuration](config/Windowsill.ini) documents all settings.
+
+| Settings | Purpose |
+| --- | --- |
+| `Enabled` | Enable or disable the plugin |
+| `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets |
+| `DoorRadius`, `PaneRange`, `MaxPanes` | Control entrance and window discovery |
+| `GlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass |
+| `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
+| `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |
+| `IncludeTextures`, `ExcludeTextures` | Filter candidate window materials |
+| `AutoApertures` | `1`: detect unprofiled windows; `2`: also regenerate general profiles from textures; `0`: profiles only |
+| `YawCorrectionDegrees`, `InteriorScale` | Calibrate alignment for changed interior layouts |
+| `Diagnostics`, `DebugView` | Inspect materials and rendering |
+
+Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays unchanged, check texture discovery filters, aperture diagnostics, missing exterior capture or weather data, and shader initialization errors. `DebugView` selects normal rendering (`0`), aperture coverage (`1`), transformed UVs (`2`), or the exterior before glass shading (`3`).
+
+Version 0.2.17 fixes a confirmed resource-release crash during DLL shutdown and skips capture until the destination cell is attached and agrees with the engine's active interior/exterior state. Save/load resets are serialized with scene updates. Scene, renderer, and scheduler state live until process exit, avoiding late graphics releases and worker joins under the loader lock; normal gameplay resets still release captured resources. Restart Skyrim after installing. Repeated outdoor transitions still require live verification; see [VALIDATION.md](VALIDATION.md) for the crash evidence and limits.
+
+Version 0.2.18 adds the shared Solitude `SWindow03` glass layout used in the Blue Palace. `GlassOpacity=0.35` retains 35% of the game's original rendered glass over the exterior, preserving its texture, colored decoration, glow and material shading even against dark scenery. Opaque frames and leading stay original. `0` fully replaces the glass; `1` keeps its original opaque appearance. Existing INIs without this setting use the new default. Restart Skyrim after installing.
+
+`GlassTint=0.65` additionally filters the exterior with the source texture's color. Its range is `0` (no filter) to `1` (full source-color filtering). `GlassTransmission` controls transmitted brightness independently of the retained glass layer. Texture alpha remains a material mask; detected or profiled apertures define where glass can transmit.
+
+`MaxRetainedMiB` controls the amount of retained scenery, not texture resolution. Capture preserves the visible sections of segmented object LOD and the selected mesh LOD range, so hidden low-detail surfaces do not cover detailed scenery. The high-detail defaults retain up to 1,536 MiB and 12,000 draws within 30,000 units for local geometry. Capture reserves up to a quarter of the memory/draw budget for the loaded skyline, then keeps nearby detailed scenery, then fills spare capacity with remaining LOD. The log reports supported candidates, retained/dropped draws, resource use, and hidden triangles omitted from capture. Distant scenery still uses the detail Skyrim has loaded; increasing the retention budget cannot add detail to those source assets.
+
+## Exterior lighting
+
+The geometry stays captured, but its lighting is evaluated from the current game clock on every scene update, including after waiting or sleeping indoors. The exterior climate and current/outgoing weather supply the time-of-day colors, six directional ambient colors, fog, and image-space sunlight scale, additive sky scale, saturation, brightness, tint, contrast and Reinhard white coefficient. Indoor ambient light only supplies the fallback glass reflection. `Brightness=1.0` is the neutral default; an existing customized INI can retain its previous multiplier.
+
+The sun orbit starts at the observed outdoor sun position and advances through the retained climate's day/night cycle. The sky uses separate horizon, lower-sky and upper-sky colors and hides the solar disc below the horizon. Nighttime directional illumination uses the weather's night colors and an approximate above-horizon path. Cached 4096-square shadow maps relight retained static geometry as the direction changes, including after time skips. Completed shadow maps blend on every presented frame over the measured update interval, avoiding the visible once-per-second shadow jumps. Bilinear comparison filtering and receiver-slope depth correction reduce shimmer on buildings. Alpha-tested surfaces preserve transparent holes.
+
+Shadow work runs in batches of at most 128 indexed submissions or 2 ms of CPU submission time per frame; this is not a GPU timing guarantee. Two completed maps remain available during interpolation while a third map builds. The three maps add 192 MiB beyond retained resource and screen-target memory; their casters and coverage are limited to captured scenery. Interpolation can briefly soften moving shadow edges and follows completed captures with a small delay. Large time skips discard an obsolete in-progress map and rebuild from the new clock.
+
+Live engine weather changes take precedence. If an in-progress weather blend freezes indoors, Windowsill completes that blend using its last observed rate, or a one-game-hour full-transition fallback when no rate was observed. It does not select later random weather, update global Sky state, or load exterior gameplay cells. The palette continues to change with time even if the engine stops updating outdoor colors.
+
+This is an exterior lighting simulation. Image-space grading uses a fixed outdoor contrast pivot; view-dependent eye adaptation, bloom and renderer-specific postprocessing are not copied from the room or reproduced exactly.
+
+Version 0.2.19 replaces the round procedural snow overlay with perspective-sized sprites from the current/outgoing weather's particle texture, including texture replacers. Particle sizes, gravity, rotation, atlas layout, volume, density and transition thresholds come from the weather's shader-particle record. Exterior emitter wind is retained when available. Particles render behind the window and respect retained scenery depth, then receive the same glass and exterior grading as the view. Invalid or missing particle resources omit that layer. Particle placement, density conversion, rain streaking and shelter occlusion remain approximations; Skyrim's outdoor particle pass is not replayed.
+
+Fire materials now preserve active float-controller curves for UV offsets/scales, opacity and emission intensity. They advance every presented frame, retain their capture phase and loop mode, and pause with the game. Numeric curve samples are retained without keeping exterior controller targets alive. Version 0.2.23 also preserves authored transforms beneath rotate-about-up and face-center billboard nodes, orienting flame cards toward the mapped indoor camera every frame. This addresses sideways fire cards reported near Windhelm's gate from Candlehearth. Other billboard modes keep their captured pose. Particle emitters, mesh deformation and other controller types remain unsupported. Restart Skyrim and capture outdoors again after updating.
+
+Version 0.2.25 corrects unwanted flame roll introduced by the face-center calculation: the cards now use their authored up axis while facing the mapped camera. This prevents tilted or upside-down flames when viewed from the opposite side or above/below their capture height. Their placement and child offsets remain anchored to the same billboard pivots. In-game acceptance of the reported Candlehearth view remains pending.
+
+## Window profiles
+
+All discovered window materials can now receive an aperture without hand-drawn polygons. `AutoApertures=1` generates a texture-space mask for materials without a matching profile, using the diffuse texture's authored colors, local dark strokes, atlas padding, and normal-map bevels/roughness when available. Masks use the game's loaded resources, including texture replacers and exposed streaming mips. They are generated on the GPU once per material, with at most one new mask per frame and a 1024-pixel longest edge, then reused with the material's UV transforms and wrap/clamp settings. They also supply the window entry planes used to reveal the linked exterior shell. Failed or pending generation retains the original window.
+
+The detector is heuristic: arbitrary textures do not encode a universal glass label. Neutral panes are the strongest case; smooth colored glass can be recognized with normal-map evidence. Ornate stained glass, gray stone/metal, unusual normal maps, low-resolution assets, and severely changed atlases can confuse detection. Inspect `DebugView=1` and use a precise override or exclusion where needed. Universal coverage and correct trim on every modded window are not established.
+
+[Windowsill.apertures](config/Windowsill.apertures) remains an optional set of precise overrides, including Windhelm's arches and Solitude's decorated glass. The default retains these verified masks. `AutoApertures=2` derives masks from textures even for general atlas profiles; model/shape-specific overrides still win. `AutoApertures=0` restores profile-only coverage. With no profile file, modes `1` and `2` use texture detection for every discovered candidate.
+
+An exact profile identifies a window regardless of its texture name; `IncludeTextures` discovers other candidates (default `window`). `ExcludeTextures` overrides both paths. The default no longer excludes stained, temple, or palace windows. Existing customized INIs retain their own filters. The same discovery rules identify exterior host shells and interior panes.
+
+Profiles match exact diffuse texture paths and can restrict a match to a model and shape. Paths are case insensitive and accept either slash style. Place specific overrides before general profiles.
+
+Version 0.2.20 makes exterior building identification independent of camera and occlusion culling when looking for window materials. Entrance matching prefers the building's rotated reference bounds over nearby bounding-sphere centers, including when recovering a door link after entering.
+
+Version 0.2.22 removes the global backface rejection introduced in 0.2.20 after reports of widespread holes and missing ground through Candlehearth windows. Retained scenery and shadow casters render both sides again. The building-identification fix, localized aperture reveals and texture-driven window masks remain active. Restart Skyrim and capture outdoors again after installing; in-game confirmation of restored ground is still pending.
+
+```ini
+[textures/example/customwindow.dds]
+Size=1024
+Model=architecture/example/customwindow.nif
+Shape=GlassSurface
+Polygon=32,32 480,32 480,992 32,992
+Polygon=544,32 992,32 992,992 544,992
+```
+
+Coordinates use the declared square reference UV space. Declare `Size` before polygons; multiple `Polygon` entries combine their glass regions. Use `GlassOnly=1` only for verified geometry containing glass alone. Invalid profiles are rejected and logged.
+
+Manual profiles assume their authored UV layout; texture-based masks follow the replacement pixels instead. Profiles describe shared material UV layouts rather than building or cell IDs. Run `node tools/make-apertures.mjs` to regenerate the optional shipped profiles without reading game assets.
+
+## Limitations
+
+- The exterior is retained static geometry, not a continuously loaded outdoor scene. Actors, animated water, grass, moving-object shadows, full terrain blending, and unloaded scenery are not reproduced. Retained static scenery does cast time-varying directional shadows.
+- Sky, nocturnal light direction, weather effects, and reflections are approximations. Frozen in-progress weather blends can finish locally; subsequent random weather selection still depends on the engine. Live exterior/interior comparisons remain unverified.
+- Composition runs at presentation time, outside Skyrim's normal temporal antialiasing and postprocessing pipeline. The exterior uses four spatial samples per display pixel and a stable camera projection, with no temporal history or settling period. This adds GPU work and about 170 MiB of target memory at 3440×1440. Exposure matching, renderer-specific scaling, and overlays need further work.
+- Different interior and exterior floorplans can cause alignment problems. Captured surfaces honor their material's sidedness; building-bound clipping additionally removes identified object-LOD proxy fragments. Visible detailed geometry, doors, and terrain remain even next to the entrance. Front-facing walls, unidentified proxies, or inaccurate bounds can still leave obstructions.
+- Fire/effect meshes retain their textures and geometry. Rotate-about-up and face-center billboards follow the current mapped camera; other billboard modes retain their captured pose. Supported material float controllers animate UVs, alpha and intensity; other controllers, particle emitters, mesh deformation, soft intersections and effect lighting/falloff are not reproduced. Heat-haze distortion volumes are omitted. Camera-facing surfaces do not cast retained-scenery shadows.
+- Special glass shaders and complex PBR materials are unsupported. Captured resource quality and configured budgets limit visible detail.
+- Rendering adds GPU and memory costs. Performance has not been measured across representative setups.
+
+## Building from source
+
+Use Windows with Visual Studio's Desktop development with C++ workload, a Windows SDK, CMake, and Node.js. Exact compiler and language requirements are declared in [CMakeLists.txt](CMakeLists.txt).
+
+Provide a [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) source checkout at `external/CommonLibSSE-NG` and a compatible installed dependency tree containing fmt, spdlog, DirectXTK, and the rapidcsv header. [THIRD_PARTY.md](THIRD_PARTY.md) records the dependency revisions used by this project. Dependencies and local build outputs are excluded from Git.
+
+Configure, compile, and run the native checks:
+
+```powershell
+cmake -S . -B build -A x64 -DCOMMONLIB_SOURCE=./external/CommonLibSSE-NG -DDEPENDENCIES_ROOT=./build/dependencies/install
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The DLL and release debug symbols are written to `build/bin/Release`. Keep the matching PDB when investigating a crash. Tests cover plugin resource lifetime, environment interpolation, aperture parsing and rasterization, geometry selection, scheduling, portal mapping, and software-rendered Direct3D shader behavior.
+
+For a full build and mod archive, use [Build.ps1](Build.ps1) with `-DependenciesRoot` pointing to your installed dependency tree. Packaging also requires corresponding dependency source archives and notices; supply `-DependencyDownloads` and `-VcpkgRoot` when using a vcpkg tree. The [source packaging tool](tools/source-package.mjs) lists the expected inputs. A complete source distribution includes those inputs and can use [Build-Dependencies.ps1](Build-Dependencies.ps1) to build dependencies. Package validation runs with `node --test tests/package.test.mjs` after packaging.
+
+## License
+
+Windowsill's own source is [MIT licensed](LICENSE). The combined DLL links CommonLibSSE-NG and is distributed under GPL terms with upstream exceptions. See [THIRD_PARTY.md](THIRD_PARTY.md) and [licenses](licenses) for dependency notices and corresponding-source requirements.
+
+No Skyrim meshes, textures, masters, archives, or executables are included in the repository. Local game inspection inputs and outputs remain excluded.

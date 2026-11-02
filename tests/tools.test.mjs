@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {crc32, makeZip} from '../tools/lib/zip.mjs';
+import {makeESP} from '../tools/lib/esp.mjs';
+import {projectRoot, sourceArchiveName} from '../tools/lib/project.mjs';
+import {sha256} from '../tools/lib/package-files.mjs';
+import {createModPackage} from '../tools/package.mjs';
+import {createSourcePackage} from '../tools/source-package.mjs';
+import {readAddressOffset} from '../tools/address-offset.mjs';
+import {readSKSEMetadata} from '../tools/skse-metadata.mjs';
+import {BsaArchive} from '../tools/lib/bsa.mjs';
+import {decodeLz4} from '../tools/lib/lz4.mjs';
+import {summarizeBsa} from '../tools/list-bsa.mjs';
+import {inspectBsa} from '../tools/inspect-bsa.mjs';
+import {generateApertures} from '../tools/make-apertures.mjs';
+import {unzip, records} from './support/package-inspection.mjs';
+import {
+  temporaryWorkspace,
+  writeFixture,
+  addressLibrary,
+  singleAssetBsa,
+  createPackagingInputs
+} from './support/tool-fixtures.mjs';
+
+const workspace = temporaryWorkspace(projectRoot);
+test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', () => {
+  assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
+  const entries = new Map([ [ 'z.txt', Buffer.from('last') ], [ 'a.txt', Buffer.from('first') ] ]);
+  assert.deepEqual(makeZip(entries), makeZip(new Map([...entries ].reverse())));
+  assert.deepEqual([...unzip(makeZip(entries)) ], [...entries ].reverse());
+  for (const name of ['../escape', '/absolute', 'bad\\path'])
+    assert.throws(() => makeZip(new Map([ [ name, Buffer.alloc(0) ] ])), /Unsafe ZIP/);
+});
+test('companion ESP retains its three-record shape',
+     () => { assert.deepEqual(records(makeESP()).map(record => record.type), [ 'TES4', 'GRUP', 'GLOB' ]); });
+test('aperture generator reproduces all shipped profiles byte for byte', () => {
+  assert.equal(generateApertures(),
+               fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8'));
+});
+test('Address Library flat and delta encodings retain offsets and scaling', () => {
+  assert.deepEqual(readAddressOffset(addressLibrary(5), 1),
+                   {format : 5, version : [ 1, 6, 1170, 0 ], id : 1, offset : '0x200', va : '0x140000200'});
+  assert.equal(readAddressOffset(addressLibrary(2), 10).offset, '0x1234');
+  assert.equal(readAddressOffset(addressLibrary(2), 11).offset, '0x123c');
+  assert.equal(readAddressOffset(addressLibrary(2), 12), undefined);
+  assert.throws(() => readAddressOffset(addressLibrary(5), 2), /out of range/);
+  assert.throws(() => readAddressOffset(Buffer.alloc(3), 0), /Truncated/);
+  assert.throws(() => readAddressOffset(addressLibrary(5), -1), /nonnegative/);
+});
+test('LZ4 handles overlapping matches, framed storage and malformed input', () => {
+  assert.equal(decodeLz4(Buffer.from([ 0x40, 97, 98, 99, 100, 4, 0 ]), 8).toString(), 'abcdabcd');
+  const header = Buffer.from([ 4, 34, 77, 24, 0x60, 0x40, 0 ]);
+  const block = Buffer.alloc(4);
+  block.writeUInt32LE(0x80000004);
+  assert.equal(
+      decodeLz4(Buffer.concat([ header, block, Buffer.from('test'), Buffer.alloc(4) ]), 4).toString(),
+      'test');
+  assert.throws(() => decodeLz4(Buffer.from([ 0, 0, 0 ]), 4), /offset/);
+  assert.throws(() => decodeLz4(Buffer.from([ 0x40, 1 ]), 4), /literal/);
+});
+test('BSA listing and inspection share the same archive parser', () => {
+  for (const version of [104, 105])
+    for (const compressed of [false, true]) {
+      const fixture = singleAssetBsa({version, compressed});
+      const filename = writeFixture(workspace, `assets-${version}-${compressed}.bsa`, fixture.archive);
+      const summary = summarizeBsa(filename);
+      assert.deepEqual(summary, {
+        version,
+        folders : 1,
+        files : 1,
+        windowNames : [ 'window.dds' ],
+        windowDirs : [ 'textures\\windows' ]
+      });
+      const archive = new BsaArchive(filename);
+      try {
+        assert.deepEqual(archive.readEntry(archive.entries[0]), fixture.body);
+      } finally {
+        archive.close();
+      }
+      const reports = [];
+      const output = path.join(workspace, `extract-${version}-${compressed}`);
+      inspectBsa(filename, 'window', output, value => reports.push(value));
+      assert.equal(reports[0].bytes, fixture.body.length);
+      assert.deepEqual(fs.readFileSync(path.join(output, 'textures/windows/window.dds')), fixture.body);
+    }
+});
+test('archive inspection rejects traversal and truncated input', () => {
+  const malicious = singleAssetBsa({name : '..\\..\\escape.dds'});
+  const filename = writeFixture(workspace, 'malicious.bsa', malicious.archive);
+  assert.throws(() => inspectBsa(filename, 'escape', path.join(workspace, 'destination')),
+                /Unsafe asset path/);
+  assert.throws(() => new BsaArchive(writeFixture(workspace, 'truncated.bsa', Buffer.alloc(4))), /Truncated/);
+});
+test('SKSE metadata reader checks the real Release DLL without executing it', () => {
+  const metadata =
+      readSKSEMetadata(fs.readFileSync(path.join(projectRoot, 'build/bin/Release/Windowsill.dll')));
+  assert.equal(metadata.name, 'Windowsill');
+  assert.equal(metadata.version, '0.2.25.0');
+  assert.equal(metadata.addressLibraryV5, true);
+  assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
+});
+test('source and mod packaging preserve current inputs and manifest hashes', () => {
+  const inputs = createPackagingInputs(path.join(workspace, 'packaging'));
+  const source = createSourcePackage(inputs);
+  const sourceFiles = unzip(fs.readFileSync(source.filename));
+  assert.equal(sourceFiles.get('src/example.cpp').toString(), 'source fixture');
+  const manifest = JSON.parse(sourceFiles.get('SOURCE-MANIFEST.json'));
+  assert.equal(manifest.archives.length, 3);
+  assert.equal(manifest.rapidcsvHeaderSHA256, sha256(Buffer.from('header fixture')));
+  const result = createModPackage({...inputs, bundle : inputs.commonlib});
+  const data = fs.readFileSync(result.filename);
+  const entries = unzip(data);
+  assert.ok(entries.has('Docs/Windowsill/ARCHITECTURE.md'));
+  assert.deepEqual(entries.get(`Docs/Windowsill/${sourceArchiveName}`), fs.readFileSync(source.filename));
+  for (const item of JSON.parse(entries.get('Docs/Windowsill/manifest.json')).files) {
+    assert.equal(entries.get(item.name).length, item.bytes);
+    assert.equal(sha256(entries.get(item.name)), item.sha256);
+  }
+  createModPackage({...inputs, bundle : inputs.commonlib});
+  assert.deepEqual(fs.readFileSync(result.filename), data);
+});

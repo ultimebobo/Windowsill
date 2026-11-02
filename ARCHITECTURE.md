@@ -1,0 +1,65 @@
+# Scene capture and rendering
+
+`Scene.cpp` coordinates game-thread updates. `Renderer.cpp` checks whether presentation is allowed and delegates to the render pipeline. Both accept their dependencies explicitly; `Get()` wires the production instances together and keeps their engine/GPU resources alive until process exit, as required by `ProcessLifetime.h`.
+
+## Responsibilities
+
+| Component | Owns |
+| --- | --- |
+| `Config` | INI parsing and aperture-profile loading |
+| `Scene` | Update cadence, entrance continuity, reset serialization and frame publication |
+| `SceneDiscovery` | Entrance recovery, building shells and interior window discovery |
+| `GeometryCapture` | Conversion of supported engine geometry, materials and animation into retained draws |
+| `ExteriorCapture` | Exterior traversal, candidate ordering and capture diagnostics |
+| `CaptureBudget` | Shared-resource accounting and skyline/detail retention priorities |
+| `FrameSource` | The single operation needed by a frame consumer |
+| `PresentationHooks` | DXGI hook chaining and duplicate-presentation prevention |
+| `RenderDevice` | Shaders, fixed pipeline states and size-dependent targets |
+| `DrawBindings` | Vertex layouts, material bindings, parameter uploads and aperture caches |
+| `ShadowPass` | Bounded shadow generation and publication of completed maps |
+| `RenderPipeline` | Frame preparation and the ordered entry-plane, sky, scenery, weather and glass passes |
+| `PipelineStateGuard` | Restoring the game's graphics context, including early returns and exceptions |
+| `Environment` sampling entry points | Wiring production sources to the sampling policies |
+| `EnvironmentPolicy` | Weather blending, live-palette precedence and retained exterior lighting references |
+| `EnvironmentSource` / `EngineEnvironment` | The scalar observation contract and its Skyrim adapter |
+| `WeatherLayers` | Cloud slot selection and bounded precipitation settings through narrow source interfaces |
+| `EngineWeatherLayers` | Reading cloud/particle records and loading game textures |
+| `AnimationClock` | Pause/freeze-aware animation time, with engine state sampled in its adapter |
+
+`SceneTypes.h` contains the shared data contracts. `EnvironmentSampling.h` exposes the game-thread environment adapter. `Windowsill.h` remains the plugin's compatibility entry point; implementation components include their own dependencies.
+
+Environment policy consumes value observations through `EnvironmentSource`, without engine objects or singleton lookups. Cloud records, precipitation records and textures have separate source interfaces, so a consumer only requires the operations it uses. Engine adapters supply those contracts; test sources exercise the same policies without Skyrim. Live sky colors can replace sky slots without replacing exterior fog or ambient light, and indoor observations cannot change the retained outdoor sun/wind reference.
+
+## SOLID boundaries
+
+- **Single responsibility:** capture, budgeting, discovery, resource creation, presentation hooks, material binding and shadow scheduling have separate owners. The coordinators express the workflow through named operations.
+- **Open/closed:** another frame producer implements `FrameSource` without changing rendering. Existing range, window, projection and shadow policies remain independent of the coordinators. Material conversion and render-pass changes have local extension points rather than requiring edits throughout scene scheduling and presentation.
+- **Liskov substitution:** a frame source returns a shared, immutable frame or an empty pointer when unavailable. Consumers retain ownership for the entire render. `Scene` implements this contract; implementation classes are not inheritance extension points.
+- **Interface segregation:** the renderer depends on `GetFrame()` alone. It does not require scene ticking, reset, entrance discovery or capture operations.
+- **Dependency inversion:** `Renderer` accepts `FrameSource&`; components accept configuration and GPU dependencies explicitly. Singleton access is confined to production wiring and the adapters that read engine state. Configuration and frame providers must outlive the components receiving their references.
+
+## Execution and lifetime
+
+Game-thread updates and reset share `updateMutex`. Only frame publication and retrieval use the shorter frame mutex. Published frames retain their exterior snapshot, so a new capture cannot invalidate an in-flight presentation.
+
+Captured draws also retain each unique `NiSourceTexture` owner. `RetainedTexture.h` creates Windowsill-owned SRVs over the original GPU resources, preserving view dimensions, formats and exposed mips. Draw member order releases those views before source texture owners. Weather texture loading uses the same view-creation helper. Captured pixels are shared rather than copied; budget accounting still deduplicates the underlying resources and charges per-draw owner-pointer storage.
+
+Render order is explicit in `RenderPipeline::Render`. Shadow batches build a spare map without exposing incomplete results. Entry planes establish window openings before scenery and weather render; glass composition is last. `PipelineStateGuard` releases temporary bindings and restores the host context on every exit path.
+
+Budgeting charges each retained GPU resource once, including aliased material views. Each draw's copied animation and billboard data is charged separately. The three retention passes reserve a quarter for the skyline, prioritize local detail, then fill spare capacity with distant geometry.
+
+## Verification
+
+Build with `cmake --build build --config Release`, then run `ctest --test-dir build -C Release --output-on-failure`. The component fixture uses D3D11 WARP to exercise the production budget, binding, aperture-cache, shadow-publication and context-restoration components. The existing geometry, shader, appearance, projection, lifetime and scheduler suites remain required. These checks do not establish live Skyrim visual acceptance.
+
+The repository's `.clang-format` defines the formatting used for the refactored components.
+
+## Tests and tools
+
+C++ test entry points list named scenarios through `tests/TestSupport.h`. D3D fixtures own WARP setup and resource creation. The shader regression keeps its existing render sequence explicit, with scenarios grouped into geometry, glass and lighting files; shared rendering/readback operations belong to `ShaderFixture`. Assertions, numeric tolerances and the original regression preconditions remain in the scenarios.
+
+JavaScript command files parse arguments and invoke exported operations only when run as the main module. `tools/lib` separates ZIP/ESP encoding, package file collection, PE and BSA parsing, LZ4 decoding, and aperture serialization/profile data. Source and mod packaging accept explicit input roots, allowing temporary fixtures to test the production workflows. Diagnostic readers share the BSA parser and close archive handles on all exit paths.
+
+PowerShell entry points coordinate build or smoke-test steps. `Build-Utilities.ps1` centralizes native command failure handling and path resolution. `SmokeTest-Utilities.ps1` separates runtime validation, file copying/linking and profile configuration; the INI data lives in `tools/templates`. Smoke preparation still uses the same workspace targets and does not modify the original game installation.
+
+In addition to CTest, run `node --test tests/tools.test.mjs tests/package.test.mjs` after generating the distributions, and `pwsh -NoProfile -File tests/ScriptTests.ps1`. The script fixtures cover deterministic archives, generated profiles, binary readers, package contents/hashes, PowerShell parsing, failed native commands, runtime compatibility checks and profile templates. `Build.ps1` runs these checks as part of its workflow.

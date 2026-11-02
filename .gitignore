@@ -1,0 +1,40 @@
+/build/
+/dist/
+/external/
+/.test-game/
+/third_party/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.pfx
+*.p12
+.aws/
+.ssh/
+.codex/
+.agents/
+
+# IDE state, diagnostics, and generated binaries
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+*.dmp
+*.pdb
+*.obj
+*.dll
+*.exe
+*.zip
+*.7z
+
+# Local game inputs and saves
+*.bsa
+*.ba2
+*.esm
+*.ess
+*.skse

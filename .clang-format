@@ -1,0 +1,16 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 110
+BreakBeforeBraces: Allman
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+InsertBraces: true
+SortIncludes: Never
+PointerAlignment: Left
+ReferenceAlignment: Left
+---
+Language: JavaScript
+IndentWidth: 2
+BreakBeforeBraces: Attach
+JavaScriptQuotes: Single
