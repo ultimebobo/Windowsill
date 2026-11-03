@@ -15,6 +15,7 @@ import {decodeLz4} from '../tools/lib/lz4.mjs';
 import {summarizeBsa} from '../tools/list-bsa.mjs';
 import {inspectBsa} from '../tools/inspect-bsa.mjs';
 import {generateApertures} from '../tools/make-apertures.mjs';
+import {inspectWindowMapping} from '../tools/window-mapping-report.mjs';
 import {unzip, records} from './support/package-inspection.mjs';
 import {
   temporaryWorkspace,
@@ -25,6 +26,21 @@ import {
 } from './support/tool-fixtures.mjs';
 
 const workspace = temporaryWorkspace(projectRoot);
+test('mapping report detects crossed floors and reversed portal facing', () => {
+  const portal = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const data = {schema:1,cell:1,interior:[{normal:[1,0,0]}],exterior:[{normal:[-1,0,0]}],
+                placements:[{valid:true,matched:true,exterior:0,interiorFloor:0,exteriorFloor:0,portal}]};
+  const good = inspectWindowMapping(data);
+  assert.equal(good.paired,1);
+  assert.equal(good.crossFloorPairs.length,0);
+  assert.equal(good.reversedOrTiltedPairs.length,0);
+  data.placements[0].exteriorFloor=1;
+  data.placements[0].portal=[-1,0,0,0, 0,-1,0,0, 0,0,1,0, 0,0,0,1];
+  const bad=inspectWindowMapping(data);
+  assert.equal(bad.crossFloorPairs.length,1);
+  assert.equal(bad.reversedOrTiltedPairs[0].orientationErrorDegrees,180);
+  assert.throws(()=>inspectWindowMapping({schema:2}),/Unsupported/);
+});
 test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', () => {
   assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
   const entries = new Map([ [ 'z.txt', Buffer.from('last') ], [ 'a.txt', Buffer.from('first') ] ]);
@@ -97,7 +113,7 @@ test('SKSE metadata reader checks the real Release DLL without executing it', ()
   const metadata =
       readSKSEMetadata(fs.readFileSync(path.join(projectRoot, 'build/bin/Release/Windowsill.dll')));
   assert.equal(metadata.name, 'Windowsill');
-  assert.equal(metadata.version, '0.2.26.0');
+  assert.equal(metadata.version, '0.2.30.0');
   assert.equal(metadata.addressLibraryV5, true);
   assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
 });

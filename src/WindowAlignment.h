@@ -227,8 +227,23 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
     }
     return result;
 }
-// Door alignment estimates the correspondence; each actual pair supplies its
-// own center and facade direction. Keep Z upright and preserve uniform scale.
+inline Mat4 UprightWindowPortal(Vec3 inside, Vec3 outside, Vec3 insideNormal, Vec3 outsideNormal, float scale)
+{
+    const float angle =
+        std::atan2(insideNormal.y, insideNormal.x) - std::atan2(outsideNormal.y, outsideNormal.x);
+    Mat4 portal = Mat4::Identity();
+    portal.m[0][0] = portal.m[1][1] = std::cos(angle) * scale;
+    portal.m[0][1] = -std::sin(angle) * scale;
+    portal.m[1][0] = std::sin(angle) * scale;
+    portal.m[2][2] = scale;
+    const auto offset = inside - Transform(portal, outside);
+    portal.m[0][3] = offset.x;
+    portal.m[1][3] = offset.y;
+    portal.m[2][3] = offset.z;
+    return portal;
+}
+// Legacy geometric helper when only an entrance orientation is available.
+// Facade correspondence below resolves both outward directions explicitly.
 inline Mat4 WindowPortal(const WindowSurface& inside, const WindowSurface& outside, const Mat4& doorPortal,
                          float scale)
 {
@@ -238,127 +253,6 @@ inline Mat4 WindowPortal(const WindowSurface& inside, const WindowSurface& outsi
     {
         normal = {-normal.x, -normal.y, 0};
     }
-    const float angle = std::atan2(normal.y, normal.x) - std::atan2(outside.normal.y, outside.normal.x);
-    Mat4 portal = Mat4::Identity();
-    portal.m[0][0] = portal.m[1][1] = std::cos(angle) * scale;
-    portal.m[0][1] = -std::sin(angle) * scale;
-    portal.m[1][0] = std::sin(angle) * scale;
-    portal.m[2][2] = scale;
-    const auto offset = inside.center - Transform(portal, outside.center);
-    portal.m[0][3] = offset.x;
-    portal.m[1][3] = offset.y;
-    portal.m[2][3] = offset.z;
-    return portal;
-}
-// Minimum-cost, one-to-one assignment with a private unmatched slot for each
-// interior. A greedy nearest match can steal the only viable neighbor's window.
-inline std::vector<int> MatchWindows(std::span<const WindowSurface> inside,
-                                     std::span<const WindowSurface> outside, const Mat4& doorPortal)
-{
-    const size_t rows = inside.size(), columns = outside.size() + rows;
-    std::vector<int> result(rows, -1);
-    if (!rows || rows > 256 || outside.size() > 256)
-    {
-        return result;
-    }
-    const auto computeCost = [&](size_t i, size_t j)
-    {
-        if (j >= outside.size())
-        {
-            return 16.f;
-        }
-        const auto& a = inside[i];
-        const auto& b = outside[j];
-        const auto normal = WindowUnit(TransformDirection(doorPortal, b.normal));
-        const float facing = std::abs(WindowDot(a.normal, normal));
-        const float scale = std::sqrt(
-            WindowDot(TransformDirection(doorPortal, {1, 0, 0}), TransformDirection(doorPortal, {1, 0, 0})));
-        if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0 || !std::isfinite(scale))
-        {
-            return 1e6f;
-        }
-        const float ratio = a.width / std::max(1.f, b.width * scale);
-        const float aspect = (a.width / a.height) / (b.width / b.height);
-        if (facing < .866f || ratio < .25f || ratio > 4 || aspect < .333f || aspect > 3)
-        {
-            return 1e6f;
-        }
-        const auto delta = a.center - Transform(doorPortal, b.center);
-        const float reach = std::max(256.f, (a.width + b.width * scale) * 2);
-        const float vertical = std::max(128.f, (a.height + b.height * scale));
-        const float score = (delta.x * delta.x + delta.y * delta.y) / (reach * reach) +
-                            4 * delta.z * delta.z / (vertical * vertical) + 4 * (1 - facing) +
-                            std::abs(std::log(ratio)) + std::abs(std::log(aspect));
-        return std::isfinite(score) ? score : 1e6f;
-    };
-    std::vector<float> costs(rows * columns);
-    for (size_t i = 0; i < rows; ++i)
-    {
-        for (size_t j = 0; j < columns; ++j)
-        {
-            costs[i * columns + j] = computeCost(i, j);
-        }
-    }
-    const auto cost = [&](size_t i, size_t j) { return costs[i * columns + j]; };
-    std::vector<float> u(rows + 1), v(columns + 1);
-    std::vector<size_t> p(columns + 1), way(columns + 1);
-    for (size_t i = 1; i <= rows; ++i)
-    {
-        p[0] = i;
-        size_t j0 = 0;
-        std::vector<float> minimum(columns + 1, std::numeric_limits<float>::infinity());
-        std::vector<bool> used(columns + 1);
-        do
-        {
-            used[j0] = true;
-            const auto i0 = p[j0];
-            size_t j1 = 0;
-            float delta = std::numeric_limits<float>::infinity();
-            for (size_t j = 1; j <= columns; ++j)
-            {
-                if (!used[j])
-                {
-                    const float current = cost(i0 - 1, j - 1) - u[i0] - v[j];
-                    if (current < minimum[j])
-                    {
-                        minimum[j] = current;
-                        way[j] = j0;
-                    }
-                    if (minimum[j] < delta)
-                    {
-                        delta = minimum[j];
-                        j1 = j;
-                    }
-                }
-            }
-            for (size_t j = 0; j <= columns; ++j)
-            {
-                if (used[j])
-                {
-                    u[p[j]] += delta;
-                    v[j] -= delta;
-                }
-                else
-                {
-                    minimum[j] -= delta;
-                }
-            }
-            j0 = j1;
-        } while (p[j0]);
-        do
-        {
-            const auto j1 = way[j0];
-            p[j0] = p[j1];
-            j0 = j1;
-        } while (j0);
-    }
-    for (size_t j = 1; j <= outside.size(); ++j)
-    {
-        if (p[j] && cost(p[j] - 1, j - 1) < 16)
-        {
-            result[p[j] - 1] = static_cast<int>(j - 1);
-        }
-    }
-    return result;
+    return UprightWindowPortal(inside.center, outside.center, normal, outside.normal, scale);
 }
 } // namespace ws

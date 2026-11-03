@@ -214,11 +214,12 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
             "scene switch interpolated against another cell's shadows");
     gpu.context->ClearState();
 }
-Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner)
+Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior = false)
 {
     auto draw = MakeDraw(device);
     const Vec3 positions[]{{-50, 0, -100}, {50, 0, -100}, {50, 0, 100}, {-50, 0, 100}};
-    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    const std::uint16_t indices[]{0, exterior ? 2u : 1u, exterior ? 1u : 2u,
+                                  0, exterior ? 3u : 2u, exterior ? 2u : 3u};
     D3D11_BUFFER_DESC vd{};
     vd.ByteWidth = sizeof(positions);
     vd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -257,10 +258,12 @@ void CheckWindowMapping(RenderDevice& gpu)
     frame.host = 10;
     auto snapshot = std::make_shared<Snapshot>();
     frame.exterior = snapshot;
-    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {1000, 100, 200}, 10),
-                          MakeWindow(*gpu.device.Get(), {700, 100, 200}, 99)};
+    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {1000, 100, 200}, 10, true),
+                          MakeWindow(*gpu.device.Get(), {700, 100, 200}, 99, true)};
     frame.panes = {MakeWindow(*gpu.device.Get(), {800, 120, 220}, 20),
-                   MakeWindow(*gpu.device.Get(), {1700, 120, 220}, 21)};
+                   MakeWindow(*gpu.device.Get(), {500, 120, 220}, 21),
+                   MakeWindow(*gpu.device.Get(), {200, 120, 220}, 22),
+                   MakeWindow(*gpu.device.Get(), {-100, 120, 220}, 23)};
     for (auto& draw : snapshot->geometry)
     {
         draw.texture = glass.texture;
@@ -277,16 +280,96 @@ void CheckWindowMapping(RenderDevice& gpu)
         std::this_thread::yield();
     }
     const auto& windows = mapping.Update(frame, gpu);
-    Require(windows.size() == 1, "host filtering or one-to-one matching failed in retained-buffer path");
+    Require(windows.size() == 4 && !windows[0].inferred,
+            "one outdoor opening did not provide all four interior window views");
+    for (size_t i = 1; i < windows.size(); ++i)
+    {
+        Require(windows[i].inferred && std::memcmp(&windows[i].portal, &windows[0].portal, sizeof(Mat4)) == 0,
+                "retained-buffer path did not inherit the nearby matched window's transform");
+    }
     Require(Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
             "readback mapped the window to a doorway or neighbor's facade");
     Require(windows[0].pane.ranges.size() == 1 && windows[0].pane.ranges[0].count == 6,
             "split window lost its original index ranges");
     const auto before = windows[0].portal;
     frame.panes = std::vector<Draw>(frame.panes);
-    Require(mapping.Update(frame, gpu).size() == 1 &&
+    Require(mapping.Update(frame, gpu).size() == 4 &&
                 std::memcmp(&mapping.Update(frame, gpu)[0].portal, &before, sizeof(before)) == 0,
             "game-thread frame replacement restarted matching or changed the correspondence");
+    frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-300, -500, 0}, {1300, 100, 700}, 0);
+    frame.panes = {MakeWindow(*gpu.device.Get(), {800, 120, 220}, 20),
+                   MakeWindow(*gpu.device.Get(), {100, 220, 420}, 21),
+                   MakeWindow(*gpu.device.Get(), {-600, 320, 820}, 22),
+                   MakeWindow(*gpu.device.Get(), {-1300, 420, 1200}, 23)};
+    for (auto& draw : frame.panes)
+    {
+        draw.texture = glass.texture;
+    }
+    const auto awaitWindows = [&]
+    {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < limit)
+        {
+            gpu.context->Flush();
+            std::this_thread::yield();
+        }
+    };
+    awaitWindows();
+    const auto& fitted = mapping.Update(frame, gpu);
+    Require(fitted.size() == 4, "retained-buffer facade fit dropped windows");
+    float previous = INFINITY;
+    for (size_t i = 0; i < fitted.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(fitted[i].estimated == fitted[i].inferred && Inverse(fitted[i].portal, inverse),
+                "genuine facade anchor was lost in retained-buffer mapping");
+        const auto point = Transform(inverse, fitted[i].pane.center);
+        Require(std::abs(point.y - 100) < .01f && point.x >= -250.01f && point.x <= 1250.01f &&
+                    point.z >= 99.99f && point.z <= 600.01f && point.x < previous,
+                "readback did not project and fit distinct views to the facade");
+        previous = point.x;
+    }
+    frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-300, -500, 0}, {1300, 100, 500}, 0);
+    const auto& resized = mapping.Update(frame, gpu);
+    Mat4 resizedInverse{};
+    Require(resized.size() == 4 && Inverse(resized.back().portal, resizedInverse) &&
+                std::abs(Transform(resizedInverse, resized.back().pane.center).z - 400) < .01f,
+            "changed facade bounds reused stale placements");
+    auto multipart = std::make_shared<Snapshot>(*snapshot);
+    for (float x : {400.f, -200.f, -800.f})
+    {
+        auto draw = MakeWindow(*gpu.device.Get(), {x, 100, 200}, 11, true);
+        draw.texture = glass.texture;
+        multipart->geometry.push_back(std::move(draw));
+    }
+    frame.exterior = multipart;
+    frame.hostOwners = {10, 11};
+    for (auto& draw : frame.panes)
+    {
+        draw.world.m[0][0] = draw.world.m[1][1] = draw.world.m[2][2] = 2;
+        draw.world.m[2][3] = draw.center.z = 220;
+        draw.radius *= 2;
+    }
+    awaitWindows();
+    const auto& corresponding = mapping.Update(frame, gpu);
+    Require(corresponding.size() == 4, "multipart host lost scaled interior windows");
+    for (size_t i = 0; i < corresponding.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(!corresponding[i].inferred && !corresponding[i].estimated &&
+                    Inverse(corresponding[i].portal, inverse),
+                "connected main-hall windows were not available for correspondence");
+        const auto point = Transform(inverse, corresponding[i].pane.center);
+        Require(Distance2(point, {1000 - 600.f * i, 100, 200}) < .01f &&
+                    std::abs(corresponding[i].portal.m[2][2] - 2) < .01f,
+                "retained-buffer matching ignored exterior opening order or aperture scale");
+    }
+    frame.exterior = std::make_shared<Snapshot>();
+    awaitWindows();
+    const auto& shellViews = mapping.Update(frame, gpu);
+    Require(shellViews.size() == 4 && std::all_of(shellViews.begin(), shellViews.end(), [](const auto& window)
+                                                  { return window.inferred && window.estimated; }),
+            "shell without captured exterior glass did not publish estimated pane renders");
     frame.cell = 2;
     frame.host = 99;
     Require(mapping.Update(frame, gpu).empty(), "cell transition retained another room's matching");
@@ -326,6 +409,10 @@ void CheckWindowLighting()
     Require(Distance2(WindowUnit(TransformDirection(params.skyBasis, direction)),
                       WindowUnit({.2f, .3f, .8f})) < 1e-5f,
             "sky or directional ambient rotated away from its exterior axes");
+    params = baseline;
+    Require(AlignWindowParameters(params, door, WindowPortal(inside, outside, door, 3)) &&
+                std::abs(params.quality.z - 1.f / 3) < 1e-6f,
+            "oversized-window scale did not update exterior clipping and weather units");
 }
 void CheckAutomaticWindowMapping(RenderDevice& gpu)
 {
@@ -333,7 +420,7 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     WindowMapping mapping(settings);
     const auto make = [&](Vec3 center, unsigned owner, bool glass)
     {
-        auto draw = MakeWindow(*gpu.device.Get(), center, owner);
+        auto draw = MakeWindow(*gpu.device.Get(), center, owner, owner == 10);
         struct Vertex
         {
             Vec3 position;

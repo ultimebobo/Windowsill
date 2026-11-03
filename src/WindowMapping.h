@@ -1,6 +1,6 @@
 #pragma once
 #include "RenderDevice.h"
-#include "WindowAlignment.h"
+#include "FacadeMapping.h"
 
 namespace ws
 {
@@ -8,6 +8,8 @@ struct MappedWindow
 {
     Draw pane;
     Mat4 portal;
+    bool inferred{};
+    bool estimated{};
 };
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
 {
@@ -25,6 +27,7 @@ inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, 
     params.sunDirection = {sun.x, sun.y, sun.z, 0};
     params.lightDirection = {light.x, light.y, light.z, 0};
     params.skyBasis = inverse;
+    params.quality.z = std::sqrt(Distance2(TransformDirection(inverse, {1, 0, 0}), {}));
     params.hostVolume = params.hostVolume * toDoor;
     params.shadowView = params.shadowView * toDoor;
     params.previousShadowView = params.previousShadowView * toDoor;
@@ -61,8 +64,11 @@ class WindowMapping
     RE::FormID cell{}, host{};
     std::vector<size_t> interior, exterior;
     Mat4 doorPortal{};
+    HostVolume facadeVolume;
+    std::optional<Vec3> entrance;
+    std::optional<size_t> mappingDigest;
     bool dirty{};
     const Config& settings;
-    std::array<size_t, 3> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX};
+    std::array<size_t, 5> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 };
 } // namespace ws

@@ -45,7 +45,9 @@ std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
 
 void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& tes, const Config& settings)
 {
-    // Find the building shell at each entrance. A shell has glass and a large bound touching the doorway.
+    // Prefer shells with glass. Keep bounded architecture as a fallback for
+    // buildings whose exterior has no recognized window material at all.
+    std::vector<Snapshot::Shell> fallbackShells;
     tes.ForEachReferenceInRange(
         &player, settings.doorRadius + 4096,
         [&](RE::TESObjectREFR* ref)
@@ -102,7 +104,7 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                 },
                 GeometryVisibility::IncludeCulled); // Shell identity must not depend on outdoor
                                                     // camera/occlusion culling.
-            if (glass)
+            if (glass || model.starts_with("architecture/") || model.starts_with("meshes/architecture/"))
             {
                 const auto& bounds = base->boundData;
                 RE::NiTransform placement{};
@@ -111,18 +113,42 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                 placement.scale = ref->GetScale();
                 const auto& low = bounds.boundMin;
                 const auto& high = bounds.boundMax;
-                snapshot.shells.push_back(
-                    {ref->GetFormID(), ToVector(root->worldBound.center), root->worldBound.radius,
-                     hasRotation
-                         ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
-                                          {float(high.x), float(high.y), float(high.z)})
-                         : HostVolume{}});
+                Snapshot::Shell shell{
+                    ref->GetFormID(), ToVector(root->worldBound.center), root->worldBound.radius,
+                    hasRotation
+                        ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
+                                         {float(high.x), float(high.y), float(high.z)})
+                        : HostVolume{}};
+                if (glass)
+                {
+                    snapshot.shells.push_back(shell);
+                }
+                else if (shell.volume.valid)
+                {
+                    fallbackShells.push_back(shell);
+                }
             }
             return RE::BSContainer::ForEachResult::kContinue;
         });
     for (auto& door : snapshot.doors)
     {
         door.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), door.outside);
+    }
+    for (auto& door : snapshot.doors)
+    {
+        if (!door.host)
+        {
+            door.host = FindHost(std::span<const Snapshot::Shell>(fallbackShells), door.outside);
+        }
+    }
+    // Retain only selected fallback shells, for frame bounds and recovered doors.
+    for (const auto& shell : fallbackShells)
+    {
+        if (std::any_of(snapshot.doors.begin(), snapshot.doors.end(),
+                        [&](const auto& door) { return door.host == shell.owner; }))
+        {
+            snapshot.shells.push_back(shell);
+        }
     }
 }
 

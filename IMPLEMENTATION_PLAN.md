@@ -4,7 +4,7 @@ The goal is a convincing exterior view that follows outdoor time and weather, pr
 
 ## Implemented foundations
 
-- Per-surface interior/exterior window correspondence using aperture-filtered retained geometry, nonblocking render-thread readback, one-to-one assignment, window-centered camera transforms, per-window culling/composition and shared remapped shadows. Missing/unsupported counterparts retain original glass; live correspondence and performance acceptance remain pending.
+- Hierarchical correspondence using sill levels, signed wall rows, shape-context histograms, Hungarian row assignment and Needleman-Wunsch window sequences. Courtyard planes remain candidates; matches cannot cross levels or reverse facing. Extra windows receive explicit facade estimates. Full offline replays cover all 139 Blue Palace and 84 Dragonsreach exterior surfaces, including the entrance court, six ground lateral windows and eight upper main-hall windows. Numeric JSON snapshots and a reporting tool are enabled for further diagnosis; live visual/performance acceptance remains pending.
 - Authored rotate-about-up/face-center billboard transforms replayed against the mapped indoor eye each Present, with authored-up roll constraints, copied child offsets, nested transforms, conservative rotating bounds and no retained exterior scene-node pointers.
 - Captured effect-material UV, alpha and intensity float curves evaluated each Present; weather-record sprite precipitation with authored textures/settings and pane/scenery depth rejection. Native particle simulation, shelter masks and other animation controllers remain outstanding.
 - Shared Solitude/Blue Palace SWindow03 aperture layout and configurable retention of the original rendered glass surface over exterior scenery.

@@ -13,6 +13,8 @@ struct Config
     unsigned maxRetainedMiB{1536};
     float brightness{1.0f}, glassTint{0.65f}, leadCutoff{0.18f}, depthTolerance{0.00015f};
     bool diagnostics{false}, legacyTextureMask{false};
+    bool mappingDiagnostics{true};
+    std::filesystem::path mappingLogDirectory;
     unsigned autoApertures{1};
     unsigned anisotropy{16}, debugView{};
     float glassOpacity{0.35f}, glassTransmission{0.96f}, glassReflection{0.25f}, glassRoughness{0.18f},

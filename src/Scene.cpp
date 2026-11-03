@@ -248,13 +248,13 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
     next->panes = panes;
     next->cell = currentCell;
     next->host = link.host;
-    for (const auto& shell : snapshot->shells)
+    next->exteriorEntrance = link.outside;
+    for (const auto index :
+         ConnectedHostShells(std::span<const Snapshot::Shell>(snapshot->shells), link.host))
     {
-        if (shell.owner == link.host)
-        {
-            next->hostVolume = shell.volume;
-            break;
-        }
+        const auto& shell = snapshot->shells[index];
+        next->hostOwners.push_back(shell.owner);
+        next->hostVolume = MergeHostVolume(next->hostVolume, shell.volume);
     }
     next->portal = ExteriorToInterior(link.inside, link.insideYaw, link.outside, link.outsideYaw,
                                       settings.yawCorrection, settings.interiorScale);

@@ -19,13 +19,23 @@ void ShaderFixture::CheckIndividualWindowViews()
     params.view.m[3][3] = 1;
     // Two room windows are much closer together and at different setbacks
     // than the outdoor ones. A common door transform misses both landmarks.
-    const WindowSurface inside[]{{{-60, 0, 100}, {0, 1, 0}, 60, 160}, {{60, 0, 100}, {0, 1, 0}, 60, 160}};
-    const WindowSurface outside[]{{{-300, 500, 100}, {0, 1, 0}, 60, 160},
-                                  {{300, 700, 100}, {0, 1, 0}, 60, 160}};
+    std::vector<WindowSurface> inside{{{-60, 0, 100}, {0, -1, 0}, 60, 160},
+                                      {{60, 0, 100}, {0, -1, 0}, 60, 160}};
+    std::vector<WindowSurface> outside{{{-300, 500, 100}, {0, 1, 0}, 60, 160},
+                                       {{300, 700, 100}, {0, 1, 0}, 60, 160}};
     const unsigned redPixel = 0xff0000ff, greenPixel = 0xff00ff00;
     auto red = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &redPixel, 4);
     auto green = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &greenPixel, 4);
-    ID3D11ShaderResourceView* colors[]{red.srv.Get(), green.srv.Get()};
+    std::vector<ID3D11ShaderResourceView*> colors{red.srv.Get(), green.srv.Get()};
+    std::vector<Mat4> portals;
+    const auto independent = AlignWindows(inside, outside, Mat4::Identity());
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Require(independent[i].matched && independent[i].exterior == static_cast<int>(i),
+                "different facade setbacks did not select their actual exterior openings");
+        portals.push_back(independent[i].portal);
+    }
+    float landmarkWidth = 70;
     const auto plane = [](Vec3 center, float width, float height)
     {
         auto model = Mat4::Identity();
@@ -41,7 +51,7 @@ void ShaderFixture::CheckIndividualWindowViews()
     const auto render = [&](bool align, ID3D11ShaderResourceView* depth)
     {
         context->ClearRenderTargetView(output.rtv.Get(), blue);
-        for (unsigned window = 0; window < 2; ++window)
+        for (size_t window = 0; window < inside.size(); ++window)
         {
             context->PSSetShaderResources(1, 1, &nullView);
             context->PSSetShaderResources(7, 1, &nullView);
@@ -63,17 +73,17 @@ void ShaderFixture::CheckIndividualWindowViews()
             context->OMSetBlendState(nullptr, nullptr, ~0u);
             context->PSSetShader(scenePS.Get(), nullptr, 0);
             context->PSSetShaderResources(2, 1, &depth);
-            const auto portal =
-                align ? WindowPortal(inside[window], outside[window], Mat4::Identity(), 1) : Mat4::Identity();
-            for (unsigned landmark = 0; landmark < 2; ++landmark)
+            const auto portal = align ? portals[window] : Mat4::Identity();
+            params.quality.z = 1 / std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
+            for (size_t landmark = 0; landmark < outside.size(); ++landmark)
             {
-                params.model = portal * plane(outside[landmark].center + Vec3{0, 100, 0}, 70, 180);
+                params.model = portal * plane(outside[landmark].center + Vec3{0, 100, 0}, landmarkWidth, 180);
                 UploadParameters();
                 context->PSSetShaderResources(0, 1, &colors[landmark]);
                 context->Draw(6, 0);
                 // An opaque captured glass layer sits exactly at the matched
                 // outdoor opening; it must not cover the farther landmark.
-                params.model = portal * plane(outside[landmark].center, 70, 180);
+                params.model = portal * plane(outside[landmark].center, landmarkWidth, 180);
                 UploadParameters();
                 auto* opaqueGlass = wood.srv.Get();
                 context->PSSetShaderResources(0, 1, &opaqueGlass);
@@ -95,6 +105,92 @@ void ShaderFixture::CheckIndividualWindowViews()
     render(true, depthFront.srv.Get());
     Require(ReadPixel(13)[2] > 240 && ReadPixel(51)[2] > 240,
             "room objects stopped occluding mapped windows");
+    // Only the first window has an outdoor counterpart. All four must view
+    // different landmarks in one continuous exterior coordinate system.
+    inside.clear();
+    outside.clear();
+    portals.clear();
+    for (float x : {-75.f, -25.f, 25.f, 75.f})
+    {
+        inside.push_back({{x, 0, 100}, {0, -1, 0}, 30, 160});
+        outside.push_back({{x + 10, 20, 100}, {0, 1, 0}, 30, 160});
+    }
+    const auto shared = AlignWindows(inside, std::span(outside).first(1), Mat4::Identity());
+    for (const auto& placement : shared)
+    {
+        Require(placement.valid, "four-window shader fixture lost a facade view");
+        portals.push_back(placement.portal);
+    }
+    const unsigned pinkPixel = 0xffff00ff, yellowPixel = 0xff00ffff;
+    auto pink = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &pinkPixel, 4);
+    auto yellow = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &yellowPixel, 4);
+    colors = {red.srv.Get(), green.srv.Get(), pink.srv.Get(), yellow.srv.Get()};
+    landmarkWidth = 38;
+    render(true, depthMatch.srv.Get());
+    const auto first = ReadPixel(8), second = ReadPixel(24), third = ReadPixel(40), fourth = ReadPixel(56);
+    Require(first[0] > 180 && first[1] < 10 && second[1] > 180 && second[0] < 10 && third[0] > 180 &&
+                third[2] > 180 && third[1] < 10 && fourth[0] > 180 && fourth[1] > 180 && fourth[2] < 10,
+            "shared-anchor windows repeated one view or lost their relative exterior sightlines");
+    render(true, depthFront.srv.Get());
+    Require(ReadPixel(8)[2] > 240 && ReadPixel(56)[2] > 240,
+            "shared-anchor window views ignored foreground room depth");
+    // Four recessed windows span more room width than the building facade.
+    // Fit their exterior positions and verify distinct landmarks still render
+    // through production entry-plane and depth-tested glass shaders.
+    std::array<float, 64> facadeDepth{};
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        inside[i].center.y = 10.f * i;
+        for (size_t x = i * 16; x < (i + 1) * 16; ++x)
+        {
+            facadeDepth[x] = .5f + .0025f * inside[i].center.y;
+        }
+    }
+    const auto host = MakeHostVolume(Mat4::Identity(), {-80, -200, 0}, {50, 20, 300}, 0);
+    const auto fitted = AlignWindows(inside, std::span(outside).first(1), Mat4::Identity(), host);
+    portals.clear();
+    for (size_t i = 0; i < fitted.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(fitted[i].valid && Inverse(fitted[i].portal, inverse), "fitted shader window has no portal");
+        portals.push_back(fitted[i].portal);
+        outside[i].center = Transform(inverse, inside[i].center);
+    }
+    auto fittedDepth = MakeTexture(DXGI_FORMAT_R32_FLOAT, 64, 1, facadeDepth.data(), 64 * sizeof(float));
+    landmarkWidth = 25;
+    render(true, fittedDepth.srv.Get());
+    const auto fittedFirst = ReadPixel(8), fittedSecond = ReadPixel(24), fittedThird = ReadPixel(40),
+               fittedFourth = ReadPixel(56);
+    Require(fittedFirst[0] > 180 && fittedFirst[1] < 10 && fittedSecond[1] > 180 && fittedSecond[0] < 10 &&
+                fittedThird[0] > 180 && fittedThird[2] > 180 && fittedThird[1] < 10 &&
+                fittedFourth[0] > 180 && fittedFourth[1] > 180 && fittedFourth[2] < 10,
+            "facade fitting lost distinct scenery through recessed, compressed window placements");
+    render(true, depthFront.srv.Get());
+    Require(ReadPixel(8)[2] > 240 && ReadPixel(56)[2] > 240,
+            "fitted facade views ignored foreground occlusion");
+    outside.clear();
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        inside[i].center.y = 0;
+        outside.push_back({{-240 + 160.f * i, 500, 100}, {0, 1, 0}, 60, 320});
+    }
+    const auto scaled = AlignWindows(inside, outside, Mat4::Identity());
+    portals.clear();
+    for (size_t i = 0; i < scaled.size(); ++i)
+    {
+        Require(scaled[i].matched && scaled[i].exterior == static_cast<int>(i) &&
+                    std::abs(scaled[i].portal.m[2][2] - .5f) < .001f,
+                "scaled facade row did not pair its exterior apertures");
+        portals.push_back(scaled[i].portal);
+    }
+    landmarkWidth = 70;
+    render(true, depthMatch.srv.Get());
+    const auto scaledFirst = ReadPixel(8), scaledSecond = ReadPixel(24), scaledThird = ReadPixel(40),
+               scaledFourth = ReadPixel(56);
+    Require(scaledFirst[0] > 180 && scaledFirst[1] < 10 && scaledSecond[1] > 180 && scaledSecond[0] < 10 &&
+                scaledThird[0] > 180 && scaledThird[2] > 180 && scaledThird[1] < 10 &&
+                scaledFourth[0] > 180 && scaledFourth[1] > 180 && scaledFourth[2] < 10,
+            "different building and aperture scales lost the four corresponding exterior landmarks");
     params = saved;
     UploadParameters();
 }

@@ -25,7 +25,7 @@
 #include "GeometryRanges.h"
 #include "GeometryPolicy.h"
 #include "ProjectionPolicy.h"
-#include "WindowAlignment.h"
+#include "FacadeMapping.h"
 #include "SurfacePolicy.h"
 
 namespace shader_test

@@ -67,6 +67,8 @@ struct Frame
     RE::FormID cell{};
     HostVolume hostVolume;
     RE::FormID host{};
+    std::vector<RE::FormID> hostOwners;
+    std::optional<Vec3> exteriorEntrance;
     Environment environment;
     Float4 reflection{0.04f, 0.04f, 0.04f, 0};
     struct Cloud

@@ -91,6 +91,7 @@ void Config::Load()
     include = Terms(L"IncludeTextures", include, path);
     exclude = Terms(L"ExcludeTextures", exclude, path);
     diagnostics = read(L"Diagnostics", 0, 0, 1) > 0;
+    mappingDiagnostics = read(L"MappingDiagnostics", 1, 0, 1) > 0;
     legacyTextureMask = read(L"LegacyTextureMask", 0, 0, 1) > 0;
     autoApertures = static_cast<unsigned>(read(L"AutoApertures", 1, 0, 2));
     anisotropy = static_cast<unsigned>(read(L"Anisotropy", 16, 1, 16));
@@ -119,7 +120,8 @@ void Config::Load()
         spdlog::error("Aperture profiles rejected: {}", e.what());
     }
     spdlog::info("Settings: Enabled={}, texture-based apertures={}, aperture overrides={}, legacy mask={}, "
-                 "anisotropy={}, diagnostics={}",
-                 enabled, autoApertures, apertures.size(), legacyTextureMask, anisotropy, diagnostics);
+                 "anisotropy={}, diagnostics={}, mapping snapshots={}",
+                 enabled, autoApertures, apertures.size(), legacyTextureMask, anisotropy, diagnostics,
+                 mappingDiagnostics);
 }
 } // namespace ws

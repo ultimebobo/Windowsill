@@ -2,7 +2,7 @@
 #include "GameTaskPump.h"
 
 SKSEPluginInfo(
-  .Version={0,2,26,0},
+  .Version={0,2,30,0},
   .Name="Windowsill"sv,
   .Author="Windowsill contributors"sv,
   // CommonLibSSE-NG selects the engine layouts for each runtime. Declaring this Dependent
@@ -37,10 +37,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
     auto logger=std::make_shared<spdlog::logger>("Windowsill",sink);spdlog::set_default_logger(logger);spdlog::set_level(spdlog::level::info);spdlog::flush_on(spdlog::level::info);
   }
   const auto version=skse->RuntimeVersion();
-  spdlog::info("Windowsill 0.2.26 experimental; runtime {}",version.string());
+  spdlog::info("Windowsill 0.2.30 experimental; runtime {}",version.string());
   const std::array supported{REL::Version{1,5,97,0},REL::Version{1,6,640,0},REL::Version{1,6,659,0},REL::Version{1,6,1170,0},REL::Version{1,6,1179,0},REL::Version{1,7,99,0},REL::Version{1,7,104,0}};
   if(skse->IsEditor()||std::find(supported.begin(),supported.end(),version)==supported.end()) {spdlog::error("Runtime is outside the experimental target list; refusing to install hooks");return false;}
   ws::config.Load();
+  if(directory)ws::config.mappingLogDirectory=*directory;
   if(!ws::config.enabled){spdlog::info("Disabled in INI");return true;}
   auto* messaging=SKSE::GetMessagingInterface();if(!messaging)return false;
   return messaging->RegisterListener([](SKSE::MessagingInterface::Message* message){

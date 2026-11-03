@@ -324,7 +324,10 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
         state.params.hostClipping.x =
             ClipHostProxy(draw.objectLODProxy, frame.hostVolume.valid) ? 1.0f : 0.0f;
         state.params.hostClipping.y =
-            ClipHostReveal(frame.host && draw.owner == frame.host, draw.objectLODProxy, draw.landscape,
+            ClipHostReveal(frame.host && (draw.owner == frame.host ||
+                                          std::find(frame.hostOwners.begin(), frame.hostOwners.end(),
+                                                    draw.owner) != frame.hostOwners.end()),
+                           draw.objectLODProxy, draw.landscape,
                            draw.alphaBlend || draw.surface.x >= 0 || draw.surface.z < 1,
                            frame.hostVolume.valid, settings.windowRevealDepth)
                 ? 1.f
@@ -426,7 +429,7 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
         // Keep weather around the openings even when the camera is deep in a room.
         // Preserve authored particle size and density when expanding their volume.
         state.params.particleVolume.x = std::min(
-            32768.f, std::max(layer.volume.x, 2 * openingRadius / settings.interiorScale + layer.volume.x));
+            32768.f, std::max(layer.volume.x, 2 * openingRadius * state.params.quality.z + layer.volume.x));
         const float volumeRatio = state.params.particleVolume.x / layer.volume.x;
         const unsigned count =
             static_cast<unsigned>(std::min(8192.f, layer.count * volumeRatio * volumeRatio * volumeRatio));

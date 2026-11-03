@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <limits>
 #include <span>
+#include <vector>
+#include <utility>
 
 namespace ws
 {
@@ -116,5 +118,82 @@ inline HostVolume MakeHostVolume(const Mat4& referenceToWorld, Vec3 low, Vec3 hi
     result.worldToBox = normalize * inverse;
     result.valid = true;
     return result;
+}
+// Require substantial overlap on every separating box axis. Mere touching
+// neighboring houses must not turn into a single building. Dragonsreach's
+// entrance and main hall overlap by about 200 units on their connecting axis.
+inline bool ConnectedHostVolumes(const HostVolume& a, const HostVolume& b, float overlap = 32)
+{
+    Mat4 inverseA{}, inverseB{};
+    if (!a.valid || !b.valid || !Inverse(a.worldToBox, inverseA) || !Inverse(b.worldToBox, inverseB))
+    {
+        return false;
+    }
+    for (const auto pair : {std::pair{a.worldToBox, inverseB}, std::pair{b.worldToBox, inverseA}})
+    {
+        const auto relative = pair.first * pair.second;
+        Vec3 low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
+        for (unsigned corner = 0; corner < 8; ++corner)
+        {
+            const auto p = Transform(
+                relative, {corner & 1 ? 1.f : -1.f, corner & 2 ? 1.f : -1.f, corner & 4 ? 1.f : -1.f});
+            low = {(std::min)(low.x, p.x), (std::min)(low.y, p.y), (std::min)(low.z, p.z)};
+            high = {(std::max)(high.x, p.x), (std::max)(high.y, p.y), (std::max)(high.z, p.z)};
+        }
+        const float lows[]{low.x, low.y, low.z}, highs[]{high.x, high.y, high.z};
+        for (unsigned axis = 0; axis < 3; ++axis)
+        {
+            const auto& row = pair.first.m[axis];
+            const float units = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+            if ((std::min)(1.f, highs[axis]) - (std::max)(-1.f, lows[axis]) < overlap * units)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+template <class Shell>
+std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(Shell::owner) owner)
+{
+    std::vector<size_t> result;
+    for (size_t i = 0; i < shells.size(); ++i)
+    {
+        if (shells[i].owner == owner)
+        {
+            result.push_back(i);
+            break;
+        }
+    }
+    for (size_t next = 0; next < result.size() && result.size() < 16; ++next)
+    {
+        for (size_t i = 0; i < shells.size() && result.size() < 16; ++i)
+        {
+            if (std::find(result.begin(), result.end(), i) == result.end() &&
+                ConnectedHostVolumes(shells[result[next]].volume, shells[i].volume))
+            {
+                result.push_back(i);
+            }
+        }
+    }
+    return result;
+}
+inline HostVolume MergeHostVolume(const HostVolume& a, const HostVolume& b)
+{
+    Mat4 boxToWorld{}, otherToWorld{};
+    if (!a.valid || !b.valid || !Inverse(a.worldToBox, boxToWorld) || !Inverse(b.worldToBox, otherToWorld))
+    {
+        return a.valid ? a : b;
+    }
+    const auto relative = a.worldToBox * otherToWorld;
+    Vec3 low{-1, -1, -1}, high{1, 1, 1};
+    for (unsigned corner = 0; corner < 8; ++corner)
+    {
+        const auto p =
+            Transform(relative, {corner & 1 ? 1.f : -1.f, corner & 2 ? 1.f : -1.f, corner & 4 ? 1.f : -1.f});
+        low = {(std::min)(low.x, p.x), (std::min)(low.y, p.y), (std::min)(low.z, p.z)};
+        high = {(std::max)(high.x, p.x), (std::max)(high.y, p.y), (std::max)(high.z, p.z)};
+    }
+    return MakeHostVolume(boxToWorld, low, high, 0);
 }
 } // namespace ws
