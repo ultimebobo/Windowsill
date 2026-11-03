@@ -30,7 +30,7 @@ struct RenderDevice
     std::array<ComPtr<ID3D11SamplerState>, 4> samplers;
     std::array<ComPtr<ID3D11SamplerState>, 4> apertureSamplers;
     ComPtr<ID3D11SamplerState> screenSampler, shadowSampler;
-    ComPtr<ID3D11RasterizerState> raster, decalRaster;
+    ComPtr<ID3D11RasterizerState> raster, decalRaster, windowRaster, decalWindowRaster;
     ComPtr<ID3D11DepthStencilState> depthWrite, depthRead, depthOff;
     ComPtr<ID3D11DepthStencilState> exteriorDepthWrite, exteriorDepthRead;
     ComPtr<ID3D11BlendState> opaque, blend;

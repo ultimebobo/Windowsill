@@ -258,8 +258,8 @@ struct alignas(16) RenderParams
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
     Mat4 previousShadowView{Mat4::Identity()};
     Float4 shadowTransition{1, 0, 0, 0}; // completed-map interpolation, remaining slots unused
-    Float4 exteriorDepth{};              // near plane, reversed exterior vertex projection enabled
-    Float4 depthJitter{};                // stable presentation UV -> jittered game-depth UV offset
+    Float4 exteriorDepth{}; // near plane, reversed exterior projection, matched-window entry clipping
+    Float4 depthJitter{};   // stable presentation UV -> jittered game-depth UV offset
     Float4 particleShape{}, particleMotion{}, particleAtlas{}, particleVolume{}, particleVelocity{},
         particleCenter{};
 };

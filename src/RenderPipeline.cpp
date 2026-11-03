@@ -41,6 +41,11 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     PipelineStateGuard guard(gpu.context1.Get(), gpu.isolatedState.Get());
     gpu.context->ClearState();
     bindings.PrepareApertures(packet->panes);
+    const auto& windows = windowMapping.Update(*packet, gpu);
+    if (windows.empty())
+    {
+        return;
+    }
     FrameState state;
     state.viewport = {0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
     BindPipeline(state);
@@ -53,14 +58,85 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     {
         return;
     }
-    RenderEntryPlanes(state, *packet, gameDepth);
-    if (!RenderSky(state, *packet))
+    const auto baseline = state.params;
+    state.visiblePanes.clear();
+    for (const auto& window : windows)
     {
-        return;
+        if (!SphereVisible(baseline.view, window.pane.center, window.pane.radius))
+        {
+            continue;
+        }
+        state.params = baseline;
+        state.params.exteriorDepth.z = 1;
+        state.portal = window.portal;
+        // Shadows are built once in the common door coordinate system. Sample
+        // that same exterior light-space from each independently mapped view.
+        if (!AlignWindowParameters(state.params, packet->portal, window.portal))
+        {
+            continue;
+        }
+        state.exteriorClip =
+            ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * window.portal;
+        state.visiblePanes = {&window.pane};
+        // A conservative projected sphere bounds all the split pane's vertices.
+        // Keep a full target rectangle if it crosses the camera's near plane.
+        state.bounds = {0, 0, LONG(gpu.width), LONG(gpu.height)};
+        float left = float(gpu.width), top = float(gpu.height), right = 0, bottom = 0;
+        bool crossesEye = false;
+        for (unsigned corner = 0; corner < 8; ++corner)
+        {
+            const auto center = window.pane.center;
+            const float r = window.pane.radius;
+            const Vec3 p{center.x + (corner & 1 ? r : -r), center.y + (corner & 2 ? r : -r),
+                         center.z + (corner & 4 ? r : -r)};
+            const auto clip = Transform(state.params.view, p);
+            const auto& w = state.params.view.m[3];
+            const float depth = w[0] * p.x + w[1] * p.y + w[2] * p.z + w[3];
+            if (depth <= .001f)
+            {
+                crossesEye = true;
+                break;
+            }
+            const float x = (clip.x / depth * .5f + .5f) * gpu.width;
+            const float y = (-clip.y / depth * .5f + .5f) * gpu.height;
+            left = std::min(left, x);
+            right = std::max(right, x);
+            top = std::min(top, y);
+            bottom = std::max(bottom, y);
+        }
+        const float padding = std::ceil(settings.glassDistortion) + 2;
+        if (!crossesEye)
+        {
+            state.bounds = {LONG(std::clamp(std::floor(left) - padding, 0.f, float(gpu.width))),
+                            LONG(std::clamp(std::floor(top) - padding, 0.f, float(gpu.height))),
+                            LONG(std::clamp(std::ceil(right) + padding, 0.f, float(gpu.width))),
+                            LONG(std::clamp(std::ceil(bottom) + padding, 0.f, float(gpu.height)))};
+        }
+        if (state.bounds.left >= state.bounds.right || state.bounds.top >= state.bounds.bottom)
+        {
+            continue;
+        }
+        state.exteriorClip =
+            CropWindowClip(state.exteriorClip, 2.f * state.bounds.left / gpu.width - 1,
+                           1 - 2.f * state.bounds.bottom / gpu.height,
+                           2.f * state.bounds.right / gpu.width - 1, 1 - 2.f * state.bounds.top / gpu.height);
+        BindPipeline(state);
+        gpu.context->RSSetState(gpu.windowRaster.Get());
+        // Previous glass sampling must be unbound before the targets are reused.
+        ID3D11ShaderResourceView* empty = nullptr;
+        for (unsigned slot : {1u, 6u, 7u})
+        {
+            gpu.context->PSSetShaderResources(slot, 1, &empty);
+        }
+        RenderEntryPlanes(state, *packet, gameDepth);
+        if (!RenderSky(state, *packet))
+        {
+            return;
+        }
+        RenderScenery(state, *packet, gameDepth);
+        RenderWeather(state, *packet);
+        CompositeGlass(state, gameDepth, backRTV.Get());
     }
-    RenderScenery(state, *packet, gameDepth);
-    RenderWeather(state, *packet);
-    CompositeGlass(state, gameDepth, backRTV.Get());
     LogFrame(state, *packet, camera);
 }
 
@@ -68,6 +144,8 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
                                   ID3D11Texture2D& back, double animationTime)
 {
     state.animationTime = animationTime;
+    state.portal = frame.portal;
+    state.bounds = {0, 0, LONG(gpu.width), LONG(gpu.height)};
     state.animationElapsed = animationTime - frame.exterior->animationTime;
     std::memcpy(state.params.view.m, camera.GetRuntimeData().worldToCam, sizeof(state.params.view.m));
     const auto& frustum = camera.GetRuntimeData2().viewFrustum;
@@ -158,6 +236,7 @@ void RenderPipeline::BindPipeline(const FrameState& state)
 {
     gpu.context->RSSetViewports(1, &state.viewport);
     gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->RSSetScissorRects(1, &state.bounds);
     gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
     auto* cb = gpu.constants.Get();
@@ -181,7 +260,7 @@ void RenderPipeline::RenderEntryPlanes(FrameState& state, const Frame& frame,
     gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
     gpu.context->PSSetShader(gpu.entryPS.Get(), nullptr, 0);
     gpu.context->PSSetShaderResources(2, 1, &gameDepth);
-    if (settings.windowRevealDepth > 0 && frame.hostVolume.valid && frame.host)
+    // Entry planes also bound weather for matched windows without host OBND.
     {
         for (const auto* pane : state.visiblePanes)
         {
@@ -204,6 +283,11 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
     gpu.context->PSSetShaderResources(7, 1, &entryPlanes);
     D3D11_VIEWPORT sceneViewport{0, 0, float(gpu.sceneWidth), float(gpu.sceneHeight), 0, 1};
     gpu.context->RSSetViewports(1, &sceneViewport);
+    const D3D11_RECT bounds{state.bounds.left * LONG(gpu.sceneWidth / gpu.width),
+                            state.bounds.top * LONG(gpu.sceneHeight / gpu.height),
+                            state.bounds.right * LONG(gpu.sceneWidth / gpu.width),
+                            state.bounds.bottom * LONG(gpu.sceneHeight / gpu.height)};
+    gpu.context->RSSetScissorRects(1, &bounds);
     state.params.viewport.x = 1.f / gpu.sceneWidth;
     state.params.viewport.y = 1.f / gpu.sceneHeight;
     gpu.context->IASetInputLayout(nullptr);
@@ -236,7 +320,7 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
         {
             return;
         }
-        gpu.context->RSSetState(draw.decal ? gpu.decalRaster.Get() : gpu.raster.Get());
+        gpu.context->RSSetState(draw.decal ? gpu.decalWindowRaster.Get() : gpu.windowRaster.Get());
         state.params.hostClipping.x =
             ClipHostProxy(draw.objectLODProxy, frame.hostVolume.valid) ? 1.0f : 0.0f;
         state.params.hostClipping.y =
@@ -249,8 +333,8 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
         state.params.hostClipping.w = 1;
         const auto model =
             draw.billboards.empty()
-                ? frame.portal * draw.world
-                : BillboardModel(draw.billboards, frame.portal,
+                ? state.portal * draw.world
+                : BillboardModel(draw.billboards, state.portal,
                                  {state.params.camera.x, state.params.camera.y, state.params.camera.z});
         if (bindings.PrepareDraw(draw, model, state.params, state.animationElapsed))
         {
@@ -292,8 +376,8 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
     std::stable_sort(transparent.begin(), transparent.end(),
                      [&](const Draw* a, const Draw* b)
                      {
-                         return Distance2(Transform(frame.portal, a->center), eye) >
-                                Distance2(Transform(frame.portal, b->center), eye);
+                         return Distance2(Transform(state.portal, a->center), eye) >
+                                Distance2(Transform(state.portal, b->center), eye);
                      });
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
     for (const auto* draw : transparent)
@@ -307,12 +391,12 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
 }
 void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
 {
-    gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->RSSetState(gpu.windowRaster.Get());
     gpu.context->IASetInputLayout(nullptr);
     gpu.context->VSSetShader(gpu.particleVS.Get(), nullptr, 0);
     gpu.context->PSSetShader(gpu.particlePS.Get(), nullptr, 0);
     gpu.context->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
-    state.params.model = frame.portal;
+    state.params.model = state.portal;
     Vec3 openingCenter{};
     for (const auto* pane : state.visiblePanes)
     {
@@ -368,10 +452,11 @@ void RenderPipeline::CompositeGlass(FrameState& state, ID3D11ShaderResourceView*
 {
     gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
     state.params.exteriorDepth.y = 0;
-    gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->RSSetState(gpu.windowRaster.Get());
     // A display pixel samples the center of its 2x2 exterior footprint. Bilinear
     // sampling averages those four samples immediately, including on camera cuts.
     gpu.context->RSSetViewports(1, &state.viewport);
+    gpu.context->RSSetScissorRects(1, &state.bounds);
     state.params.viewport.x = 1.f / gpu.width;
     state.params.viewport.y = 1.f / gpu.height;
     auto* target = backRTV;

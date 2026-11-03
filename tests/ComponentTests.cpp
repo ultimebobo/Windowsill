@@ -3,6 +3,7 @@
 #include "DrawBindings.h"
 #include "ShadowPass.h"
 #include "PipelineStateGuard.h"
+#include "WindowMapping.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -213,6 +214,195 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
             "scene switch interpolated against another cell's shadows");
     gpu.context->ClearState();
 }
+Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner)
+{
+    auto draw = MakeDraw(device);
+    const Vec3 positions[]{{-50, 0, -100}, {50, 0, -100}, {50, 0, 100}, {-50, 0, 100}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    D3D11_BUFFER_DESC vd{};
+    vd.ByteWidth = sizeof(positions);
+    vd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{positions, 0, 0};
+    draw.vertices.Reset();
+    RequireD3D(device.CreateBuffer(&vd, &data, &draw.vertices));
+    vd.ByteWidth = sizeof(indices);
+    vd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    data.pSysMem = indices;
+    draw.indices.Reset();
+    RequireD3D(device.CreateBuffer(&vd, &data, &draw.indices));
+    draw.stride = sizeof(Vec3);
+    draw.hasUV = draw.hasColor = draw.hasVertexNormal = false;
+    draw.world.m[0][3] = center.x;
+    draw.world.m[1][3] = center.y;
+    draw.world.m[2][3] = center.z;
+    draw.owner = owner;
+    draw.center = center;
+    draw.radius = 112;
+    draw.ranges = {{0, 6}};
+    draw.count = 6;
+    draw.windowCandidate = true;
+    return draw;
+}
+void CheckWindowMapping(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.texture = "textures/test/window.dds";
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    WindowMapping mapping(settings);
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {1000, 100, 200}, 10),
+                          MakeWindow(*gpu.device.Get(), {700, 100, 200}, 99)};
+    frame.panes = {MakeWindow(*gpu.device.Get(), {800, 120, 220}, 20),
+                   MakeWindow(*gpu.device.Get(), {1700, 120, 220}, 21)};
+    for (auto& draw : snapshot->geometry)
+    {
+        draw.texture = glass.texture;
+    }
+    for (auto& draw : frame.panes)
+    {
+        draw.texture = glass.texture;
+    }
+    Require(mapping.Update(frame, gpu).empty(), "pending readback replaced original glass");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu);
+    Require(windows.size() == 1, "host filtering or one-to-one matching failed in retained-buffer path");
+    Require(Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
+            "readback mapped the window to a doorway or neighbor's facade");
+    Require(windows[0].pane.ranges.size() == 1 && windows[0].pane.ranges[0].count == 6,
+            "split window lost its original index ranges");
+    const auto before = windows[0].portal;
+    frame.panes = std::vector<Draw>(frame.panes);
+    Require(mapping.Update(frame, gpu).size() == 1 &&
+                std::memcmp(&mapping.Update(frame, gpu)[0].portal, &before, sizeof(before)) == 0,
+            "game-thread frame replacement restarted matching or changed the correspondence");
+    frame.cell = 2;
+    frame.host = 99;
+    Require(mapping.Update(frame, gpu).empty(), "cell transition retained another room's matching");
+    mapping.Reset();
+    gpu.context->ClearState();
+}
+void CheckWindowLighting()
+{
+    const auto door = ExteriorToInterior({500, 300, 20}, .2f, {50000, -70000, 2000}, 1.3f, 0, 1.5f);
+    const WindowSurface outside{{50200, -69700, 2400}, {0, 1, 0}, 100, 200};
+    const WindowSurface inside{{-200, 100, 400}, {1, 0, 0}, 100, 200};
+    const auto window = WindowPortal(inside, outside, door, 1.5f);
+    RenderParams params;
+    Require(Inverse(door, params.skyBasis), "door portal inverse failed");
+    params.hostVolume =
+        MakeHostVolume(Mat4::Identity(), {49000, -71000, 1000}, {51000, -69000, 3000}, 0).worldToBox *
+        params.skyBasis;
+    params.shadowView = DirectionalShadowView(Transform(door, outside.center), {0, 0, 1, 0}, 3000, 4096);
+    params.previousShadowView = params.shadowView;
+    const auto light = TransformDirection(door, {.2f, .3f, .8f});
+    params.sunDirection = params.lightDirection = {light.x, light.y, light.z, 0};
+    const auto baseline = params;
+    Require(AlignWindowParameters(params, door, window), "window lighting could not be remapped");
+    const auto point = outside.center + Vec3{500, 100, 0};
+    const auto mapped = Transform(window, point), original = Transform(door, point);
+    Require(Distance2(Transform(params.shadowView, mapped), Transform(baseline.shadowView, original)) <
+                    1e-5f &&
+                Distance2(Transform(params.previousShadowView, mapped),
+                          Transform(baseline.previousShadowView, original)) < 1e-5f,
+            "independent windows shifted current or previous exterior shadows");
+    Require(Distance2(Transform(params.hostVolume, mapped), Transform(baseline.hostVolume, original)) < 1e-5f,
+            "host clipping remained in door coordinates");
+    const auto direction = TransformDirection(window, {.2f, .3f, .8f});
+    Require(Distance2(direction,
+                      {params.lightDirection.x, params.lightDirection.y, params.lightDirection.z}) < 1e-5f,
+            "sunlight remained in door coordinates");
+    Require(Distance2(WindowUnit(TransformDirection(params.skyBasis, direction)),
+                      WindowUnit({.2f, .3f, .8f})) < 1e-5f,
+            "sky or directional ambient rotated away from its exterior axes");
+}
+void CheckAutomaticWindowMapping(RenderDevice& gpu)
+{
+    Config settings;
+    WindowMapping mapping(settings);
+    const auto make = [&](Vec3 center, unsigned owner, bool glass)
+    {
+        auto draw = MakeWindow(*gpu.device.Get(), center, owner);
+        struct Vertex
+        {
+            Vec3 position;
+            std::uint16_t uv[2];
+        };
+        const Vertex vertices[]{{{-50, 0, -100}, {0x3400, 0x3400}},
+                                {{50, 0, -100}, {0x3a00, 0x3400}},
+                                {{50, 0, 100}, {0x3a00, 0x3a00}},
+                                {{-50, 0, 100}, {0x3400, 0x3a00}}};
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(vertices);
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA data{vertices, 0, 0};
+        draw.vertices.Reset();
+        RequireD3D(gpu.device->CreateBuffer(&desc, &data, &draw.vertices));
+        draw.stride = sizeof(Vertex);
+        draw.uvOffset = 12;
+        draw.hasUV = true;
+        draw.normal.Reset();
+        draw.texture = "textures/test/window.dds";
+        std::array<unsigned, 64 * 64> pixels{};
+        if (glass)
+        {
+            for (unsigned y = 8; y < 56; ++y)
+            {
+                for (unsigned x = 8; x < 56; ++x)
+                {
+                    pixels[y * 64 + x] = 0xffb0b0b0;
+                }
+            }
+        }
+        ComPtr<ID3D11Resource> resource;
+        draw.diffuse->GetResource(&resource);
+        gpu.context->UpdateSubresource(resource.Get(), 0, nullptr, pixels.data(), 64 * 4, 0);
+        return draw;
+    };
+    Frame frame;
+    frame.cell = 3;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    // The nearest material surface is opaque. A valid but slightly farther
+    // window must win using the generated mask's asynchronous readback.
+    snapshot->geometry = {make({1000, 100, 200}, 10, true), make({801, 120, 220}, 10, false)};
+    frame.panes = {make({800, 120, 220}, 20, true)};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu);
+    Require(windows.size() == 1 &&
+                Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
+            "automatic aperture readback matched opaque trim or failed to locate glass");
+    auto& pane = frame.panes[0];
+    ComPtr<ID3D11Resource> resource;
+    pane.diffuse->GetResource(&resource);
+    D3D11_SHADER_RESOURCE_VIEW_DESC descriptor{};
+    pane.diffuse->GetDesc(&descriptor);
+    ComPtr<ID3D11ShaderResourceView> replacement;
+    RequireD3D(gpu.device->CreateShaderResourceView(resource.Get(), &descriptor, &replacement));
+    pane.diffuse = replacement;
+    const auto& refreshed = mapping.Update(frame, gpu);
+    Require(refreshed.size() == 1 && refreshed[0].pane.diffuse == replacement,
+            "independent SRV refresh left the mapped pane bound to an expired aperture-cache key");
+    mapping.Reset();
+    gpu.context->ClearState();
+}
 } // namespace
 int main()
 {
@@ -228,6 +418,9 @@ int main()
         return test::Run({
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
+            {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"per-window sky, clipping and shadows", CheckWindowLighting},
+            {"automatic window geometry masks and view refresh", [&] { CheckAutomaticWindowMapping(gpu); }},
             {"context restoration", [&] { CheckContextRestoration(gpu); }},
         });
     }

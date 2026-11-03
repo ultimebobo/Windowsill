@@ -195,6 +195,17 @@ bool RenderDevice::CreatePipelineStates()
     {
         return false;
     }
+    rs.ScissorEnable = true;
+    if (!Check(device->CreateRasterizerState(&rs, &decalWindowRaster), "Window decal rasterizer"))
+    {
+        return false;
+    }
+    rs = ExteriorRasterizer();
+    rs.ScissorEnable = true;
+    if (!Check(device->CreateRasterizerState(&rs, &windowRaster), "Window rasterizer"))
+    {
+        return false;
+    }
     D3D11_DEPTH_STENCIL_DESC ds{};
     ds.DepthEnable = true;
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;

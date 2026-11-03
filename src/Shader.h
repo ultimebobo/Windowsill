@@ -202,6 +202,20 @@ float4 ScenePS(Varying input):SV_TARGET {
   // Game depth remains in the engine's projection. The private exterior depth
   // is reversed and must never participate in room/pane occlusion comparisons.
   clip(input.gameDepth-VisibleSurfaceDepth(input.pos));
+  if(ExteriorDepthParams.z>0){
+    float4 opening=EntryAt(input.pos.xy*Viewport.xy);
+    if(dot(opening.xyz,opening.xyz)>0.9){
+      float3 ray=input.world-Camera.xyz;
+      float denominator=dot(opening.xyz,ray);
+      if(abs(denominator)>1e-6){
+        float entry=-opening.w/denominator;
+        // The outdoor glass is coincident with its matched indoor opening.
+        // It must not become a second opaque window in the retained scenery,
+        // including alpha-blended glass and hosts without usable OBND bounds.
+        if(entry>0&&(1-entry)*length(ray)*Quality.z<0.25)discard;
+      }
+    }
+  }
   // Only identified object-LOD proxy draws opt into this clipping. Detailed
   // geometry and terrain remain even inside the host bounds or by the door.
   if(HostClipping.x>0){

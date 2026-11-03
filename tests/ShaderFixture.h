@@ -25,6 +25,7 @@
 #include "GeometryRanges.h"
 #include "GeometryPolicy.h"
 #include "ProjectionPolicy.h"
+#include "WindowAlignment.h"
 #include "SurfacePolicy.h"
 
 namespace shader_test
@@ -61,6 +62,7 @@ class ShaderFixture final : public test::SoftwareDevice
     void CheckSpatialResolve();
     void CheckWeatherSprites();
     void CheckHostContext();
+    void CheckIndividualWindowViews();
 
   private:
     void CreateShadersAndLayout();

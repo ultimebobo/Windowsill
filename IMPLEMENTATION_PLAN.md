@@ -4,6 +4,7 @@ The goal is a convincing exterior view that follows outdoor time and weather, pr
 
 ## Implemented foundations
 
+- Per-surface interior/exterior window correspondence using aperture-filtered retained geometry, nonblocking render-thread readback, one-to-one assignment, window-centered camera transforms, per-window culling/composition and shared remapped shadows. Missing/unsupported counterparts retain original glass; live correspondence and performance acceptance remain pending.
 - Authored rotate-about-up/face-center billboard transforms replayed against the mapped indoor eye each Present, with authored-up roll constraints, copied child offsets, nested transforms, conservative rotating bounds and no retained exterior scene-node pointers.
 - Captured effect-material UV, alpha and intensity float curves evaluated each Present; weather-record sprite precipitation with authored textures/settings and pane/scenery depth rejection. Native particle simulation, shelter masks and other animation controllers remain outstanding.
 - Shared Solitude/Blue Palace SWindow03 aperture layout and configurable retention of the original rendered glass surface over exterior scenery.
@@ -44,7 +45,7 @@ Acceptance: matched outside/inside comparisons follow clear, overcast, rain, sno
 
 Use diagnostics to distinguish loaded source detail, LOD, exposed mip ranges, UV decoding, transforms, filtering, and missing material features. Retaining a resource cannot recover detail that was never loaded. Measure GPU and memory use before changing budgets or adding quality settings.
 
-Validate linked-door alignment and host bounds against multipart buildings and interior overhauls. Investigate cases where broad bounds clip nearby scenery or incomplete bounds retain an obstruction.
+Validate individual window correspondences and host bounds against multipart buildings, symmetric facades and interior overhauls. Add explicit correspondence overrides or richer surface segmentation where geometric inference is ambiguous. Check continuity between neighboring glass sections and cases where multiple painted openings share one connected surface. Investigate cases where broad bounds clip nearby scenery or incomplete bounds retain an obstruction. Measure multiple-window CPU submissions and GPU passes.
 
 Acceptance: close and oblique views preserve available detail without unexplained blur, stretching, missing scenery, or host surfaces blocking the glass.
 

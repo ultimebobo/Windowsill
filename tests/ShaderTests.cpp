@@ -20,6 +20,7 @@ try
         {"CheckDistantDepth", [&] { fixture.CheckDistantDepth(); }},
         {"CheckSpatialResolve", [&] { fixture.CheckSpatialResolve(); }},
         {"CheckWeatherSprites", [&] { fixture.CheckWeatherSprites(); }},
+        {"CheckIndividualWindowViews", [&] { fixture.CheckIndividualWindowViews(); }},
         {"CheckHostContext", [&] { fixture.CheckHostContext(); }},
     });
 }

@@ -62,12 +62,42 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                 root, ref->GetFormID(),
                 [&](RE::BSGeometry* geometry, RE::FormID)
                 {
-                    if (SelectWindow(settings.apertures, TextureName(geometry), model,
-                                     geometry->name.empty() ? "" : geometry->name.c_str(), settings.include,
-                                     settings.exclude)
-                            .candidate)
+                    const auto selected = SelectWindow(settings.apertures, TextureName(geometry), model,
+                                                       geometry->name.empty() ? "" : geometry->name.c_str(),
+                                                       settings.include, settings.exclude);
+                    if (selected.candidate)
                     {
                         glass = true;
+                        // Preserve the actual exterior openings even when their
+                        // side of the facade was camera/occlusion culled. These
+                        // draws pass through the ordinary retention budget.
+                        auto* data = geometry->GetGeometryRuntimeData().rendererData;
+                        const auto world = ToMatrix(geometry->world);
+                        const auto found =
+                            std::find_if(snapshot.geometry.begin(), snapshot.geometry.end(),
+                                         [&](const Draw& draw)
+                                         {
+                                             return data && draw.owner == ref->GetFormID() &&
+                                                    draw.vertices.Get() ==
+                                                        reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
+                                                    draw.indices.Get() ==
+                                                        reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
+                                                    std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0;
+                                         });
+                        if (found != snapshot.geometry.end())
+                        {
+                            found->windowCandidate = true;
+                            found->model = model;
+                        }
+                        else if (snapshot.geometry.size() < settings.maxDraws * 4)
+                        {
+                            if (auto draw = CaptureGeometry(geometry, ref->GetFormID()))
+                            {
+                                draw->windowCandidate = true;
+                                draw->model = model;
+                                snapshot.geometry.push_back(std::move(*draw));
+                            }
+                        }
                     }
                 },
                 GeometryVisibility::IncludeCulled); // Shell identity must not depend on outdoor

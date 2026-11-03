@@ -1,6 +1,103 @@
 #include "ShaderFixture.h"
 namespace shader_test
 {
+void ShaderFixture::CheckIndividualWindowViews()
+{
+    const auto saved = params;
+    params = beforeLighting;
+    params.hostClipping = {};
+    params.material.z = 2;
+    params.reflection.w = 0;
+    params.camera = {0, -100, 100, 0};
+    params.exteriorDepth.z = 1;
+    params.view = {};
+    params.view.m[0][0] = .01f;
+    params.view.m[1][2] = .01f;
+    params.view.m[1][3] = -1;
+    params.view.m[2][1] = .0025f;
+    params.view.m[2][3] = .5f;
+    params.view.m[3][3] = 1;
+    // Two room windows are much closer together and at different setbacks
+    // than the outdoor ones. A common door transform misses both landmarks.
+    const WindowSurface inside[]{{{-60, 0, 100}, {0, 1, 0}, 60, 160}, {{60, 0, 100}, {0, 1, 0}, 60, 160}};
+    const WindowSurface outside[]{{{-300, 500, 100}, {0, 1, 0}, 60, 160},
+                                  {{300, 700, 100}, {0, 1, 0}, 60, 160}};
+    const unsigned redPixel = 0xff0000ff, greenPixel = 0xff00ff00;
+    auto red = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &redPixel, 4);
+    auto green = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &greenPixel, 4);
+    ID3D11ShaderResourceView* colors[]{red.srv.Get(), green.srv.Get()};
+    const auto plane = [](Vec3 center, float width, float height)
+    {
+        auto model = Mat4::Identity();
+        model.m[0][0] = width * .5f;
+        model.m[0][3] = center.x;
+        model.m[1][1] = model.m[1][2] = 0;
+        model.m[1][3] = center.y;
+        model.m[2][1] = height * .5f;
+        model.m[2][2] = 0;
+        model.m[2][3] = center.z;
+        return model;
+    };
+    const auto render = [&](bool align, ID3D11ShaderResourceView* depth)
+    {
+        context->ClearRenderTargetView(output.rtv.Get(), blue);
+        for (unsigned window = 0; window < 2; ++window)
+        {
+            context->PSSetShaderResources(1, 1, &nullView);
+            context->PSSetShaderResources(7, 1, &nullView);
+            auto* openingTarget = entries.rtv.Get();
+            context->OMSetRenderTargets(1, &openingTarget, nullptr);
+            const float emptyOpening[4]{};
+            context->ClearRenderTargetView(openingTarget, emptyOpening);
+            context->OMSetBlendState(nullptr, nullptr, ~0u);
+            params.model = plane(inside[window].center, inside[window].width, inside[window].height);
+            UploadParameters();
+            context->PSSetShader(entryPS.Get(), nullptr, 0);
+            context->PSSetShaderResources(2, 1, &depth);
+            context->Draw(6, 0);
+            auto* target = exterior.rtv.Get();
+            context->OMSetRenderTargets(1, &target, nullptr);
+            auto* openingView = entries.srv.Get();
+            context->PSSetShaderResources(7, 1, &openingView);
+            context->ClearRenderTargetView(target, blue);
+            context->OMSetBlendState(nullptr, nullptr, ~0u);
+            context->PSSetShader(scenePS.Get(), nullptr, 0);
+            context->PSSetShaderResources(2, 1, &depth);
+            const auto portal =
+                align ? WindowPortal(inside[window], outside[window], Mat4::Identity(), 1) : Mat4::Identity();
+            for (unsigned landmark = 0; landmark < 2; ++landmark)
+            {
+                params.model = portal * plane(outside[landmark].center + Vec3{0, 100, 0}, 70, 180);
+                UploadParameters();
+                context->PSSetShaderResources(0, 1, &colors[landmark]);
+                context->Draw(6, 0);
+                // An opaque captured glass layer sits exactly at the matched
+                // outdoor opening; it must not cover the farther landmark.
+                params.model = portal * plane(outside[landmark].center, 70, 180);
+                UploadParameters();
+                auto* opaqueGlass = wood.srv.Get();
+                context->PSSetShaderResources(0, 1, &opaqueGlass);
+                context->Draw(6, 0);
+            }
+            params.model = plane(inside[window].center, inside[window].width, inside[window].height);
+            UploadParameters();
+            Composite(glass.srv.Get(), depth, true);
+        }
+        return ReadImage();
+    };
+    render(false, depthMatch.srv.Get());
+    Require(ReadPixel(13)[2] > 240 && ReadPixel(51)[2] > 240, "door-layout mismatch was not reproduced");
+    render(true, depthMatch.srv.Get());
+    Require(ReadPixel(13)[0] > 180 && ReadPixel(13)[1] < 10 && ReadPixel(51)[1] > 180 &&
+                ReadPixel(51)[0] < 10,
+            "independent windows lost their distinct outdoor landmarks or overwrote each other's composite");
+    Require(ReadPixel(32)[2] > 240, "independent window views overwrote the room between openings");
+    render(true, depthFront.srv.Get());
+    Require(ReadPixel(13)[2] > 240 && ReadPixel(51)[2] > 240,
+            "room objects stopped occluding mapped windows");
+    params = saved;
+    UploadParameters();
+}
 void ShaderFixture::CheckHostClipping()
 {
     // Scenery behind the pane (depth .75) must survive a nearer, opaque wooden

@@ -1,17 +1,22 @@
 #pragma once
 #include "DrawBindings.h"
 #include "ShadowPass.h"
+#include "WindowMapping.h"
 
 namespace ws
 {
 class RenderPipeline final
 {
   public:
-    explicit RenderPipeline(const Config& settings) : settings(settings), bindings(gpu, settings) {}
+    explicit RenderPipeline(const Config& settings)
+        : settings(settings), bindings(gpu, settings), windowMapping(settings)
+    {
+    }
     void ResetTransient()
     {
         shadows.ResetPending();
         bindings.ClearApertures();
+        windowMapping.Reset();
     }
     void Render(IDXGISwapChain* swap, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
                 ID3D11ShaderResourceView* gameDepth, double animationTime);
@@ -22,6 +27,8 @@ class RenderPipeline final
         RenderParams params{};
         D3D11_VIEWPORT viewport{};
         Mat4 exteriorClip{};
+        Mat4 portal{};
+        D3D11_RECT bounds{};
         std::vector<const Draw*> visiblePanes;
         double animationTime{}, animationElapsed{};
         bool stableCamera{};
@@ -42,6 +49,7 @@ class RenderPipeline final
     RenderDevice gpu;
     DrawBindings bindings;
     ShadowPass shadows;
+    WindowMapping windowMapping;
     bool failed{};
     RE::FormID loggedCell{};
 };

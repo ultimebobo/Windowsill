@@ -17,6 +17,8 @@
 | `RenderDevice` | Shaders, fixed pipeline states and size-dependent targets |
 | `DrawBindings` | Vertex layouts, material bindings, parameter uploads and aperture caches |
 | `ShadowPass` | Bounded shadow generation and publication of completed maps |
+| `WindowAlignment` | Glass-triangle selection, coplanar surface extraction, one-to-one assignment and window portal/culling math |
+| `WindowMapping` | Render-thread asynchronous geometry/mask readback, cached numeric window surfaces and current pane bindings |
 | `RenderPipeline` | Frame preparation and the ordered entry-plane, sky, scenery, weather and glass passes |
 | `PipelineStateGuard` | Restoring the game's graphics context, including early returns and exceptions |
 | `Environment` sampling entry points | Wiring production sources to the sampling policies |
@@ -44,9 +46,11 @@ Game-thread updates and reset share `updateMutex`. Only frame publication and re
 
 Captured draws also retain each unique `NiSourceTexture` owner. `RetainedTexture.h` creates Windowsill-owned SRVs over the original GPU resources, preserving view dimensions, formats and exposed mips. Draw member order releases those views before source texture owners. Weather texture loading uses the same view-creation helper. Captured pixels are shared rather than copied; budget accounting still deduplicates the underlying resources and charges per-draw owner-pointer storage.
 
-Render order is explicit in `RenderPipeline::Render`. Shadow batches build a spare map without exposing incomplete results. Entry planes establish window openings before scenery and weather render; glass composition is last. `PipelineStateGuard` releases temporary bindings and restores the host context on every exit path.
+Render order is explicit in `RenderPipeline::Render`. `WindowMapping` stages one retained mesh at a time and polls with nonblocking D3D maps. Authored aperture profiles or a generated-mask readback identify glass-bearing triangles before welding UV seams and separating disconnected/corner-facing surfaces. Initial correspondence waits for all current input meshes, then minimizes the total assignment cost with unmatched slots; a counterpart cannot be reused. The cache refreshes independent pane SRVs without repeating geometry analysis, removes unused inputs, and resets on snapshot/cell/host changes. The cache caps at 512 meshes and 256 surfaces per side; buffer staging caps at 16 MiB per buffer, plus an optional mask of at most 1024 pixels per edge. Unsupported inputs retain original glass.
 
-Budgeting charges each retained GPU resource once, including aliased material views. Each draw's copied animation and billboard data is charged separately. The three retention passes reserve a quarter for the skyline, prioritize local detail, then fill spare capacity with distant geometry.
+Shadow batches build a spare map in the common entrance coordinate system without exposing incomplete results. Each visible matched window then gets its own entry-plane, sky, scenery, weather and glass sequence. Its portal aligns actual opening centers and facade yaw while preserving the configured uniform scale. Sky, light direction, directional ambient, host bounds, billboard eyes and weather use that portal; completed current/previous shadow matrices are remapped into it. Each view uses its own window scissor and cropped culling frustum. Targets are reused and composition happens before the next window overwrites them; read bindings are cleared before reusing those resources as targets. `PipelineStateGuard` releases temporary bindings and restores the host context on every exit path.
+
+Budgeting charges each retained GPU resource once, including aliased material views. Each draw's copied animation and billboard data is charged separately. Exterior shell discovery adds otherwise culled window draws before retention, and local ordering prioritizes their correspondence inputs. The three retention passes reserve a quarter for the skyline, prioritize local detail, then fill spare capacity with distant geometry.
 
 ## Verification
 

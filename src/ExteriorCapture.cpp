@@ -72,19 +72,20 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     // Add terrain and other unreferenced scene geometry without duplicating it.
     VisitGeometry(tes.objRoot, 0, collect);
     VisitGeometry(tes.lodLandRoot, 0, collect);
+    DiscoverShells(*fresh, player, tes, settings);
     std::sort(fresh->geometry.begin(), fresh->geometry.end(),
               [&](const Draw& a, const Draw& buffer)
               {
+                  if (!a.distant && !buffer.distant && a.windowCandidate != buffer.windowCandidate)
+                  {
+                      return a.windowCandidate;
+                  }
                   return CaptureBefore(a.distant, Distance2(a.center, fresh->origin), buffer.distant,
                                        Distance2(buffer.center, fresh->origin));
               });
 
     result.candidates = fresh->geometry.size();
     RetainWithinBudget(*fresh, settings);
-    if (!fresh->geometry.empty())
-    {
-        DiscoverShells(*fresh, player, tes, settings);
-    }
     result.snapshot = std::move(fresh);
     return result;
 }

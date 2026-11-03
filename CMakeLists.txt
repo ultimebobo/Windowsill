@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Windowsill VERSION 0.2.25 LANGUAGES CXX)
+project(Windowsill VERSION 0.2.26 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
@@ -43,6 +43,7 @@ add_library(Windowsill SHARED
   src/DrawBindings.cpp
   src/ShadowPass.cpp
   src/RenderPipeline.cpp
+  src/WindowMapping.cpp
 )
 target_include_directories(Windowsill PRIVATE src "${DEPENDENCIES_ROOT}/include")
 target_compile_definitions(Windowsill PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _UNICODE UNICODE)
@@ -70,6 +71,9 @@ target_link_libraries(Windowsill PRIVATE spdlog::spdlog Microsoft::DirectXTK d3d
 set_target_properties(Windowsill PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(WindowsillWindowAlignmentTests tests/WindowAlignmentTests.cpp)
+  target_include_directories(WindowsillWindowAlignmentTests PRIVATE src)
+  add_test(NAME individual_window_alignment COMMAND WindowsillWindowAlignmentTests)
   add_executable(WindowsillTextureLifetimeTests tests/RetainedTextureTests.cpp)
   target_include_directories(WindowsillTextureLifetimeTests PRIVATE src)
   target_compile_definitions(WindowsillTextureLifetimeTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -97,7 +101,7 @@ if(BUILD_TESTING)
     target_link_libraries(WindowsillWeatherLayersTests PRIVATE CommonLibSSE::CommonLibSSE d3d11)
     add_test(NAME weather_layer_sampling COMMAND WindowsillWeatherLayersTests)
     add_executable(WindowsillComponentTests
-      tests/ComponentTests.cpp src/CaptureBudget.cpp src/RenderDevice.cpp src/DrawBindings.cpp src/ShadowPass.cpp)
+      tests/ComponentTests.cpp src/CaptureBudget.cpp src/RenderDevice.cpp src/DrawBindings.cpp src/ShadowPass.cpp src/WindowMapping.cpp)
     target_include_directories(WindowsillComponentTests PRIVATE src)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)

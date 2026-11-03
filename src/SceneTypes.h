@@ -22,7 +22,7 @@ struct Draw
     std::uint64_t descriptor{};
     unsigned stride{}, uvOffset{}, colorOffset{}, normalOffset{}, count{}, aperture{UINT_MAX}, clampMode{3};
     bool fullPrecision{}, hasUV{}, hasColor{}, hasVertexNormal{}, diffuseSRGB{}, distant{}, objectLODProxy{},
-        landscape{}, alphaBlend{}, decal{}, autoAperture{};
+        landscape{}, alphaBlend{}, decal{}, autoAperture{}, windowCandidate{};
     Float4 uvTransform{1, 1, 0, 0};
     Float4 surface{-1, 4, 1, 0};
     Float4 effect{}; // effect shader, palette color, palette alpha, color scale
