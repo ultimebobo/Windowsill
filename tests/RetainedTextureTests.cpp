@@ -1,5 +1,5 @@
 #include "TestSupport.h"
-#include "RetainedTexture.h"
+#include "rendering/RetainedTexture.h"
 #include <array>
 #include <vector>
 

@@ -1,5 +1,5 @@
 #include "D3DTestSupport.h"
-#include "TextureAperture.h"
+#include "windows/TextureAperture.h"
 #include <array>
 #include <cstdint>
 #include <vector>

@@ -1,6 +1,6 @@
 #include "TestSupport.h"
-#include "PortalMath.h"
-#include "ProjectionPolicy.h"
+#include "core/PortalMath.h"
+#include "rendering/ProjectionPolicy.h"
 using namespace ws;
 using test::Require;
 namespace

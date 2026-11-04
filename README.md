@@ -32,7 +32,7 @@ For component responsibilities, dependency contracts and the scene/render workfl
 - D3D11.1 support and SDR output.
 - The Microsoft Visual C++ x64 runtime.
 
-The plugin enforces a runtime allowlist in [Plugin.cpp](src/Plugin.cpp); inclusion is not a tested compatibility guarantee. Original Skyrim and Skyrim VR are unsupported. ENB, HDR, frame generation, and Direct3D conversion layers are unsupported. The exterior lighting simulation runs independently of vanilla or Community Shaders and adds no Community Shaders dependency. Live compatibility with Community Shaders remains unverified; its custom tone mapping, linear lighting, PBR and other advanced effects are not reproduced.
+The plugin enforces a runtime allowlist in [Plugin.cpp](src/plugin/Plugin.cpp); inclusion is not a tested compatibility guarantee. Original Skyrim and Skyrim VR are unsupported. ENB, HDR, frame generation, and Direct3D conversion layers are unsupported. The exterior lighting simulation runs independently of vanilla or Community Shaders and adds no Community Shaders dependency. Live compatibility with Community Shaders remains unverified; its custom tone mapping, linear lighting, PBR and other advanced effects are not reproduced.
 
 ## Installation
 

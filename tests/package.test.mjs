@@ -81,10 +81,10 @@ test('corresponding source includes dependencies and current project files', () 
   const {source} = packagedRelease();
   assertNoGameAssets(source);
   assertFilesPresent(source, [
-    'src/Plugin.cpp',
-    'src/Scene.cpp',
-    'src/Renderer.cpp',
-    'src/Shader.h',
+    'src/plugin/Plugin.cpp',
+    'src/scene/Scene.cpp',
+    'src/rendering/Renderer.cpp',
+    'src/rendering/Shader.h',
     'CMakeLists.txt',
     'Build.ps1',
     'Build-Dependencies.ps1',

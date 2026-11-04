@@ -3,7 +3,7 @@
 #include <Windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
-#include "TextureAperture.h"
+#include "windows/TextureAperture.h"
 #include <d3d11shader.h>
 #include <wrl/client.h>
 #include <array>
@@ -14,19 +14,19 @@
 #include <string>
 #include <vector>
 #include <fstream>
-#include "Aperture.h"
+#include "config/Aperture.h"
 #include "WindowCoverage.h"
-#include "Shader.h"
-#include "EffectAnimation.h"
-#include "Billboard.h"
-#include "PortalMath.h"
-#include "Environment.h"
-#include "HostGeometry.h"
-#include "GeometryRanges.h"
-#include "GeometryPolicy.h"
-#include "ProjectionPolicy.h"
-#include "FacadeMapping.h"
-#include "SurfacePolicy.h"
+#include "rendering/Shader.h"
+#include "geometry/EffectAnimation.h"
+#include "geometry/Billboard.h"
+#include "core/PortalMath.h"
+#include "environment/Environment.h"
+#include "geometry/HostGeometry.h"
+#include "geometry/GeometryRanges.h"
+#include "geometry/GeometryPolicy.h"
+#include "rendering/ProjectionPolicy.h"
+#include "windows/FacadeMapping.h"
+#include "geometry/SurfacePolicy.h"
 
 namespace shader_test
 {

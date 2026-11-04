@@ -2,6 +2,21 @@
 
 `Scene.cpp` coordinates game-thread updates. `Renderer.cpp` checks whether presentation is allowed and delegates to the render pipeline. Both accept their dependencies explicitly; `Get()` wires the production instances together and keeps their engine/GPU resources alive until process exit, as required by `ProcessLifetime.h`.
 
+## Source layout
+
+Includes use paths relative to `src` (for example, `scene/Scene.h`). Each component keeps its headers and implementations together. CMake mirrors these folders in the Visual Studio source tree.
+
+| Folder | Contents |
+| --- | --- |
+| `src/plugin/` | SKSE entry point and plugin wiring |
+| `src/core/` | Precompiled header, shared math, asset paths, task scheduling and process lifetime |
+| `src/config/` | Settings and authored aperture profiles |
+| `src/scene/` | Scene contracts, discovery, exterior capture and capture budgets |
+| `src/geometry/` | Mesh capture, geometry policies, bounds, billboards and effect animation |
+| `src/environment/` | Environment observations, engine adapters, weather layers and animation clock |
+| `src/rendering/` | D3D resources, presentation hooks, shaders, render passes and retained textures |
+| `src/windows/` | Window alignment, facade correspondence, mapping diagnostics and aperture masks |
+
 ## Responsibilities
 
 | Component | Owns |

@@ -1,5 +1,5 @@
 #pragma once
-#include "Aperture.h"
+#include "config/Aperture.h"
 #include <array>
 
 inline constexpr std::array solitudeGlass{

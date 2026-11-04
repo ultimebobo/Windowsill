@@ -1,10 +1,10 @@
 #include "TestSupport.h"
-#include "Aperture.h"
-#include "WindowPolicy.h"
+#include "config/Aperture.h"
+#include "windows/WindowPolicy.h"
 #include "WindowCoverage.h"
-#include "Environment.h"
-#include "ShadowPolicy.h"
-#include "EffectAnimation.h"
+#include "environment/Environment.h"
+#include "rendering/ShadowPolicy.h"
+#include "geometry/EffectAnimation.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>

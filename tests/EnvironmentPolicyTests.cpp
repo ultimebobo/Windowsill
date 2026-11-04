@@ -1,6 +1,6 @@
 #include "TestSupport.h"
-#include "EnvironmentPolicy.h"
-#include "AnimationClock.h"
+#include "environment/EnvironmentPolicy.h"
+#include "environment/AnimationClock.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>

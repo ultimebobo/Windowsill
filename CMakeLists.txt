@@ -24,34 +24,85 @@ elseif(NOT EXISTS "${COMMONLIB_PREBUILT}/lib/CommonLibSSE.lib")
   message(FATAL_ERROR "Set COMMONLIB_SOURCE or COMMONLIB_PREBUILT")
 endif()
 add_library(Windowsill SHARED
-  src/Plugin.cpp
-  src/Config.cpp
-  src/Scene.cpp
-  src/GeometryCapture.cpp
-  src/CaptureBudget.cpp
-  src/SceneDiscovery.cpp
-  src/ExteriorCapture.cpp
-  src/Environment.cpp
-  src/EnvironmentPolicy.cpp
-  src/EngineEnvironment.cpp
-  src/WeatherLayers.cpp
-  src/EngineWeatherLayers.cpp
-  src/AnimationClock.cpp
-  src/Renderer.cpp
-  src/PresentationHooks.cpp
-  src/RenderDevice.cpp
-  src/DrawBindings.cpp
-  src/ShadowPass.cpp
-  src/RenderPipeline.cpp
-  src/WindowMapping.cpp
+  src/config/Aperture.h
+  src/config/Config.cpp
+  src/config/Config.h
+  src/core/AssetPath.h
+  src/core/GameTaskPump.h
+  src/core/PCH.h
+  src/core/PortalMath.h
+  src/core/ProcessLifetime.h
+  src/environment/AnimationClock.cpp
+  src/environment/AnimationClock.h
+  src/environment/EngineColors.h
+  src/environment/EngineEnvironment.cpp
+  src/environment/EngineEnvironment.h
+  src/environment/EngineWeatherLayers.cpp
+  src/environment/EngineWeatherLayers.h
+  src/environment/Environment.cpp
+  src/environment/Environment.h
+  src/environment/EnvironmentPolicy.cpp
+  src/environment/EnvironmentPolicy.h
+  src/environment/EnvironmentSampling.h
+  src/environment/EnvironmentSource.h
+  src/environment/WeatherLayers.cpp
+  src/environment/WeatherLayers.h
+  src/geometry/Billboard.h
+  src/geometry/EffectAnimation.h
+  src/geometry/GeometryCapture.cpp
+  src/geometry/GeometryCapture.h
+  src/geometry/GeometryPolicy.h
+  src/geometry/GeometryRanges.h
+  src/geometry/HostGeometry.h
+  src/geometry/SurfacePolicy.h
+  src/plugin/Plugin.cpp
+  src/plugin/Windowsill.h
+  src/rendering/D3DHelpers.h
+  src/rendering/DrawBindings.cpp
+  src/rendering/DrawBindings.h
+  src/rendering/PipelineStateGuard.h
+  src/rendering/PresentationHooks.cpp
+  src/rendering/PresentationHooks.h
+  src/rendering/ProjectionPolicy.h
+  src/rendering/RenderDevice.cpp
+  src/rendering/RenderDevice.h
+  src/rendering/RenderPipeline.cpp
+  src/rendering/RenderPipeline.h
+  src/rendering/Renderer.cpp
+  src/rendering/Renderer.h
+  src/rendering/RetainedTexture.h
+  src/rendering/Shader.h
+  src/rendering/ShadowPass.cpp
+  src/rendering/ShadowPass.h
+  src/rendering/ShadowPolicy.h
+  src/scene/CaptureBudget.cpp
+  src/scene/CaptureBudget.h
+  src/scene/ExteriorCapture.cpp
+  src/scene/ExteriorCapture.h
+  src/scene/FrameSource.h
+  src/scene/Scene.cpp
+  src/scene/Scene.h
+  src/scene/SceneDiscovery.cpp
+  src/scene/SceneDiscovery.h
+  src/scene/SceneTraversal.h
+  src/scene/SceneTypes.h
+  src/windows/FacadeMapping.h
+  src/windows/MappingSnapshot.h
+  src/windows/TextureAperture.h
+  src/windows/WindowAlignment.h
+  src/windows/WindowMapping.cpp
+  src/windows/WindowMapping.h
+  src/windows/WindowPolicy.h
 )
+get_target_property(windowsill_sources Windowsill SOURCES)
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES ${windowsill_sources})
 target_include_directories(Windowsill PRIVATE src "${DEPENDENCIES_ROOT}/include")
 target_compile_definitions(Windowsill PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _UNICODE UNICODE)
 target_compile_options(Windowsill PRIVATE /Zc:preprocessor /permissive- /EHsc /W3 /wd4005 /wd4200 /wd4201 /wd4265 /wd4996)
 # Preserve optimized-release symbols for diagnosing future in-game crash dumps.
 target_compile_options(Windowsill PRIVATE $<$<CONFIG:Release>:/Zi>)
 target_link_options(Windowsill PRIVATE $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
-target_precompile_headers(Windowsill PRIVATE src/PCH.h)
+target_precompile_headers(Windowsill PRIVATE src/core/PCH.h)
 if(COMMONLIB_SOURCE)
   target_link_libraries(Windowsill PRIVATE CommonLibSSE::CommonLibSSE)
 else()
@@ -79,7 +130,7 @@ if(BUILD_TESTING)
   target_compile_definitions(WindowsillTextureLifetimeTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_link_libraries(WindowsillTextureLifetimeTests PRIVATE d3d11)
   add_test(NAME retained_texture_lifetime COMMAND WindowsillTextureLifetimeTests)
-  add_executable(WindowsillEnvironmentTests tests/EnvironmentPolicyTests.cpp src/EnvironmentPolicy.cpp)
+  add_executable(WindowsillEnvironmentTests tests/EnvironmentPolicyTests.cpp src/environment/EnvironmentPolicy.cpp)
   target_include_directories(WindowsillEnvironmentTests PRIVATE src)
   add_test(NAME environment_sampling_policy COMMAND WindowsillEnvironmentTests)
   add_executable(WindowsillBillboardTests tests/BillboardTests.cpp)
@@ -93,19 +144,19 @@ if(BUILD_TESTING)
   target_include_directories(WindowsillAppearanceTests PRIVATE src)
   add_test(NAME appearance_environment_and_apertures COMMAND WindowsillAppearanceTests "${CMAKE_SOURCE_DIR}/config/Windowsill.apertures")
   if(COMMONLIB_SOURCE)
-    add_executable(WindowsillWeatherLayersTests tests/WeatherLayersTests.cpp src/WeatherLayers.cpp)
+    add_executable(WindowsillWeatherLayersTests tests/WeatherLayersTests.cpp src/environment/WeatherLayers.cpp)
     target_include_directories(WindowsillWeatherLayersTests PRIVATE src)
     target_compile_definitions(WindowsillWeatherLayersTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillWeatherLayersTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
-    target_precompile_headers(WindowsillWeatherLayersTests PRIVATE src/PCH.h)
+    target_precompile_headers(WindowsillWeatherLayersTests PRIVATE src/core/PCH.h)
     target_link_libraries(WindowsillWeatherLayersTests PRIVATE CommonLibSSE::CommonLibSSE d3d11)
     add_test(NAME weather_layer_sampling COMMAND WindowsillWeatherLayersTests)
     add_executable(WindowsillComponentTests
-      tests/ComponentTests.cpp src/CaptureBudget.cpp src/RenderDevice.cpp src/DrawBindings.cpp src/ShadowPass.cpp src/WindowMapping.cpp)
+      tests/ComponentTests.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
     target_include_directories(WindowsillComponentTests PRIVATE src)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
-    target_precompile_headers(WindowsillComponentTests PRIVATE src/PCH.h)
+    target_precompile_headers(WindowsillComponentTests PRIVATE src/core/PCH.h)
     target_link_libraries(WindowsillComponentTests PRIVATE CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
     add_test(NAME capture_and_render_components COMMAND WindowsillComponentTests)
     add_executable(WindowsillGeometryTests tests/GeometryTests.cpp)

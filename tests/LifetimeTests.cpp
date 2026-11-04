@@ -1,5 +1,5 @@
 #include "TestSupport.h"
-#include "ProcessLifetime.h"
+#include "core/ProcessLifetime.h"
 #include <Windows.h>
 #include <cstdlib>
 #include <string>

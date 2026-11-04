@@ -1,8 +1,8 @@
 #include "TestSupport.h"
 #include <RE/Skyrim.h>
-#include "GeometryPolicy.h"
-#include "HostGeometry.h"
-#include "GeometryRanges.h"
+#include "geometry/GeometryPolicy.h"
+#include "geometry/HostGeometry.h"
+#include "geometry/GeometryRanges.h"
 #include <iostream>
 #include <algorithm>
 #include <array>

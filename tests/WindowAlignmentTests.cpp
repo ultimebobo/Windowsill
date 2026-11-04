@@ -1,5 +1,5 @@
 #include "TestSupport.h"
-#include "FacadeMapping.h"
+#include "windows/FacadeMapping.h"
 #include <set>
 #include <cstring>
 using namespace ws;

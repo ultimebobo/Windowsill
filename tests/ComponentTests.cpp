@@ -1,10 +1,10 @@
 #include "TestSupport.h"
-#include "CaptureBudget.h"
-#include "DrawBindings.h"
-#include "ShadowPass.h"
-#include "PipelineStateGuard.h"
-#include "WindowMapping.h"
-#include "RetainedTexture.h"
+#include "scene/CaptureBudget.h"
+#include "rendering/DrawBindings.h"
+#include "rendering/ShadowPass.h"
+#include "rendering/PipelineStateGuard.h"
+#include "windows/WindowMapping.h"
+#include "rendering/RetainedTexture.h"
 #include <iostream>
 #include <stdexcept>
 
