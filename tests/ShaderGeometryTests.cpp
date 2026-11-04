@@ -418,7 +418,9 @@ void ShaderFixture::CheckWindowReveals()
     Require(ReadPixel(44)[1] < 100, "An unverified pane enabled geometry removal");
     makeEntries(true, true);
     reveal(backing);
-    Require(ReadPixel(44)[1] < 100, "A pane hidden by foreground geometry enabled a reveal");
+    Require(ReadPixel(44)[1] > 200, "Room foreground closed the geometric shell opening");
+    Composite(glass.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(44)[2] > 250, "Geometric shell reveal overwrote final room occlusion");
     const unsigned char revealMaskPixels[]{255, 0};
     auto revealMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 2, 1, revealMaskPixels, 2);
     auto* revealMaskView = revealMask.srv.Get();

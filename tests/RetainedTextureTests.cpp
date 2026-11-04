@@ -40,15 +40,30 @@ class HostView final : public ID3D11ShaderResourceView
         lateCalls += retired;
         return --references;
     }
-    void STDMETHODCALLTYPE GetDevice(ID3D11Device** output) override { view->GetDevice(output); }
-    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE GetDevice(ID3D11Device** output) override
+    {
+        view->GetDevice(output);
+    }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override
+    {
+        return E_NOTIMPL;
+    }
     HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override
     {
         return E_NOTIMPL;
     }
-    void STDMETHODCALLTYPE GetResource(ID3D11Resource** output) override { view->GetResource(output); }
-    void STDMETHODCALLTYPE GetDesc(D3D11_SHADER_RESOURCE_VIEW_DESC* output) override { view->GetDesc(output); }
+    void STDMETHODCALLTYPE GetResource(ID3D11Resource** output) override
+    {
+        view->GetResource(output);
+    }
+    void STDMETHODCALLTYPE GetDesc(D3D11_SHADER_RESOURCE_VIEW_DESC* output) override
+    {
+        view->GetDesc(output);
+    }
 
     unsigned retainedCalls{}, lateCalls{};
 
@@ -164,6 +179,38 @@ void CheckInvalidInputs(ID3D11Device& device)
     Require(!ws::RetainTextureView(flat.Get(), D3D11_SRV_DIMENSION_TEXTURECUBE),
             "2D surface accepted as an environment map");
 }
+void CheckTextureIdentity(ID3D11Device& device)
+{
+    auto original = MakeView(device, false);
+    auto retained = ws::RetainTextureView(original.Get());
+    Require(ws::SameTexture2DView(original.Get(), retained.Get()),
+            "independent views of identical pixels did not share their cache identity");
+    Require(ws::SameTexture2DView(nullptr, nullptr) && !ws::SameTexture2DView(original.Get(), nullptr),
+            "absent optional normal map identity is incorrect");
+    auto other = MakeView(device, false);
+    Require(!ws::SameTexture2DView(original.Get(), other.Get()),
+            "distinct texture resources shared a cache identity");
+    ComPtr<ID3D11Resource> resource;
+    original->GetResource(&resource);
+    D3D11_SHADER_RESOURCE_VIEW_DESC descriptor{};
+    original->GetDesc(&descriptor);
+    const auto checkChangedView = [&](const D3D11_SHADER_RESOURCE_VIEW_DESC& changed)
+    {
+        ComPtr<ID3D11ShaderResourceView> view;
+        RequireD3D(device.CreateShaderResourceView(resource.Get(), &changed, &view));
+        Require(!ws::SameTexture2DView(original.Get(), view.Get()),
+                "changed format or exposed streaming mips reused a stale aperture identity");
+    };
+    auto changed = descriptor;
+    changed.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    checkChangedView(changed);
+    changed = descriptor;
+    changed.Texture2D.MostDetailedMip = 2;
+    checkChangedView(changed);
+    changed = descriptor;
+    changed.Texture2D.MipLevels = 1;
+    checkChangedView(changed);
+}
 } // namespace
 
 int main()
@@ -176,5 +223,6 @@ int main()
         {"retained environment map", [&] { CheckRetainedView(*device.Get(), true); }},
         {"retained surface texture", [&] { CheckRetainedView(*device.Get(), false); }},
         {"unsupported texture views", [&] { CheckInvalidInputs(*device.Get()); }},
+        {"texture resource and exposed-view identity", [&] { CheckTextureIdentity(*device.Get()); }},
     });
 }

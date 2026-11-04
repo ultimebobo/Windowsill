@@ -4,6 +4,33 @@
 
 namespace ws
 {
+// Independent retained views of the same exposed texture pixels share analysis
+// and aperture masks. A streaming mip/format change still invalidates them.
+inline bool SameTexture2DView(ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b)
+{
+    if (a == b)
+    {
+        return true;
+    }
+    if (!a || !b)
+    {
+        return false;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC ad{}, bd{};
+    a->GetDesc(&ad);
+    b->GetDesc(&bd);
+    if (ad.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || ad.ViewDimension != bd.ViewDimension ||
+        ad.Format != bd.Format || ad.Texture2D.MostDetailedMip != bd.Texture2D.MostDetailedMip ||
+        ad.Texture2D.MipLevels != bd.Texture2D.MipLevels)
+    {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Resource> ar, br;
+    a->GetResource(&ar);
+    b->GetResource(&br);
+    return ar && ar == br;
+}
+
 // The host's view can be replaced or retired when its texture owner unloads.
 // Borrow it only during capture; retain our own view of the same GPU resource.
 // Preserve the complete descriptor (format, exposed mips and cube faces).

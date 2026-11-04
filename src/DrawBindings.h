@@ -1,5 +1,6 @@
 #pragma once
 #include "RenderDevice.h"
+#include "RetainedTexture.h"
 
 namespace ws
 {
@@ -30,7 +31,8 @@ class DrawBindings final
         bool srgb{};
         bool Matches(const Draw& d) const
         {
-            return diffuse == d.diffuse && normal == d.normal && srgb == d.diffuseSRGB;
+            return srgb == d.diffuseSRGB && SameTexture2DView(diffuse.Get(), d.diffuse.Get()) &&
+                   SameTexture2DView(normal.Get(), d.normal.Get());
         }
     };
     std::vector<TextureMask> textureMasks;

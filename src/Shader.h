@@ -76,6 +76,25 @@ float VisibleSurfaceDepth(float4 position) {
   float2 uv=position.xy*Viewport.xy+DepthJitter.xy;
   return GameDepth.Load(int3(min(uint2(saturate(uv)*float2(dw,dh)),uint2(dw-1,dh-1)),0));
 }
+float PaneVisibility(float4 position, float2 slope, float2 offset) {
+  uint dw,dh;GameDepth.GetDimensions(dw,dh);
+  float2 uv=(position.xy+offset)*Viewport.xy+DepthJitter.xy;
+  float2 location=uv*float2(dw,dh)-0.5;
+  int2 origin=int2(floor(location));float2 fraction=frac(location);
+  float coverage=0;
+  // Filter visibility, never depth: interpolating a frame and a pane depth
+  // invents a surface. Compare each texel against the pane plane separately,
+  // then reconstruct fractional room-edge coverage at the stable fragment.
+  [unroll]for(int y=0;y<2;++y)[unroll]for(int x=0;x<2;++x){
+    int2 pixel=clamp(origin+int2(x,y),int2(0,0),int2(dw-1,dh-1));
+    float2 samplePosition=((float2(pixel)+0.5)/float2(dw,dh)-DepthJitter.xy)/Viewport.xy;
+    float paneDepth=position.z+dot(slope,samplePosition-position.xy);
+    float match=abs(paneDepth-GameDepth.Load(int3(pixel,0)))<=Viewport.z?1:0;
+    float2 weight=lerp(1-fraction,fraction,float2(x,y));
+    coverage+=match*weight.x*weight.y;
+  }
+  return coverage;
+}
 Varying VS(Input input) {
   Varying o;float4 world=mul(Model,float4(input.pos.xyz,1));
   o.pos=mul(ViewProjection,world);o.world=world.xyz;
@@ -167,10 +186,11 @@ float Aperture(float2 uv,float3 diffuse) {
   if(Material.z>0.5)return ApertureMask.SampleLevel(ApertureSampler,uv,0);
   return smoothstep(Glass.w,Glass.w+0.12,dot(diffuse,float3(0.2126,0.7152,0.0722)));
 }
-// Only visible, verified glass contributes a plane. Zero normal means no opening.
+// Geometric openings are independent of room occlusion. Only final composition
+// tests room visibility; a frame-edge depth sample must not close a shell reveal.
+// Zero normal means no opening.
 float4 EntryPS(Varying input):SV_TARGET {
   clip(Material.z-0.5); // Never use the legacy brightness mask for geometry removal.
-  clip(Viewport.z-abs(input.pos.z-VisibleSurfaceDepth(input.pos)));
   clip(Aperture(input.uv,0)-0.99);
   float3 n=normalize(cross(ddx(input.world),ddy(input.world)));
   return float4(n,-dot(n,input.world-Camera.xyz));
@@ -199,9 +219,10 @@ float4 ScenePS(Varying input):SV_TARGET {
   // Retained scenery can be viewed from the opposite side of its captured
   // surface after door mapping. Preserve floors and terrain in either winding;
   // only the spatial proxy/reveal rules below may remove building fragments.
-  // Game depth remains in the engine's projection. The private exterior depth
-  // is reversed and must never participate in room/pane occlusion comparisons.
-  clip(input.gameDepth-VisibleSurfaceDepth(input.pos));
+  // Room visibility belongs to final composition. Clipping individual spatial
+  // samples here makes frame edges flicker between scenery and sky/host backing.
+  // Without geometric entry-plane clipping, retain the room-depth fallback.
+  if(ExteriorDepthParams.z<=0)clip(input.gameDepth-VisibleSurfaceDepth(input.pos));
   if(ExteriorDepthParams.z>0){
     float4 opening=EntryAt(input.pos.xy*Viewport.xy);
     if(dot(opening.xyz,opening.xyz)>0.9){
@@ -326,7 +347,6 @@ Varying ParticleVS(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
   return o;
 }
 float4 ParticlePS(Varying input):SV_TARGET {
-  clip(input.gameDepth-VisibleSurfaceDepth(input.pos));
   float4 plane=EntryAt(input.pos.xy*Viewport.xy);
   clip(dot(plane.xyz,plane.xyz)-0.9);
   float3 ray=input.world-Camera.xyz;
@@ -344,9 +364,10 @@ float4 ParticlePS(Varying input):SV_TARGET {
 }
 float4 GlassPS(Varying input):SV_TARGET {
   float2 uv=input.pos.xy*Viewport.xy;
-  clip(Viewport.z-abs(input.pos.z-VisibleSurfaceDepth(input.pos)));
+  float2 depthSlope=float2(ddx(input.pos.z),ddy(input.pos.z));
+  float visibility=PaneVisibility(input.pos,depthSlope,0);clip(visibility-0.001);
   float4 diffuse=Diffuse.Sample(SurfaceSampler,input.uv);
-  float aperture=Aperture(input.uv,diffuse.rgb);clip(aperture-0.001);
+  float aperture=Aperture(input.uv,diffuse.rgb)*visibility;clip(aperture-0.001);
   if(Quality.x==1)return float4(float3(0,aperture,0),aperture);
   if(Quality.x==2)return float4(frac(input.uv),0,aperture);
   float3 v=normalize(Camera.xyz-input.world),n=SurfaceNormal(input,Glass.z);
@@ -354,7 +375,7 @@ float4 GlassPS(Varying input):SV_TARGET {
   if(Quality.x==3)return float4(Display(GradeExterior(view)),aperture);
   float2 warped=uv+n.xy*Settings.w*Viewport.xy;
   float2 paneUV=input.uv+ddx(input.uv)*(warped.x-uv.x)/Viewport.x+ddy(input.uv)*(warped.y-uv.y)/Viewport.y;
-  if(Aperture(paneUV,diffuse.rgb)>0.99&&abs(VisibleSurfaceDepth(float4(warped/Viewport.xy,0,1))-input.pos.z)<Viewport.z)
+  if(Aperture(paneUV,diffuse.rgb)>0.99&&PaneVisibility(input.pos,depthSlope,(warped-uv)/Viewport.xy)>0.99)
     view=Exterior.SampleLevel(ScreenSampler,saturate(warped),0).rgb;
   view=GradeExterior(view);
   // Preserve the original glass's hue and local surface variation. Normalize

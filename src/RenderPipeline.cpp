@@ -308,7 +308,8 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
     gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
     gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
-    // ScenePS clips exterior fragments against the visible pane's entry depth.
+    // ScenePS clips against the geometric opening; room visibility is applied
+    // once during final composition, after the exterior spatial samples resolve.
     gpu.context->PSSetShaderResources(2, 1, &gameDepth);
     auto renderDraw = [&](const Draw& draw)
     {

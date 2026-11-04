@@ -9,6 +9,8 @@ try
         {"CheckWindowReveals", [&] { fixture.CheckWindowReveals(); }},
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
+        {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},
+        {"CheckWindowBorderCoverage", [&] { fixture.CheckWindowBorderCoverage(); }},
         {"CheckProfileMasks", [&] { fixture.CheckProfileMasks(); }},
         {"CheckGlassReflections", [&] { fixture.CheckGlassReflections(); }},
         {"CheckGlassColorAndRetention", [&] { fixture.CheckGlassColorAndRetention(); }},

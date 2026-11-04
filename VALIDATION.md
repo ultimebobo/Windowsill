@@ -2,6 +2,26 @@
 
 Windowsill is experimental. Automated checks exercise isolated geometry and rendering behavior; they do not establish in-game visual quality or runtime compatibility.
 
+## 0.2.32 geometric openings and room-edge coverage
+
+The user confirms that jitter remains in 0.2.31 and specifies window borders, with less jitter close up. The local session log confirms that 0.2.31 was loaded in Erikur's house and another Solitude interior. The previous regression covered continuous depth on an oblique plane; it did not cover a discontinuity between a frame/room object and glass. The prior claim that the plane correction addressed all jitter was too broad.
+
+Entry-plane generation previously rejected geometric openings against jittered room depth. The mapped scenery and weather passes also tested room depth before the four exterior spatial samples resolved. Near window borders, this could change shell reveals or remove exterior samples even when the final glass fragment was visible. Verified entry planes now describe the geometric aperture independently of room objects. Mapped scenery clips against those planes, and weather uses the private exterior depth. Room occlusion is applied at final composition. The standalone scene path retains its depth fallback when entry-plane mode is disabled.
+
+Final glass visibility now compares each of four neighboring game-depth samples with the pane plane at that sample's position and reconstructs fractional coverage with bilinear weights. It does not blend foreground and pane depths into an artificial matching depth. The original tolerance, aperture and foreground rejection remain in use. Refraction requires full visibility at its offset. This softens the discrete frame-edge decision; it does not add temporal accumulation or claim exact reconstruction of subpixel room geometry from depth alone.
+
+Regressions check geometric reveals behind foreground objects together with final occlusion, invariant retained exterior images across room-depth jitter phases, fractional coverage on both sides of a frame edge, solid-foreground rejection, and the earlier oblique/full- and half-resolution checks. The Release DLL builds; all 13 native suites and the PowerShell checks pass. Live visual acceptance of this follow-up remains pending.
+
+## 0.2.31 aperture-cache continuity and oblique pane depth
+
+The user reports opaque/transparent flashing and smaller flicker while transparent in Erikur's house. The local 0.2.30 session discovers 16 panes in cell 00016A09; its mapping snapshot identifies automatic-aperture material `textures/architecture/solitude/swindow02.dds`. Each one-second discovery retains fresh independent SRVs. The aperture cache previously compared SRV pointers, treating every shape/view as a new material and dropping all previous masks on refresh. With only one mask generated per presentation, the remaining panes repeatedly reverted to their original opaque appearance.
+
+The cache now matches underlying diffuse/normal resources, view formats, exposed mip ranges and sRGB interpretation. Shapes sharing the same loaded pixels share one generated mask, and rediscovery preserves all completed masks. Distinct resources or changed mip/format views remain distinct; unused masks are still released. No cell, model or texture-specific exception is used.
+
+Separately, the stable pane fragment was compared with the nearest jittered game-depth texel without accounting for their different positions on an oblique pane. Entry/reveal and glass shaders now evaluate the pane's affine screen-space depth at that texel's centre before applying the original depth tolerance. Refraction uses the same comparison. No tolerance increase or temporal history is introduced.
+
+WARP regressions reproduce both failures against the old code. Checks cover independent shared SRVs, repeated discovery, mask-generation limits, eviction, resource/format/mip identity, oblique panes across three jitter offsets and full/half-resolution depth, consistent entry planes and rejection of foreground/background surfaces. The Release DLL builds, all 13 native checks pass, and the PowerShell syntax/runtime/profile checks pass. Live acceptance in Erikur's house and other cells remains pending.
+
 ## 0.2.30 constrained shape-context row matching and diagnostics
 
 The user reports apparently random pairs, incorrect Blue Palace orientation despite its courtyard, and ground-level Dragonsreach lateral windows paired to upper exterior windows. Version 0.2.29 incorrectly treated inner parallel courtyard walls as occluded and inferred outward facing from a global centre. Its min/max layout normalization and axis flips could change both storey correspondence and orientation. The previous offline pass also used fewer exterior references than the live frame: the 0.2.29 log shows 139 Blue Palace surfaces on two shells and 84 Dragonsreach surfaces on four shells. A high pair count was not evidence of correct association.

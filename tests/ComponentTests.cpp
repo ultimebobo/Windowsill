@@ -4,6 +4,7 @@
 #include "ShadowPass.h"
 #include "PipelineStateGuard.h"
 #include "WindowMapping.h"
+#include "RetainedTexture.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -155,9 +156,27 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(!bindings.PrepareDraw(draw, model, params, 0), "pending mask replaced the original window");
     bindings.PrepareApertures({draw, second});
     Require(bindings.PrepareDraw(draw, model, params, 0), "first generated mask was not available");
+    auto sharedFirst = draw;
+    sharedFirst.diffuse = RetainTextureView(draw.diffuse.Get());
+    Require(bindings.PrepareDraw(sharedFirst, model, params, 0),
+            "a second shape using the same texture needed a separate aperture generation");
     Require(!bindings.PrepareDraw(second, model, params, 0), "more than one mask was generated per frame");
     bindings.PrepareApertures({draw, second});
     Require(bindings.PrepareDraw(second, model, params, 0), "second frame did not generate the next mask");
+    // Discovery retains a fresh SRV for every shape on every one-second scan.
+    // Shared pixels must keep their masks through all of those view changes.
+    for (unsigned scan = 0; scan < 3; ++scan)
+    {
+        draw.diffuse = RetainTextureView(draw.diffuse.Get());
+        second.diffuse = RetainTextureView(second.diffuse.Get());
+        auto shared = second;
+        shared.diffuse = RetainTextureView(second.diffuse.Get());
+        bindings.PrepareApertures({draw, second, shared});
+        Require(bindings.PrepareDraw(draw, model, params, 0) &&
+                    bindings.PrepareDraw(second, model, params, 0) &&
+                    bindings.PrepareDraw(shared, model, params, 0),
+                "rediscovery or a shared texture view discarded an existing aperture mask");
+    }
     bindings.PrepareApertures({second});
     Require(!bindings.PrepareDraw(draw, model, params, 0), "unused mask retained its resources");
     bindings.ClearApertures();

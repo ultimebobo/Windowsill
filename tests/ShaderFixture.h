@@ -50,6 +50,8 @@ class ShaderFixture final : public test::SoftwareDevice
     void CheckWindowReveals();
     void CheckTwoSidedScenery();
     void CheckGlassOcclusion();
+    void CheckJitteredPaneDepth();
+    void CheckWindowBorderCoverage();
     void CheckProfileMasks();
     void CheckGlassReflections();
     void CheckGlassColorAndRetention();

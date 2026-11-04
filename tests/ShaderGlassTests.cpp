@@ -1,6 +1,164 @@
 #include "ShaderFixture.h"
 namespace shader_test
 {
+void ShaderFixture::CheckJitteredPaneDepth()
+{
+    const auto saved = params;
+    // An oblique pane has a depth gradient. Its stable display fragment and
+    // the nearest jittered depth texel lie at different points on that plane.
+    params.view = Mat4::Identity();
+    params.model = Mat4::Identity();
+    params.model.m[2][0] = .12f;
+    params.model.m[2][1] = .08f;
+    params.material.z = 2;
+    params.viewport.z = .00015f;
+    params.settings = {1, 0, 0, 0};
+    params.reflection.w = 0;
+    for (unsigned resolution : {64u, 32u})
+    {
+        for (const auto jitter : {UVPoint{0, 0}, UVPoint{.375f, -.4375f}, UVPoint{-.375f, .4375f}})
+        {
+            params.depthJitter = {jitter.x / 64, jitter.y / 64, 0, 0};
+            for (float separation : {0.f, -.01f, .01f})
+            {
+                std::vector<float> pixels(resolution * resolution);
+                for (unsigned y = 0; y < resolution; ++y)
+                {
+                    for (unsigned x = 0; x < resolution; ++x)
+                    {
+                        const float u = (x + .5f) / resolution - params.depthJitter.x;
+                        const float v = (y + .5f) / resolution - params.depthJitter.y;
+                        pixels[y * resolution + x] =
+                            .5f + .12f * (2 * u - 1) + .08f * (1 - 2 * v) + separation;
+                    }
+                }
+                auto depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, resolution, resolution, pixels.data(),
+                                         resolution * sizeof(float));
+                UploadParameters();
+                Composite(glass.srv.Get(), depth.srv.Get());
+                for (unsigned x : {10u, 24u, 42u, 54u})
+                {
+                    const auto pixel = ReadPixel(x);
+                    Require(separation == 0 ? pixel[2] < 10 : pixel[2] > 250,
+                            "jittered oblique pane flashed or replaced a different depth surface");
+                }
+                // Room occlusion must not change the geometric opening used
+                // by the private exterior; final composition handles it.
+                context->PSSetShaderResources(7, 1, &nullView);
+                const float zero[4]{};
+                context->ClearRenderTargetView(entries.rtv.Get(), zero);
+                target = entries.rtv.Get();
+                context->OMSetRenderTargets(1, &target, nullptr);
+                context->OMSetBlendState(nullptr, nullptr, ~0u);
+                context->PSSetShader(entryPS.Get(), nullptr, 0);
+                context->Draw(6, 0);
+                D3D11_TEXTURE2D_DESC desc{};
+                entries.texture->GetDesc(&desc);
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                ComPtr<ID3D11Texture2D> readback;
+                CheckD3D(device->CreateTexture2D(&desc, nullptr, &readback));
+                context->CopyResource(readback.Get(), entries.texture.Get());
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                CheckD3D(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+                float normal[4];
+                std::memcpy(normal, static_cast<char*>(mapped.pData) + 32 * mapped.RowPitch + 24 * 16, 16);
+                context->Unmap(readback.Get(), 0);
+                Require(std::abs(normal[2]) > .9f,
+                        "room depth closed a geometric opening before final composition");
+            }
+        }
+    }
+    params = saved;
+    UploadParameters();
+}
+
+void ShaderFixture::CheckWindowBorderCoverage()
+{
+    const auto saved = params;
+    params.view = params.model = Mat4::Identity();
+    params.settings = {1, 0, 0, 0};
+    params.material.z = 2;
+    params.reflection.w = 0;
+    params.hostClipping = {};
+    params.exteriorDepth.z = 1;
+    params.quality.x = 0;
+    // Keep these checks independent of the shared exterior fixture's colors.
+    auto borderExterior = MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 64, nullptr, 0, true);
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, borderExterior);
+    context->PSSetShaderResources(7, 1, &nullView);
+    std::array<float, 64 * 64> depths;
+    for (unsigned y = 0; y < 64; ++y)
+    {
+        for (unsigned x = 0; x < 64; ++x)
+        {
+            depths[y * 64 + x] = x < 32 ? .25f : .5f;
+        }
+    }
+    auto depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, 64, 64, depths.data(), 64 * sizeof(float));
+    auto* depthView = depth.srv.Get();
+    const float red[]{1, 0, 0, 1};
+    const auto drawBorder = [&](float jitter)
+    {
+        context->PSSetShaderResources(1, 1, &nullView);
+        context->ClearRenderTargetView(exterior.rtv.Get(), red);
+        params.depthJitter = {jitter / 64, 0, 0, 0};
+        params.model = Mat4::Identity();
+        UploadParameters();
+        Composite(glass.srv.Get(), depthView);
+        Require(ReadPixel(29)[2] > 250 && ReadPixel(35)[0] > 250,
+                "border reconstruction leaked through solid foreground or dimmed clear glass");
+    };
+    drawBorder(.375f);
+    const auto left = ReadPixel(31);
+    Require(left[0] > 85 && left[0] < 105 && left[2] > 150 && left[2] < 170,
+            "window border used an all-or-nothing jittered depth sample instead of fractional coverage");
+    drawBorder(-.375f);
+    const auto right = ReadPixel(32);
+    Require(right[0] > 150 && right[0] < 170 && right[2] > 85 && right[2] < 105,
+            "opposite window border lost fractional occlusion coverage");
+    // Raw retained scenery must be independent of jittered foreground depth.
+    // The old pre-composite room-depth clip carved changing holes in this image.
+    std::vector<unsigned char> first;
+    for (float jitter : {-.4375f, 0.f, .4375f})
+    {
+        context->PSSetShaderResources(1, 1, &nullView);
+        target = exterior.rtv.Get();
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->ClearRenderTargetView(target, blue);
+        context->OMSetBlendState(nullptr, nullptr, ~0u);
+        context->PSSetShader(scenePS.Get(), nullptr, 0);
+        context->PSSetShaderResources(2, 1, &depthView);
+        auto* white = glass.srv.Get();
+        context->PSSetShaderResources(0, 1, &white);
+        params.depthJitter.x = jitter / 64;
+        params.model = Mat4::Identity();
+        params.model.m[2][3] = .1f;
+        params.ambient = {1, 0, 0, 0};
+        params.sunlight = {};
+        UploadParameters();
+        context->Draw(6, 0);
+        // Inspect the raw exterior through a flat, fully visible fixture pane.
+        params.model = Mat4::Identity();
+        params.depthJitter = {};
+        UploadParameters();
+        Composite(glass.srv.Get(), depthMatch.srv.Get());
+        Require(ReadPixel(10)[0] > 240, "room foreground carved a hole in the private exterior");
+        const auto image = ReadImage();
+        if (first.empty())
+        {
+            first = image;
+        }
+        Require(image == first, "private exterior changed across room-depth jitter phases");
+    }
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, borderExterior);
+    params = saved;
+    UploadParameters();
+}
+
 void ShaderFixture::CheckGlassOcclusion()
 {
     // Restore the exterior fixture for glass, foreground, and weather checks.
