@@ -219,8 +219,12 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     float3 border = At(float2(0, 0));
     uint padding = 0;
     float3 c = 0;
+    float3 materialColor = 0;
+    float colorSquare = 0;
+    uint warmSamples = 0;
     float2 meanNormal = 0;
     float normalSquare = 0;
+    uint tiltedSamples = 0;
     [unroll]
     for (int y = -2; y <= 2; ++y)
     {
@@ -230,21 +234,35 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
             float2 p = uv + float2(x, y) * texel;
             float3 sample = At(p);
             c += sample;
+            float3 materialSample = At(uv + float2(x, y) * texel * 2);
+            materialColor += materialSample;
+            colorSquare += dot(materialSample, materialSample);
+            float sampleHigh = max(materialSample.r, max(materialSample.g, materialSample.b));
+            warmSamples += min(materialSample.r, materialSample.g) - materialSample.b > sampleHigh * 0.025;
             padding += all(abs(sample - border) < 0.012) ? 1 : 0;
             if (HasNormal)
             {
                 float2 n = Normals.SampleLevel(PointClamp, p, 0).xy * 2 - 1;
                 meanNormal += n;
                 normalSquare += dot(n, n);
+                tiltedSamples += length(n) >= 0.35;
             }
         }
     }
     c /= 25;
+    materialColor /= 25;
     meanNormal /= 25;
     float value = Light(c);
     float high = max(c.r, max(c.g, c.b));
     float low = min(c.r, min(c.g, c.b));
     float chroma = (high - low) / max(high, 0.001);
+    // Muted warm grain is structural material, even where a flat normal map
+    // makes weathered wood look like glass. Keep uniform tinted glass and cool
+    // or achromatic pane mottling; material alpha is still not an opacity label.
+    float colorRoughness = sqrt(max(0, colorSquare / 25 - dot(materialColor, materialColor)));
+    float materialHigh = max(materialColor.r, max(materialColor.g, materialColor.b));
+    bool warmGrain = min(materialColor.r, materialColor.g) - materialColor.b > materialHigh * 0.025 &&
+                     warmSamples >= 13 && colorRoughness > 0.015;
     float coverage = 1;
     // Keep coherent thin strokes that averaging alone would erase. Isolated
     // dark or tilted samples inside glass do not constitute a frame/lead line.
@@ -292,7 +310,11 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     {
         // Grain and scratches vary around the pane normal. Sustained bevels
         // have a consistent direction; variance alone must not close the glass.
-        coverage *= bend < 0.55 || length(Normals.SampleLevel(PointClamp, uv, 0).xy * 2 - 1) < 0.55;
+        float pointBend = length(Normals.SampleLevel(PointClamp, uv, 0).xy * 2 - 1);
+        // Shallow bevels need broad support so a small stain or isolated
+        // tilted normal retains the earlier glass-mottling behavior.
+        coverage *= (bend < 0.55 || pointBend < 0.55) &&
+                    (tiltedSamples < 20 || length(meanNormal) < 0.35 || pointBend < 0.35);
         // Neutral panes and smooth saturated stained glass are separable from
         // most warm wood and green stone. Intermediate colors remain uncertain.
         float neutral = chroma < 0.2;
@@ -313,6 +335,7 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         // Without normal evidence, use a conservative neutral-glass selector.
         coverage *= chroma < 0.2;
     }
+    coverage *= !warmGrain;
     // Atlas padding is often a repeated, non-black flat color. Recognize it
     // from the texture border, rather than assuming a particular background.
     // A uniform glass texture remains usable: require different interior color.

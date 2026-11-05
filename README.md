@@ -2,7 +2,7 @@
 
 Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
 
-Version 0.2.40 closes the remaining small holes at Whiterun's metal-bar intersections. Automatic masks now reject isolated clear patches inside opaque trim while retaining connected glass openings and the earlier speckling fix. Restart Skyrim and recapture outdoors after installing; in-game visual confirmation remains pending.
+Version 0.2.41 fixes automatic detection of weathered wooden framing and shallow bevels. This also prevents opaque atlas pieces from exhausting window discovery before later temple windows are processed. The rules use loaded material colors and normals across all buildings. Restart Skyrim and recapture outdoors after installing; in-game visual confirmation remains pending.
 
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
 

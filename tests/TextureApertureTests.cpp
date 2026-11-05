@@ -1,5 +1,6 @@
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
+#include "windows/WindowAlignment.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -125,10 +126,10 @@ void CheckMottledGlass(TextureMaskFixture& fixture)
             const unsigned gray = 80 + (noise >> 24) % 120;
             // Brightness, slight color variation, material alpha and normal
             // grain all belong to the glass surface, not its aperture shape.
-            pixels[y * width + x] = (noise & 0xff000000) | (gray << 16) |
-                                    ((gray + (noise >> 16) % 12) << 8) | gray;
-            normals[y * width + x] = 0xffff0000 | ((72 + (noise >> 8) % 112) << 8) |
-                                      (72 + (noise >> 16) % 112);
+            pixels[y * width + x] =
+                (noise & 0xff000000) | (gray << 16) | ((gray + (noise >> 16) % 12) << 8) | gray;
+            normals[y * width + x] =
+                0xffff0000 | ((72 + (noise >> 8) % 112) << 8) | (72 + (noise >> 16) % 112);
             if (x % 19 == 0 && y % 11 == 0)
             {
                 pixels[y * width + x] = 0xff6090b0;
@@ -162,7 +163,9 @@ void CheckMottledGlass(TextureMaskFixture& fixture)
                 if (std::abs(int(x) - 64) > 5 && std::abs(int(x) - int(y) - 20) > 6)
                 {
                     Require(mask[y * width + x] == 255,
-                            "Texture variation left opaque or gray flecks in glass");
+                            ("Texture variation left opaque or gray flecks in glass at " + std::to_string(x) +
+                             "," + std::to_string(y) + (n ? " with normals" : " without normals"))
+                                .c_str());
                 }
             }
             Require(mask[y * width + 64] == 0 && mask[y * width + y + 20] == 0,
@@ -252,6 +255,115 @@ void CheckRaisedBars(TextureMaskFixture& fixture)
             "Grooved-strip protection closed colored glass with a different edge material");
 }
 
+void CheckWeatheredWood(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    std::vector<std::uint32_t> pixels(width * height), normals(width * height, 0xffff8080);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const unsigned shade = 80 + (x * 31 + y * 17) % 100;
+            // Pale, low-saturation grain with a flat authored normal map used
+            // to qualify as neutral glass. Material alpha varies independently.
+            pixels[y * width + x] =
+                x < 64    ? ((x + y) % 256 << 24) | shade | ((shade - 2) << 8) | ((shade - 14) << 16)
+                : x < 128 ? 0xff000000 | shade * 0x010101
+                          : 0xff406099;
+            if (x >= 30 && x <= 31 && y >= 50 && y <= 51)
+            {
+                pixels[y * width + x] = 0xffa0a0a0;
+            }
+        }
+    }
+    for (const bool mirrored : {false, true})
+    {
+        if (mirrored)
+        {
+            for (unsigned y = 0; y < height; ++y)
+            {
+                std::reverse(pixels.begin() + y * width, pixels.begin() + (y + 1) * width);
+            }
+        }
+        auto source = fixture.MakeTexture(width, height, pixels);
+        auto normal = fixture.MakeTexture(width, height, normals);
+        for (auto* n : {static_cast<ID3D11ShaderResourceView*>(nullptr), normal.Get()})
+        {
+            const auto mask = fixture.GenerateMask(source.Get(), n);
+            const auto at = [&](unsigned x, unsigned y)
+            { return mask[y * width + (mirrored ? width - 1 - x : x)]; };
+            for (unsigned y = 8; y < height - 8; ++y)
+            {
+                for (unsigned x = 8; x < 56; ++x)
+                {
+                    Require(at(x, y) == 0, "Weathered wood or a pale knot became transparent");
+                    Require(at(x + 64, y) == 255, "Wood rejection closed mottled neutral glass");
+                    if (n)
+                    {
+                        Require(at(x + 128, y) == 255, "Wood rejection closed smooth warm stained glass");
+                    }
+                }
+            }
+            // Opaque pieces precede real panes in a combined mesh. They must
+            // not consume the surface cap and leave later windows unchanged.
+            std::vector<ws::Vec3> vertices;
+            std::vector<ws::UVPoint> uv;
+            std::vector<std::uint16_t> indices;
+            for (unsigned piece = 0; piece < 262; ++piece)
+            {
+                const auto first = static_cast<std::uint16_t>(vertices.size());
+                const float left = piece * 32.f;
+                vertices.insert(vertices.end(),
+                                {{left, 0, 0}, {left + 16, 0, 0}, {left + 16, 0, 64}, {left, 0, 64}});
+                const float u = piece < 260 ? 16.f / width : 80.f / width;
+                const auto mapU = [&](float s) { return mirrored ? 1 - s : s; };
+                uv.insert(uv.end(), {{mapU(u), .25f},
+                                     {mapU(u + 16.f / width), .25f},
+                                     {mapU(u + 16.f / width), .75f},
+                                     {mapU(u), .75f}});
+                for (const unsigned index : {0, 1, 2, 0, 2, 3})
+                {
+                    indices.push_back(first + index);
+                }
+            }
+            const auto glass = ws::WindowGlassTriangles(
+                uv, indices, [&](float u, float v)
+                { return mask[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+            const auto surfaces = ws::SplitWindowSurfaces(
+                vertices, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
+            Require(surfaces.size() == 2 && surfaces[0].center.x > 260 * 32,
+                    "Opaque atlas geometry exhausted the surface cap before the actual panes");
+        }
+    }
+}
+
+void CheckShallowBevels(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    std::vector<std::uint32_t> pixels(width * height, 0xff909090), normals(width * height, 0xffff8080);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 48; x < 80; ++x)
+        {
+            // A broad shallow bevel has less slope than the old 0.55 cutoff.
+            normals[y * width + x] = x < 64 ? 0xffff8049 : 0xffff80b6;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, pixels);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+    for (unsigned y = 8; y < height - 8; ++y)
+    {
+        for (unsigned x = 52; x < 60; ++x)
+        {
+            Require(mask[y * width + x] == 0 && mask[y * width + x + 16] == 0,
+                    "Sustained shallow frame bevel became transparent");
+        }
+        Require(mask[y * width + 24] == 255 && mask[y * width + 104] == 255,
+                "Shallow bevel protection closed neighboring glass");
+    }
+}
+
 void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 192, height = 128;
@@ -268,14 +380,14 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
     };
     // Flat bright highlights at opaque bar junctions used to become little
     // clear islands. Check every pixel, including the cleanup size boundary.
-    for (const auto patch : {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u},
-                             std::array{80u, 8u}})
+    for (const auto patch :
+         {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u}, std::array{80u, 8u}})
     {
         clear(patch[0], 16, patch[1], patch[1]);
     }
     clear(112, 16, 13, 5); // 65 connected pixels must remain clear.
     clear(160, 16, 1, 80); // Thin openings survive; this is not an erosion filter.
-    clear(0, 60, 1, 1);   // Even tiny texture-border openings remain usable.
+    clear(0, 60, 1, 1);    // Even tiny texture-border openings remain usable.
     clear(12, 72, 40, 1);
     clear(51, 73, 1, 1);
     clear(12, 74, 40, 1); // A winding opening must be measured by connectivity.
@@ -284,8 +396,8 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
     for (auto* n : {static_cast<ID3D11ShaderResourceView*>(nullptr), normal.Get()})
     {
         const auto mask = fixture.GenerateMask(color.Get(), n);
-        for (const auto patch : {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u},
-                                 std::array{80u, 8u}})
+        for (const auto patch :
+             {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u}, std::array{80u, 8u}})
         {
             for (unsigned y = 16; y < 16 + patch[1]; ++y)
             {
@@ -299,7 +411,8 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
         {
             for (unsigned x = 112; x < 125; ++x)
             {
-                Require(mask[y * width + x] == 255, "Cleanup inconsistently removed part of a connected opening");
+                Require(mask[y * width + x] == 255,
+                        "Cleanup inconsistently removed part of a connected opening");
             }
         }
         for (unsigned y = 16; y < 96; ++y)
@@ -435,6 +548,8 @@ int main()
         {"CheckTextureReplacer", [&] { CheckTextureReplacer(fixture); }},
         {"CheckMottledGlass", [&] { CheckMottledGlass(fixture); }},
         {"CheckRaisedBars", [&] { CheckRaisedBars(fixture); }},
+        {"CheckWeatheredWood", [&] { CheckWeatheredWood(fixture); }},
+        {"CheckShallowBevels", [&] { CheckShallowBevels(fixture); }},
         {"CheckIsolatedClearPatches", [&] { CheckIsolatedClearPatches(fixture); }},
         {"CheckAtlasPadding", [&] { CheckAtlasPadding(fixture); }},
         {"CheckSinglePixelGlass", [&] { CheckSinglePixelGlass(fixture); }},

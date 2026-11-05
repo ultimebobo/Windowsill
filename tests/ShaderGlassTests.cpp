@@ -321,6 +321,16 @@ void ShaderFixture::CheckProfileMasks()
                     autoNormals[y * 64 + x] = x < 7 ? 0xffff8019 : 0xffff80e5;
                 }
             }
+            if (x >= 34 && x <= 43)
+            {
+                // Low-saturation wooden atlas backing with no normal detail.
+                autoPixels[y * 64 + x] = 0xff000000 | gray | ((gray - 2) << 8) | ((gray - 14) << 16);
+            }
+            if (x >= 56)
+            {
+                autoPixels[y * 64 + x] = 0xff909090;
+                autoNormals[y * 64 + x] = 0xffff8049;
+            }
         }
     }
     auto autoSource = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoPixels.data(), 256);
@@ -345,6 +355,13 @@ void ShaderFixture::CheckProfileMasks()
     UploadParameters();
     Composite(tinted.srv.Get(), depthMatch.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Generated mask transmitted scenery through a bright metal center");
+    for (const float u : {.625f, .9375f})
+    {
+        params.uvTransform.z = u;
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        Require(ReadPixel(10)[2] > 250, "Generated mask transmitted scenery through wood or a shallow bevel");
+    }
     // EntryPS shares the generated mask; sample glass then leading at the center.
     auto autoEntry = [&](float u)
     {
@@ -375,7 +392,8 @@ void ShaderFixture::CheckProfileMasks()
         context->Unmap(readback.Get(), 0);
         return entry;
     };
-    Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0 && autoEntry(.125f)[2] == 0,
+    Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0 && autoEntry(.125f)[2] == 0 &&
+                autoEntry(.625f)[2] == 0 && autoEntry(.9375f)[2] == 0,
             "Generated mask did not constrain exterior-shell entry planes");
     const auto solitude =
         std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
