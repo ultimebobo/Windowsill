@@ -2,7 +2,7 @@
 
 Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
 
-Version 0.2.42 anchors exterior-wall reveals to each window's plane. This removes a reproduced source of moving pixel strips beside wooden beams: the former reveal boundary followed the camera's pixel grid. Restart Skyrim and recapture outdoors after installing; visual confirmation in the Temple of Kynareth remains pending.
+Version 0.2.43 improves automatic apertures for muted tinted glass, frosted warm glass and broad dark framing. Detection uses loaded diffuse and normal textures without location or asset-name exceptions. Existing general profiles still take precedence in mode 1: use `AutoApertures=2` to detect additional atlas regions used by custom meshes, including Birna's front windows in The Great City of Winterhold. Restart Skyrim and recapture outdoors after installing; in-game visual confirmation remains pending.
 
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
 
@@ -110,6 +110,8 @@ All discovered window materials can now receive an aperture without hand-drawn p
 The detector is heuristic: arbitrary textures do not encode a universal glass label. Neutral panes are the strongest case; smooth colored glass can be recognized with normal-map evidence. Ornate stained glass, gray stone/metal, unusual normal maps, low-resolution assets, and severely changed atlases can confuse detection. Inspect `DebugView=1` and use a precise override or exclusion where needed. Universal coverage and correct trim on every modded window are not established.
 
 [Windowsill.apertures](config/Windowsill.apertures) remains an optional set of precise overrides for Farmhouse, Riften, Windhelm and Solitude glass. Whiterun's shared `WRWindows01` material uses automatic detection: the former manual mask omitted the atlas islands used by Jorrvaskr. `AutoApertures=2` derives masks from textures even for general atlas profiles; model/shape-specific overrides still win. `AutoApertures=0` restores profile-only coverage and leaves Whiterun windows unchanged without a user-supplied profile. With no profile file, modes `1` and `2` use texture detection for every discovered candidate.
+
+Automatic detection accepts smooth tinted panes across the full saturation range. Warm textured panes can qualify through small normal variations in both tangent directions, measured over a nine-texel footprint; flat wooden backing and directional strip bevels remain structural. Wider color and brightness context protects broad dark metal beyond the local bevel search. Distant contrast requires a pigment change or deeply dark material, preserving ordinary shading within a pane. These are general material heuristics, not guaranteed semantic glass identification. Existing manual profiles can still be useful for ambiguous materials.
 
 An exact profile identifies a window regardless of its texture name; `IncludeTextures` discovers other candidates (default `window`). `ExcludeTextures` overrides both paths. The default no longer excludes stained, temple, or palace windows. Existing customized INIs retain their own filters. The same discovery rules identify exterior host shells and interior panes.
 

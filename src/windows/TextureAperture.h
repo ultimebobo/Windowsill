@@ -224,6 +224,8 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     uint warmSamples = 0;
     float2 meanNormal = 0;
     float normalSquare = 0;
+    float2 materialNormal = 0;
+    float3 normalProducts = 0;
     uint tiltedSamples = 0;
     [unroll]
     for (int y = -2; y <= 2; ++y)
@@ -245,6 +247,9 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
                 float2 n = Normals.SampleLevel(PointClamp, p, 0).xy * 2 - 1;
                 meanNormal += n;
                 normalSquare += dot(n, n);
+                float2 detail = Normals.SampleLevel(PointClamp, uv + float2(x, y) * texel * 2, 0).xy * 2 - 1;
+                materialNormal += detail;
+                normalProducts += float3(detail.x * detail.x, detail.x * detail.y, detail.y * detail.y);
                 tiltedSamples += length(n) >= 0.35;
             }
         }
@@ -252,6 +257,7 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     c /= 25;
     materialColor /= 25;
     meanNormal /= 25;
+    materialNormal /= 25;
     float value = Light(c);
     float high = max(c.r, max(c.g, c.b));
     float low = min(c.r, min(c.g, c.b));
@@ -263,23 +269,55 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     float materialHigh = max(materialColor.r, max(materialColor.g, materialColor.b));
     bool warmGrain = min(materialColor.r, materialColor.g) - materialColor.b > materialHigh * 0.025 &&
                      warmSamples >= 13 && colorRoughness > 0.015;
+    float normalRoughness = sqrt(max(0, normalSquare / 25 - dot(meanNormal, meanNormal)));
+    // Frosting varies in both tangent directions. A strip's bevel can also
+    // have low mean slope, but its variation follows one dominant direction.
+    // Use the nine-texel material footprint to see past compressed normal blocks.
+    float3 covariance = normalProducts / 25 -
+                        float3(materialNormal.x * materialNormal.x, materialNormal.x * materialNormal.y,
+                               materialNormal.y * materialNormal.y);
+    float detailVariance = max(0, covariance.x + covariance.z);
+    float directional = length(float2(covariance.x - covariance.z, 2 * covariance.y));
+    bool frosted = HasNormal && detailVariance > 0.02 * 0.02 && detailVariance < 0.32 * 0.32 &&
+                   length(materialNormal) < 0.15 && directional < detailVariance * 0.9;
     float coverage = 1;
     // Keep coherent thin strokes that averaging alone would erase. Isolated
     // dark or tilted samples inside glass do not constitute a frame/lead line.
     float bend = length(meanNormal);
     bool darkStroke = false;
+    bool darkMaterial = false;
+    // Nearby contrast protects narrow leading. Wider context also protects
+    // broad dark framing, but only across a pigment boundary or for deeply
+    // dark material. This keeps ordinary shading within a tinted pane clear.
     float nearby = value;
+    float materialNearby = value;
+    const float2 contextAxes[8] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1),
+                                  float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1)};
     [unroll]
-    for (int side = 0; side < 4; ++side)
+    for (int side = 0; side < 8; ++side)
     {
-        float2 axis = side < 2 ? float2(side ? 1 : -1, 0) : float2(0, side == 2 ? -1 : 1);
-        float light = 0;
+        float2 axis = contextAxes[side];
         [unroll]
-        for (int j = -2; j <= 2; ++j)
+        for (int scale = 0; scale < 3; ++scale)
         {
-            light += Light(At(uv + (axis * 8 + float2(-axis.y, axis.x) * j) * texel));
+            float3 region = 0;
+            float distance = scale == 0 ? 8 : scale == 1 ? 32 : 128;
+            [unroll]
+            for (int j = -2; j <= 2; ++j)
+            {
+                region += At(uv + (axis * distance + float2(-axis.y, axis.x) * j) * texel);
+            }
+            region /= 5;
+            if (scale == 0 && side < 4)
+            {
+                nearby = max(nearby, Light(region));
+            }
+            else if (scale > 0 && (Light(materialColor) < 0.12 ||
+                                  any(abs(Pigment(region) - Pigment(materialColor)) > 0.15)))
+            {
+                materialNearby = max(materialNearby, Light(region));
+            }
         }
-        nearby = max(nearby, light / 5);
     }
     const int2 directions[8] = {int2(1, 0), int2(2, 1),  int2(1, 1),  int2(1, 2),
                                 int2(0, 1), int2(-1, 2), int2(-1, 1), int2(-2, 1)};
@@ -288,6 +326,7 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     {
         float2 direction = directions[axis];
         uint2 dark = 0;
+        uint2 materialDark = 0;
         float2 leftNormal = 0;
         float2 rightNormal = 0;
         [unroll]
@@ -295,7 +334,9 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         {
             float2 a = uv - direction * k * texel;
             float2 b = uv + direction * k * texel;
-            dark += uint2(Light(At(a)) < nearby * 0.4, Light(At(b)) < nearby * 0.4);
+            float2 light = float2(Light(At(a)), Light(At(b)));
+            dark += light < nearby * 0.4;
+            materialDark += light < materialNearby * 0.6;
             if (HasNormal)
             {
                 leftNormal += Normals.SampleLevel(PointClamp, a, 0).xy * 2 - 1;
@@ -303,9 +344,12 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
             }
         }
         darkStroke = darkStroke || all(dark >= 3);
+        darkMaterial = darkMaterial || all(materialDark >= 3);
         bend = max(bend, min(length(leftNormal / 4), length(rightNormal / 4)));
     }
-    coverage *= value >= 0.04 && (Light(At(uv)) >= nearby * 0.6 || !darkStroke);
+    float pointLight = Light(At(uv));
+    coverage *= value >= 0.04 && (pointLight >= nearby * 0.6 || !darkStroke) &&
+                (pointLight >= materialNearby * 0.6 || !darkMaterial);
     if (HasNormal)
     {
         // Grain and scratches vary around the pane normal. Sustained bevels
@@ -315,12 +359,11 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         // tilted normal retains the earlier glass-mottling behavior.
         coverage *= (bend < 0.55 || pointBend < 0.55) &&
                     (tiltedSamples < 20 || length(meanNormal) < 0.35 || pointBend < 0.35);
-        // Neutral panes and smooth saturated stained glass are separable from
-        // most warm wood and green stone. Intermediate colors remain uncertain.
+        // Normal evidence supports tinted glass continuously, including muted
+        // colors between neutral and saturated. Hue alone is not a boundary.
         float neutral = chroma < 0.2;
-        float rough = sqrt(max(0, normalSquare / 25 - dot(meanNormal, meanNormal)));
-        float stained = chroma >= 0.3 && length(meanNormal) < 0.32 && rough < 0.32;
-        coverage *= max(neutral, stained);
+        float smoothPane = length(meanNormal) < 0.32 && normalRoughness < 0.32;
+        coverage *= max(neutral, smoothPane);
         // Opposing outward bevels enclose the complete raised metal bar,
         // including a flat bright center whose own normal looks like glass.
         if (coverage > 0 &&
@@ -335,7 +378,7 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         // Without normal evidence, use a conservative neutral-glass selector.
         coverage *= chroma < 0.2;
     }
-    coverage *= !warmGrain;
+    coverage *= !warmGrain || frosted;
     // Atlas padding is often a repeated, non-black flat color. Recognize it
     // from the texture border, rather than assuming a particular background.
     // A uniform glass texture remains usable: require different interior color.

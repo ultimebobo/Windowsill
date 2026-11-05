@@ -493,6 +493,130 @@ void CheckNormalEvidence(TextureMaskFixture& fixture)
             "Glass denoising opened a rough colored frame");
 }
 
+void CheckMutedTintedGlass(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 96;
+    // Muted blue, cyan, yellow and warm white straddle the old chroma gap.
+    // Vary brightness and alpha independently, with fine frosted normal detail.
+    for (const auto tint : {std::array{76u, 96u, 104u}, std::array{78u, 104u, 96u},
+                            std::array{132u, 134u, 110u}, std::array{150u, 146u, 130u}})
+    {
+        std::vector<std::uint32_t> pixels(width * height), normals(width * height);
+        for (unsigned y = 0; y < height; ++y)
+        {
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const unsigned shade = (x * 31 + y * 17) % 40;
+                pixels[y * width + x] = ((x + y) % 256 << 24) | (tint[0] + shade) | ((tint[1] + shade) << 8) |
+                                        ((tint[2] + shade) << 16);
+                normals[y * width + x] =
+                    0xffff0000 | ((116 + (x * 7 + y * 13) % 24) << 8) | (116 + (x * 11 + y * 3) % 24);
+            }
+        }
+        auto normal = fixture.MakeTexture(width, height, normals);
+        for (const bool srgb : {false, true})
+        {
+            auto color = fixture.MakeTexture(width, height, pixels, srgb);
+            const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), srgb);
+            Require(std::all_of(mask.begin(), mask.end(), [](auto value) { return value == 255; }),
+                    "Muted blue or frosted yellow glass remained opaque or speckled");
+        }
+    }
+}
+
+void CheckBroadDarkFrames(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 192;
+    for (const bool horizontal : {false, true})
+    {
+        std::vector<std::uint32_t> pixels(width * height), normals(width * height, 0xffff8080);
+        for (unsigned y = 0; y < height; ++y)
+        {
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const unsigned axis = horizontal ? y : x;
+                // A 64-texel flat metal center is wider than the bevel search.
+                const bool metal = axis >= 64 && axis < 128;
+                const unsigned gray = 20 + (x * 7 + y * 11) % 12;
+                pixels[y * width + x] = metal ? 0xff000000 | gray * 0x010101 : 0xff68604c;
+                if (x < 8 || y < 8 || x >= width - 8 || y >= height - 8)
+                {
+                    pixels[y * width + x] = 0xff080808;
+                }
+            }
+        }
+        auto normal = fixture.MakeTexture(width, height, normals);
+        auto color = fixture.MakeTexture(width, height, pixels);
+        const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+        for (unsigned y = 16; y < height - 16; ++y)
+        {
+            for (unsigned x = 16; x < width - 16; ++x)
+            {
+                const unsigned axis = horizontal ? y : x;
+                if (axis >= 72 && axis < 120)
+                {
+                    Require(mask[y * width + x] == 0, "Broad flat dark metal became transparent");
+                }
+                if (axis < 48 || axis >= 144)
+                {
+                    Require(mask[y * width + x] == 255, "Broad-frame rejection closed adjacent blue glass");
+                }
+            }
+        }
+    }
+    // Contrast needs surrounding evidence. Uniform dark glass stays eligible,
+    // and an ordinary shadow within the same tinted material is not a frame.
+    auto dark = fixture.MakeTexture(1, 1, {0xff181818});
+    Require(fixture.GenerateMask(dark.Get())[0] == 255, "Broad-frame rejection closed uniform dark glass");
+    std::vector<std::uint32_t> pixels(width * height);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 0; x < width; ++x)
+        {
+            pixels[y * width + x] = x < 128 ? 0xff605840 : 0xffc0b080;
+        }
+    }
+    auto shadowed = fixture.MakeTexture(width, height, pixels);
+    auto normal = fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xffff8080));
+    const auto mask = fixture.GenerateMask(shadowed.Get(), normal.Get());
+    Require(mask[96 * width + 64] == 255, "Distant contrast closed a shaded pane of the same pigment");
+}
+
+void CheckDirectionalWarmGrain(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    for (const bool vertical : {false, true})
+    {
+        std::vector<std::uint32_t> pixels(width * height), normals(width * height);
+        for (unsigned y = 0; y < height; ++y)
+        {
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const unsigned shade = 80 + (x * 31 + y * 17) % 100;
+                pixels[y * width + x] = 0xff000000 | shade | ((shade - 2) << 8) | ((shade - 14) << 16);
+                // Equal normal variance is not equal material evidence: the
+                // wood's variation follows a strip, while frosting varies in XY.
+                const unsigned slope = ((vertical ? x : y) / 4) % 2 ? 144 : 108;
+                normals[y * width + x] =
+                    x < 64
+                        ? 0xffff0000 | (vertical ? 0x8000 | slope : (slope << 8) | 0x80)
+                        : 0xffff0000 | ((116 + (x * 7 + y * 13) % 24) << 8) | (116 + (x * 11 + y * 3) % 24);
+            }
+        }
+        auto color = fixture.MakeTexture(width, height, pixels);
+        auto normal = fixture.MakeTexture(width, height, normals);
+        const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+        for (unsigned y = 8; y < height - 8; ++y)
+        {
+            for (unsigned x = 8; x < 56; ++x)
+            {
+                Require(mask[y * width + x] == 0, "Directional wooden grain was mistaken for frosting");
+                Require(mask[y * width + x + 64] == 255, "Isotropic warm frosting was mistaken for wood");
+            }
+        }
+    }
+}
+
 void CheckMaskSize(TextureMaskFixture& fixture)
 {
     // Bounded mask size preserves aspect ratio; odd dispatch edges are covered.
@@ -554,6 +678,9 @@ int main()
         {"CheckAtlasPadding", [&] { CheckAtlasPadding(fixture); }},
         {"CheckSinglePixelGlass", [&] { CheckSinglePixelGlass(fixture); }},
         {"CheckNormalEvidence", [&] { CheckNormalEvidence(fixture); }},
+        {"CheckMutedTintedGlass", [&] { CheckMutedTintedGlass(fixture); }},
+        {"CheckBroadDarkFrames", [&] { CheckBroadDarkFrames(fixture); }},
+        {"CheckDirectionalWarmGrain", [&] { CheckDirectionalWarmGrain(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},
         {"CheckInvalidInput", [&] { CheckInvalidInput(fixture); }},

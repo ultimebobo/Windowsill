@@ -48,7 +48,7 @@ test('ESP is ESL flagged, compact, and has no cell/world/reference edits', () =>
   assert.equal(list[2].id, 0x01000800);
   const global = subs(list[2].body);
   assert.equal(global.get('EDID').toString(), 'Windowsill_Version\0');
-  assert.equal(global.get('FLTV').readFloatLE(), 242);
+  assert.equal(global.get('FLTV').readFloatLE(), 243);
 });
 test('MO2 archive contains a real x64 DLL, settings, documentation and licenses', () => {
   const {entries} = packagedRelease();
@@ -123,7 +123,7 @@ test('packaged SKSE metadata passes the 1.7.104 loader structure gate', () => {
   const metadata = readSKSEMetadata(entries.get('SKSE/Plugins/Windowsill.dll'));
   assert.equal(metadata.dataVersion, 1);
   assert.equal(metadata.name, 'Windowsill');
-  assert.equal(metadata.version, '0.2.42.0');
+  assert.equal(metadata.version, '0.2.43.0');
   assert.equal(metadata.addressLibrary, true);
   assert.equal(metadata.addressLibraryV5, true);
   assert.equal(metadata.passesPost629StructGate, true,

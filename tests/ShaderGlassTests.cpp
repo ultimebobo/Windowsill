@@ -395,6 +395,41 @@ void ShaderFixture::CheckProfileMasks()
     Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0 && autoEntry(.125f)[2] == 0 &&
                 autoEntry(.625f)[2] == 0 && autoEntry(.9375f)[2] == 0,
             "Generated mask did not constrain exterior-shell entry planes");
+    // Muted blue and frosted yellow glass must open both the composition and
+    // shell entry mask, with broad flat dark metal between them.
+    for (unsigned y = 0; y < 64; ++y)
+    {
+        for (unsigned x = 0; x < 64; ++x)
+        {
+            const bool metal = x >= 24 && x < 40;
+            const unsigned shade = (x * 31 + y * 17) % 32;
+            autoPixels[y * 64 + x] =
+                metal    ? 0xff181818
+                : x < 24 ? 0xff000000 | (76 + shade) | ((96 + shade) << 8) | ((104 + shade) << 16)
+                         : 0xff000000 | (132 + shade) | ((134 + shade) << 8) | ((110 + shade) << 16);
+            autoNormals[y * 64 + x] =
+                metal ? 0xffff8080
+                      : 0xffff0000 | ((116 + (x * 7 + y * 13) % 24) << 8) | (116 + (x * 11 + y * 3) % 24);
+        }
+    }
+    auto tintedSource = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoPixels.data(), 256);
+    auto frostedNormal = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoNormals.data(), 256);
+    ComPtr<ID3D11ShaderResourceView> tintedMask;
+    CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), tintedSource.srv.Get(),
+                                 frostedNormal.srv.Get(), false, &tintedMask));
+    autoView = tintedMask.Get();
+    context->PSSetShaderResources(3, 1, &autoView);
+    for (const float u : {.125f, .5f, .875f})
+    {
+        const bool metal = u == .5f;
+        params.uvTransform = {0, 0, u, .5f};
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        Require(metal ? ReadPixel(10)[2] > 250 : ReadPixel(10)[0] > 200,
+                "Tinted automatic aperture failed to separate glass from dark metal in composition");
+        Require(metal ? autoEntry(u)[2] == 0 : std::abs(autoEntry(u)[2]) > .9f,
+                "Tinted automatic aperture failed to separate glass from dark metal in shell entries");
+    }
     const auto solitude =
         std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
                      { return p.texture == "textures/architecture/solitude/swindow03.dds"; });
