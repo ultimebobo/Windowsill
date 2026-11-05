@@ -111,6 +111,211 @@ void CheckTextureReplacer(TextureMaskFixture& fixture)
             "Mask still depends on the old atlas coordinates");
 }
 
+void CheckMottledGlass(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    std::vector<std::uint32_t> pixels(width * height, 0xff080808);
+    std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+    unsigned noise = 17;
+    for (unsigned y = 8; y < height - 8; ++y)
+    {
+        for (unsigned x = 8; x < width - 8; ++x)
+        {
+            noise = noise * 1664525 + 1013904223;
+            const unsigned gray = 80 + (noise >> 24) % 120;
+            // Brightness, slight color variation, material alpha and normal
+            // grain all belong to the glass surface, not its aperture shape.
+            pixels[y * width + x] = (noise & 0xff000000) | (gray << 16) |
+                                    ((gray + (noise >> 16) % 12) << 8) | gray;
+            normals[y * width + x] = 0xffff0000 | ((72 + (noise >> 8) % 112) << 8) |
+                                      (72 + (noise >> 16) % 112);
+            if (x % 19 == 0 && y % 11 == 0)
+            {
+                pixels[y * width + x] = 0xff6090b0;
+            }
+            // Isolated dark stains, including a small patch, must not remain
+            // opaque inside a continuous pane.
+            if ((x % 17 == 0 && y % 13 == 0) || (x >= 35 && x <= 37 && y >= 35 && y <= 37))
+            {
+                pixels[y * width + x] = 0xff080808;
+                normals[y * width + x] = 0xff8080ff;
+            }
+        }
+    }
+    // A one-pixel vertical bar and diagonal lead must survive the denoising.
+    for (unsigned y = 8; y < height - 8; ++y)
+    {
+        pixels[y * width + 64] = 0xff080808;
+        pixels[y * width + y + 20] = 0xff080808;
+    }
+    auto color = fixture.MakeTexture(width, height, pixels);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    for (auto* n : {static_cast<ID3D11ShaderResourceView*>(nullptr), normal.Get()})
+    {
+        const auto mask = fixture.GenerateMask(color.Get(), n);
+        Require(std::all_of(mask.begin(), mask.end(), [](auto value) { return value == 0 || value == 255; }),
+                "Automatic aperture retained fractional gray coverage");
+        for (unsigned y = 16; y < height - 16; ++y)
+        {
+            for (unsigned x = 16; x < width - 16; ++x)
+            {
+                if (std::abs(int(x) - 64) > 5 && std::abs(int(x) - int(y) - 20) > 6)
+                {
+                    Require(mask[y * width + x] == 255,
+                            "Texture variation left opaque or gray flecks in glass");
+                }
+            }
+            Require(mask[y * width + 64] == 0 && mask[y * width + y + 20] == 0,
+                    "Glass denoising erased thin vertical or diagonal leading");
+        }
+        Require(mask[0] == 0, "Glass denoising opened the surrounding frame");
+    }
+}
+
+void CheckRaisedBars(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    for (const int orientation : {0, 1, -1})
+    {
+        for (const bool grooved : {false, true})
+        {
+            std::vector<std::uint32_t> pixels(width * height, 0xff606060);
+            std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+            const float axisScale = orientation ? .70710678f : 1.f;
+            for (unsigned y = 0; y < height; ++y)
+            {
+                const int center = orientation ? 64 + orientation * (int(y) - 48) : 64;
+                for (unsigned x = 0; x < width; ++x)
+                {
+                    const int distance = int(x) - center;
+                    if (std::abs(distance) <= 5)
+                    {
+                        pixels[y * width + x] = grooved ? 0xff406080 : 0xffb0b0b0;
+                        if (std::abs(distance) >= 3)
+                        {
+                            const float slope = (distance < 0 ? -.8f : .8f) * axisScale * (grooved ? -1 : 1);
+                            const unsigned nx = unsigned((1 + slope) * 127.5f);
+                            const unsigned ny = unsigned((1 + slope * orientation) * 127.5f);
+                            normals[y * width + x] = 0xffff0000 | (ny << 8) | nx;
+                        }
+                    }
+                }
+            }
+            auto color = fixture.MakeTexture(width, height, pixels);
+            auto normal = fixture.MakeTexture(width, height, normals);
+            const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+            for (unsigned y = 20; y < height - 20; ++y)
+            {
+                const int center = orientation ? 64 + orientation * (int(y) - 48) : 64;
+                for (int offset = -2; offset <= 2; ++offset)
+                {
+                    Require(mask[y * width + center + offset] == 0,
+                            "Flat bright metal between raised bevels became transparent");
+                }
+                Require(mask[y * width + center - 14] == 255 && mask[y * width + center + 14] == 255,
+                        "Raised-bar protection closed the adjacent glass");
+            }
+        }
+    }
+    // Two narrow metal strips surround a five-pixel pane. Their near slopes
+    // face into the glass; the detector must not search past those boundaries.
+    std::vector<std::uint32_t> pixels(width * height, 0xff606060);
+    std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (const int center : {64, 80})
+        {
+            for (int offset = -5; offset <= 5; ++offset)
+            {
+                pixels[y * width + center + offset] = 0xffb0b0b0;
+                if (std::abs(offset) >= 3)
+                {
+                    normals[y * width + center + offset] = offset < 0 ? 0xffff8019 : 0xffff80e5;
+                }
+            }
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, pixels);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+    Require(mask[48 * width + 72] == 255, "Raised-bar protection bridged a narrow recessed pane");
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const bool metal = (x >= 59 && x <= 69) || (x >= 75 && x <= 85);
+            pixels[y * width + x] = metal ? 0xff406080 : 0xffb06030;
+        }
+    }
+    auto colored = fixture.MakeTexture(width, height, pixels);
+    Require(fixture.GenerateMask(colored.Get(), normal.Get())[48 * width + 72] == 255,
+            "Grooved-strip protection closed colored glass with a different edge material");
+}
+
+void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    std::vector<std::uint32_t> pixels(width * height, 0xff080808);
+    const auto clear = [&](unsigned left, unsigned top, unsigned columns, unsigned rows)
+    {
+        for (unsigned y = top; y < top + rows; ++y)
+        {
+            for (unsigned x = left; x < left + columns; ++x)
+            {
+                pixels[y * width + x] = 0xffb0b0b0;
+            }
+        }
+    };
+    // Flat bright highlights at opaque bar junctions used to become little
+    // clear islands. Check every pixel, including the cleanup size boundary.
+    for (const auto patch : {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u},
+                             std::array{80u, 8u}})
+    {
+        clear(patch[0], 16, patch[1], patch[1]);
+    }
+    clear(112, 16, 13, 5); // 65 connected pixels must remain clear.
+    clear(160, 16, 1, 80); // Thin openings survive; this is not an erosion filter.
+    clear(0, 60, 1, 1);   // Even tiny texture-border openings remain usable.
+    clear(12, 72, 40, 1);
+    clear(51, 73, 1, 1);
+    clear(12, 74, 40, 1); // A winding opening must be measured by connectivity.
+    auto color = fixture.MakeTexture(width, height, pixels);
+    auto normal = fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xffff8080));
+    for (auto* n : {static_cast<ID3D11ShaderResourceView*>(nullptr), normal.Get()})
+    {
+        const auto mask = fixture.GenerateMask(color.Get(), n);
+        for (const auto patch : {std::array{12u, 1u}, std::array{32u, 2u}, std::array{56u, 4u},
+                                 std::array{80u, 8u}})
+        {
+            for (unsigned y = 16; y < 16 + patch[1]; ++y)
+            {
+                for (unsigned x = patch[0]; x < patch[0] + patch[1]; ++x)
+                {
+                    Require(mask[y * width + x] == 0, "Automatic aperture left an isolated hole in metal");
+                }
+            }
+        }
+        for (unsigned y = 16; y < 21; ++y)
+        {
+            for (unsigned x = 112; x < 125; ++x)
+            {
+                Require(mask[y * width + x] == 255, "Cleanup inconsistently removed part of a connected opening");
+            }
+        }
+        for (unsigned y = 16; y < 96; ++y)
+        {
+            Require(mask[y * width + 160] == 255, "Cleanup closed a narrow connected opening");
+        }
+        Require(mask[60 * width] == 255, "Cleanup closed a texture-border opening");
+        for (unsigned x = 12; x < 52; ++x)
+        {
+            Require(mask[72 * width + x] == 255 && mask[74 * width + x] == 255,
+                    "Cleanup closed part of a winding connected opening");
+        }
+        Require(mask[73 * width + 51] == 255, "Cleanup disconnected a winding opening");
+    }
+}
+
 void CheckAtlasPadding(TextureMaskFixture& fixture)
 {
     std::vector<std::uint32_t> pixels(w * h);
@@ -125,7 +330,9 @@ void CheckAtlasPadding(TextureMaskFixture& fixture)
     }
     auto padded = fixture.MakeTexture(w, h, pixels);
     auto padding = fixture.GenerateMask(padded.Get());
-    Require(padding[0] < 5 && padding[16 * w + 16] > 250, "Flat atlas padding was not separated from glass");
+    Require(padding[0] == 0 && padding[16 * w + 3] == 0 && padding[16 * w + 4] == 255 &&
+                padding[16 * w + 16] == 255,
+            "Flat atlas padding was not separated from glass at its boundary");
 }
 
 void CheckSinglePixelGlass(TextureMaskFixture& fixture)
@@ -158,6 +365,19 @@ void CheckNormalEvidence(TextureMaskFixture& fixture)
     Require(fixture.GenerateMask(stained.Get(), flat.Get())[0] > 250, "Smooth colored glass was not opened");
     Require(fixture.GenerateMask(stained.Get())[0] < 5,
             "Uncertain colored material without normals was treated as glass");
+    // Spatial averaging must not turn a rough colored frame into stained glass.
+    std::fill(pixels.begin(), pixels.end(), 0xff3050b0);
+    for (unsigned y = 0; y < h; ++y)
+    {
+        for (unsigned x = 0; x < w; ++x)
+        {
+            normals[y * w + x] = (x + y) % 2 ? 0xffff00ff : 0xffffff00;
+        }
+    }
+    auto roughColor = fixture.MakeTexture(w, h, pixels);
+    auto roughNormal = fixture.MakeTexture(w, h, normals);
+    Require(fixture.GenerateMask(roughColor.Get(), roughNormal.Get())[16 * w + 32] == 0,
+            "Glass denoising opened a rough colored frame");
 }
 
 void CheckMaskSize(TextureMaskFixture& fixture)
@@ -213,6 +433,9 @@ int main()
     return test::Run({
         {"CheckGlassClassification", [&] { CheckGlassClassification(fixture); }},
         {"CheckTextureReplacer", [&] { CheckTextureReplacer(fixture); }},
+        {"CheckMottledGlass", [&] { CheckMottledGlass(fixture); }},
+        {"CheckRaisedBars", [&] { CheckRaisedBars(fixture); }},
+        {"CheckIsolatedClearPatches", [&] { CheckIsolatedClearPatches(fixture); }},
         {"CheckAtlasPadding", [&] { CheckAtlasPadding(fixture); }},
         {"CheckSinglePixelGlass", [&] { CheckSinglePixelGlass(fixture); }},
         {"CheckNormalEvidence", [&] { CheckNormalEvidence(fixture); }},

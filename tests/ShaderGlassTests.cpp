@@ -295,28 +295,56 @@ void ShaderFixture::CheckProfileMasks()
     ComPtr<ID3D11ComputeShader> autoCS;
     CheckD3D(device->CreateComputeShader(autoCode->GetBufferPointer(), autoCode->GetBufferSize(), nullptr,
                                          &autoCS));
-    std::array<unsigned, 64> autoPixels{};
-    for (unsigned i = 0; i < 64; ++i)
+    std::array<unsigned, 64 * 64> autoPixels{};
+    std::array<unsigned, 64 * 64> autoNormals{};
+    autoNormals.fill(0xffff8080);
+    for (unsigned y = 0; y < 64; ++y)
     {
-        autoPixels[i] = i < 32 ? 0x00404040 : 0xff080808;
+        for (unsigned x = 0; x < 64; ++x)
+        {
+            const unsigned gray = 80 + (x * 17 + y * 31) % 100;
+            const bool stain = x >= 15 && x <= 17 && y >= 31 && y <= 33;
+            autoPixels[y * 64 + x] = x >= 32 || stain ? 0xff080808 : gray * 0x010101;
+            // A flat highlight enclosed by opaque junction material must not
+            // create a pinhole in either composition or shell entry planes.
+            if (x >= 47 && x <= 50 && y >= 31 && y <= 34)
+            {
+                autoPixels[y * 64 + x] = 0xffb0b0b0;
+            }
+            // A bright flat metal center bounded by opposite bevels must not
+            // transmit scenery or create an exterior-shell entry plane.
+            if (x >= 4 && x <= 12)
+            {
+                autoPixels[y * 64 + x] = 0xffb0b0b0;
+                if (x < 7 || x > 9)
+                {
+                    autoNormals[y * 64 + x] = x < 7 ? 0xffff8019 : 0xffff80e5;
+                }
+            }
+        }
     }
-    auto autoSource = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 1, autoPixels.data(), 256);
+    auto autoSource = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoPixels.data(), 256);
+    auto autoNormal = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoNormals.data(), 256);
     ComPtr<ID3D11ShaderResourceView> autoMask;
-    CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), autoSource.srv.Get(), nullptr,
-                                 false, &autoMask));
+    CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), autoSource.srv.Get(),
+                                 autoNormal.srv.Get(), false, &autoMask));
     auto* autoView = autoMask.Get();
     context->PSSetShaderResources(3, 1, &autoView);
     params.material.z = 1;
     params.uvTransform = {0, 0, -.75f, 1.5f};
     UploadParameters();
     Composite(tinted.srv.Get(), depthMatch.srv.Get());
-    Require(ReadPixel(10)[0] > 200, "Generated mask lost glass under repeated UVs");
+    Require(ReadPixel(10)[0] > 200, "Generated mask left original glass at a dark stain under repeated UVs");
     Composite(tinted.srv.Get(), depthFront.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Generated mask overwrote foreground depth");
     params.uvTransform.z = -.25f;
     UploadParameters();
     Composite(tinted.srv.Get(), depthMatch.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Generated mask overwrote opaque trim");
+    params.uvTransform.z = -.875f;
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(10)[2] > 250, "Generated mask transmitted scenery through a bright metal center");
     // EntryPS shares the generated mask; sample glass then leading at the center.
     auto autoEntry = [&](float u)
     {
@@ -347,7 +375,7 @@ void ShaderFixture::CheckProfileMasks()
         context->Unmap(readback.Get(), 0);
         return entry;
     };
-    Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0,
+    Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0 && autoEntry(.125f)[2] == 0,
             "Generated mask did not constrain exterior-shell entry planes");
     const auto solitude =
         std::find_if(profiles.begin(), profiles.end(), [](const auto& p)

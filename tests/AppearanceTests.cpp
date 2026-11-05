@@ -281,12 +281,12 @@ void CheckShippedProfiles(const char* profilePath)
     std::ifstream file(profilePath);
     Require(bool(file), "Missing shipped aperture profiles");
     auto shipped = ReadApertures(file);
-    Require(shipped.size() == 5, "Missing supported architecture profiles");
-    const auto& solitude = shipped.at(4);
+    Require(shipped.size() == 4, "Missing supported architecture profiles");
+    const auto& solitude = shipped.at(3);
     Require(SelectWindow(shipped, "Textures\\Architecture\\Solitude\\SWindow03.dds",
                          "architecture/solitude/interiors/slgcwalwin01.nif", "SLgCWalWin01:18", {"window"},
                          {"palace", "stained"})
-                    .aperture == 4,
+                    .aperture == 3,
             "Blue Palace window not discovered through its shared atlas profile");
     const auto solitudeMask = solitude.Rasterize(2048);
     for (const auto uv : solitudeGlass)
@@ -306,7 +306,7 @@ void CheckShippedProfiles(const char* profilePath)
     Require(farm.Contains(90.f / 1024, 100.f / 1024) && !farm.Contains(178.f / 1024, 100.f / 1024) &&
                 !farm.Contains(.5f, .5f),
             "Farmhouse mask removed painted bars");
-    const auto& windhelm = shipped.at(3);
+    const auto& windhelm = shipped.at(2);
     Require(windhelm.Contains(202.f / 2048, 125.f / 2048) && !windhelm.Contains(202.f / 2048, 200.f / 2048),
             "Windhelm diamond lattice intersection selected as glass");
     Require(windhelm.Matches("textures/architecture/windhelm/whwindowmaps.dds",
@@ -352,19 +352,21 @@ void CheckShippedProfiles(const char* profilePath)
             }
         }
     }
-    const auto& whiterun = shipped.at(2);
-    for (unsigned row = 0; row < 10; ++row)
+    // Jorrvaskr uses the lower-left WRWindows01 islands omitted by the old
+    // shared manual profile. Both sides must reach automatic mask generation.
+    for (const auto model : {"architecture/whiterun/wrinteriors/wrjorvaskr/wrintchstr01.nif",
+                              "architecture/whiterun/wrbuildings/wrjorvaskr01.nif"})
     {
-        for (unsigned col = 0; col < 4; ++col)
-        {
-            const float x = 1483.f + col * 150, y = 120.f + row * 200;
-            Require(whiterun.Contains(x / 2048, y / 2048), "Whiterun diamond glass center missing");
-            Require(!whiterun.Contains((x + 70) / 2048, y / 2048),
-                    "Whiterun diagonal metal selected as glass");
-        }
+        const auto selected = SelectWindow(shipped, "Textures\\Architecture\\Whiterun\\WRWindows01.dds",
+                                            model, "glass", {"window"}, {"banner", "decal", "fxwindow"});
+        Require(selected.candidate && UseTextureAperture(shipped, selected.aperture, 1),
+                "Jorrvaskr shared material did not receive automatic apertures by default");
+        Require(!UseTextureAperture(shipped, selected.aperture, 0),
+                "Whiterun material bypassed profile-only mode");
+        Require(!SelectWindow(shipped, "textures/architecture/whiterun/wrwindows01.dds", model,
+                              "glass", {"window"}, {"wrwindows"}).candidate,
+                "Whiterun automatic detection bypassed user exclusion");
     }
-    Require(whiterun.Contains(1558.f / 2048, 220.f / 2048) && !whiterun.Contains(1483.f / 2048, 220.f / 2048),
-            "Whiterun staggered lattice misaligned");
 }
 } // namespace
 int main(int argc, char** argv)

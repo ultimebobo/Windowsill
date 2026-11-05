@@ -22,43 +22,6 @@ function addRiften(writer) {
     rect(x0, 778, x1, 965);
   blankLine();
 }
-function addWhiterun(writer) {
-  const {section, polygon, rect, diamond, clippedPolygon, blankLine} = writer;
-  section('whiterun/wrwindows01', 2048);
-  // Conservative cutouts leave the bevelled edges and lattice in the original draw.
-  for (const [x0, x1] of [[ 105, 147 ], [ 174, 218 ]])
-    rect(x0, 211, x1, 786);
-  polygon([ [ 106, 170 ], [ 146, 170 ], [ 146, 98 ] ]);
-  polygon([ [ 175, 98 ], [ 175, 170 ], [ 215, 170 ] ]);
-  polygon([ [ 105, 826 ], [ 147, 826 ], [ 147, 895 ] ]);
-  polygon([ [ 175, 826 ], [ 218, 826 ], [ 175, 895 ] ]);
-  for (const [x0, x1] of [[ 425, 462 ], [ 496, 534 ]])
-    rect(x0, 212, x1, 532);
-  polygon([ [ 425, 170 ], [ 462, 170 ], [ 462, 104 ] ]);
-  polygon([ [ 497, 103 ], [ 497, 170 ], [ 534, 170 ] ]);
-  polygon([ [ 426, 566 ], [ 462, 566 ], [ 462, 628 ] ]);
-  polygon([ [ 497, 566 ], [ 534, 566 ], [ 497, 628 ] ]);
-  for (const [y0, y1] of [[ 106, 171 ], [ 214, 275 ], [ 422, 490 ], [ 534, 591 ], [ 743, 814 ], [ 855, 916 ]])
-    rect(828, y0, 945, y1);
-  for (const [y0, y1] of [[ 213, 945 ], [ 984, 1810 ]]) {
-    rect(1134, y0, 1167, y1);
-    rect(1203, y0, 1235, y1);
-  }
-  polygon([ [ 1134, 171 ], [ 1167, 171 ], [ 1167, 113 ] ]);
-  polygon([ [ 1203, 113 ], [ 1203, 171 ], [ 1235, 171 ] ]);
-  // The right-hand lattice has a 150 x 200 repeat, with alternate rows
-  // displaced by half a repeat. A 231px pitch cuts across the painted metal.
-  const latticeDiamond = (x, y) => {
-    clippedPolygon([ [ x, y - 63 ], [ x + 48, y ], [ x, y + 63 ], [ x - 48, y ] ], [ 1379, 0, 2034, 2048 ]);
-  };
-  for (let row = 0; row < 10; row++)
-    for (let col = 0; col < 4; col++)
-      latticeDiamond(1483 + col * 150, 120 + row * 200);
-  for (let row = 0; row < 9; row++)
-    for (let col = 0; col < 5; col++)
-      latticeDiamond(1408 + col * 150, 220 + row * 200);
-  blankLine();
-}
 function addWindhelm(writer) {
   const {section, polygon, rect, diamond, clippedPolygon, blankLine} = writer;
   section('windhelm/whwindowmaps', 2048);
@@ -241,7 +204,7 @@ function addSolitude(writer) {
 export function writeArchitectureProfiles(writer) {
   addFarmhouse(writer);
   addRiften(writer);
-  addWhiterun(writer);
+  // WRWindows01 includes additional Jorrvaskr islands; use loaded-texture detection.
   addWindhelm(writer);
   addSolitude(writer);
 }
