@@ -272,7 +272,7 @@ bool RenderDevice::Resize(IDXGISwapChain* swap)
         return false;
     }
     if (desc.Width == width && desc.Height == height && sceneTexture && sceneSRV && sceneRTV && depthDSV &&
-        depthSRV && entrySRV && entryRTV)
+        depthSRV && entrySRV && entryRTV && revealSRV && revealRTV)
     {
         return true;
     }
@@ -311,6 +311,17 @@ bool RenderDevice::Resize(IDXGISwapChain* swap)
     if (!Check(device->CreateTexture2D(&desc, nullptr, &entryTexture), "Window entry planes") ||
         !Check(device->CreateRenderTargetView(entryTexture.Get(), nullptr, &entryRTV), "Window entry RTV") ||
         !Check(device->CreateShaderResourceView(entryTexture.Get(), nullptr, &entrySRV), "Window entry SRV"))
+    {
+        return false;
+    }
+    revealRTV.Reset();
+    revealSRV.Reset();
+    revealTexture.Reset();
+    desc.Width = desc.Height = revealSize;
+    desc.Format = DXGI_FORMAT_R8_UNORM;
+    if (!Check(device->CreateTexture2D(&desc, nullptr, &revealTexture), "Stable window reveal") ||
+        !Check(device->CreateRenderTargetView(revealTexture.Get(), nullptr, &revealRTV), "Reveal RTV") ||
+        !Check(device->CreateShaderResourceView(revealTexture.Get(), nullptr, &revealSRV), "Reveal SRV"))
     {
         return false;
     }

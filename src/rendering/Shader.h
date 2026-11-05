@@ -52,6 +52,8 @@ cbuffer Params : register(b0)
     float4 ParticleVolume;
     float4 ParticleVelocity;
     float4 ParticleCenter;
+    row_major float4x4 RevealView;
+    float4 RevealPlane;
 };
 
 Texture2D<float4> Diffuse : register(t0);
@@ -70,6 +72,7 @@ Texture2D<float> SunShadow : register(t12);
 Texture2D<float4> EffectPalette : register(t13);
 Texture2D<float4> TerrainNoise : register(t14);
 Texture2D<float> PreviousSunShadow : register(t15);
+Texture2D<float> RevealMask : register(t16);
 SamplerState SurfaceSampler : register(s0);
 SamplerState ScreenSampler : register(s1);
 SamplerState SkySampler : register(s2);
@@ -352,6 +355,10 @@ float4 EntryPS(Varying input) : SV_TARGET
 {
     clip(Material.z - 0.5); // Never use the legacy brightness mask for geometry removal.
     clip(Aperture(input.uv, 0) - 0.99);
+    if (ExteriorDepthParams.w > 0)
+    {
+        return 1; // fixed pane-space coverage, stored in the R8 reveal atlas
+    }
     float3 n = normalize(cross(ddx(input.world), ddy(input.world)));
     return float4(n, -dot(n, input.world - Camera.xyz));
 }
@@ -371,12 +378,12 @@ float4 EntryAt(float2 uv)
 R"HLSL(
 bool InWindowReveal(Varying input)
 {
-    float4 plane = EntryAt(input.pos.xy * Viewport.xy);
+    float4 plane = RevealPlane;
     if (dot(plane.xyz, plane.xyz) < 0.9)
     {
         return false;
     }
-    float distance = dot(plane.xyz, input.world - Camera.xyz) + plane.w;
+    float distance = dot(plane.xyz, input.world) + plane.w;
     if (abs(distance) * Quality.z > HostClipping.z)
     {
         return false;
@@ -384,15 +391,15 @@ bool InWindowReveal(Varying input)
     // Orthogonal extrusion, rather than a camera-ray cut: a floor below the
     // opening projects below the glass and survives even when looking down.
     float3 projected = input.world - plane.xyz * distance;
-    float4 clipPoint = mul(ViewProjection, float4(projected, 1));
-    if (clipPoint.w <= 0)
+    float4 clipPoint = mul(RevealView, float4(projected, 1));
+    float2 uv = clipPoint.xy / clipPoint.w * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0) || any(uv >= 1))
     {
         return false;
     }
-    float2 uv = clipPoint.xy / clipPoint.w * float2(0.5, -0.5) + 0.5;
-    float4 opening = EntryAt(uv);
-    return abs(dot(opening.xyz, plane.xyz)) > 0.999 &&
-           abs(dot(opening.xyz, projected - Camera.xyz) + opening.w) * Quality.z < HostClipping.w;
+    uint w, h;
+    RevealMask.GetDimensions(w, h);
+    return RevealMask.Load(int3(min(uint2(uv * float2(w, h)), uint2(w - 1, h - 1)), 0)) > 0.99;
 }
 
 float4 ScenePS(Varying input) : SV_TARGET

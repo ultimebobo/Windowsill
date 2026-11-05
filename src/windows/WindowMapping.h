@@ -10,6 +10,8 @@ struct MappedWindow
     Mat4 portal;
     bool inferred{};
     bool estimated{};
+    Mat4 revealView{};
+    Float4 revealPlane{};
 };
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
 {

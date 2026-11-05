@@ -471,6 +471,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         pane.ranges = inside[i].ranges;
         const bool inherited = !placements[i].matched;
         windows.push_back({std::move(pane), placements[i].portal, inherited, placements[i].estimated});
+        const auto n = WindowUnit(inside[i].normal);
+        windows.back().revealView = WindowRevealView(inside[i]);
+        windows.back().revealPlane = {n.x, n.y, n.z, -WindowDot(n, inside[i].center)};
         paired += placements[i].matched;
         estimated += placements[i].estimated;
         if (settings.diagnostics)

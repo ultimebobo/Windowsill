@@ -618,6 +618,11 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
                                                    (window.pane.center.y - insideCenter.y) * .5f, 0};
         Require(Distance2(target, expected) < .1f,
                 "readback sent a drum pane to a box face or another opening");
+        Require(Distance2(Transform(window.revealView, window.pane.center), {0, 0, .5f}) < .0001f &&
+                    std::abs(window.revealPlane.x * window.pane.center.x +
+                             window.revealPlane.y * window.pane.center.y +
+                             window.revealPlane.z * window.pane.center.z + window.revealPlane.w) < .01f,
+                "rotated drum window lost its fixed reveal coordinates");
     }
     // Separate glass and frame shapes are common in combined building meshes.
     // Complete glass evidence must replace the structural estimates after the

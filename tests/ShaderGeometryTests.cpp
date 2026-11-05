@@ -315,6 +315,8 @@ void ShaderFixture::CheckHostClipping()
 
 void ShaderFixture::CheckWindowReveals()
 {
+    const auto saved = params;
+    auto stableReveal = MakeTexture(DXGI_FORMAT_R8_UNORM, 64, 64, nullptr, 0, true);
     // Oblique view of an actual 3D opening: a short orthogonal reveal clears
     // linked-shell backing, while a floor below the glass remains in the view.
     entries = MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 64, 64, nullptr, 0, true);
@@ -323,6 +325,7 @@ void ShaderFixture::CheckWindowReveals()
     oblique.m[1][3] = -.5f;
     auto makeEntries = [&](bool verified = true, bool foreground = false, bool halfMask = false)
     {
+        context->PSSetShaderResources(16, 1, &nullView);
         context->PSSetShaderResources(7, 1, &nullView);
         target = entries.rtv.Get();
         context->OMSetRenderTargets(1, &target, nullptr);
@@ -338,10 +341,21 @@ void ShaderFixture::CheckWindowReveals()
         auto* depthView = foreground ? depthFront.srv.Get() : depthMatch.srv.Get();
         context->PSSetShaderResources(2, 1, &depthView);
         context->Draw(6, 0);
+        target = stableReveal.rtv.Get();
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->ClearRenderTargetView(target, empty);
+        params.revealView = params.view;
+        params.revealPlane = {0, 0, 1, -.5f};
+        params.exteriorDepth.w = 1;
+        UploadParameters();
+        context->Draw(6, 0);
+        params.exteriorDepth.w = 0;
         target = exterior.rtv.Get();
         context->OMSetRenderTargets(1, &target, nullptr);
         auto* entryView = entries.srv.Get();
         context->PSSetShaderResources(7, 1, &entryView);
+        auto* revealView = stableReveal.srv.Get();
+        context->PSSetShaderResources(16, 1, &revealView);
         entryDepth = depthMatch.srv.Get();
         context->PSSetShaderResources(2, 1, &entryDepth);
     };
@@ -430,7 +444,119 @@ void ShaderFixture::CheckWindowReveals()
     Require(ReadPixel(20)[0] > 200 && ReadPixel(44)[1] < 100,
             "The reveal ignored the verified glass/leading mask");
     context->PSSetShaderResources(7, 1, &nullView);
-    params.quality.z = 1;
+    context->PSSetShaderResources(16, 1, &nullView);
+    params = saved;
+}
+
+void ShaderFixture::CheckStableWindowReveals()
+{
+    const auto saved = params;
+    params = {};
+    params.viewport = {1.f / 64, 1.f / 64, .00001f, 1};
+    params.settings = {1, 0, 0, 0};
+    params.glass = {1, 0, 0, 0};
+    params.reflection = {};
+    params.ambient = {1, 1, 1, 0};
+    params.camera = {0, 0, -1, 0};
+    params.fog = {10000, 50000, 1, 0};
+    params.exteriorDepth = {0, 0, 1, 0};
+    params.hostVolume = MakeHostVolume(Mat4::Identity(), {-2, -2, -2}, {2, 2, 2}, 0).worldToBox;
+    params.hostClipping = {0, 1, 128, 1};
+    params.quality.z = 512;
+    params.revealView = Mat4::Identity();
+    params.revealPlane = {0, 0, 1, -.5f};
+    params.material.z = 2;
+    auto atlas = MakeTexture(DXGI_FORMAT_R8_UNORM, 1024, 1024, nullptr, 0, true);
+    auto opening = Mat4::Identity();
+    opening.m[0][0] = opening.m[1][1] = .5f;
+    opening.m[0][1] = .2f; // slanted edge, representing trim beside a pane
+    unsigned tested = 0;
+    for (bool reverse : {false, true})
+    {
+        for (unsigned phase = 0; phase < 16; ++phase)
+        {
+            context->PSSetShaderResources(1, 1, &nullView);
+            context->PSSetShaderResources(7, 1, &nullView);
+            context->PSSetShaderResources(16, 1, &nullView);
+            params.view = Mat4::Identity();
+            params.view.m[0][2] = .9f;
+            params.view.m[0][3] = -.45f + phase / 512.f;
+            params.view.m[1][3] = phase / 1024.f;
+            const auto cameraView = params.view;
+            params.model = opening;
+            // Keep the screen entry pass active: the old reveal uses it and
+            // leaves strips where its footprint differs from the extrusion.
+            target = entries.rtv.Get();
+            context->OMSetRenderTargets(1, &target, nullptr);
+            const float empty[4]{};
+            context->ClearRenderTargetView(target, empty);
+            context->OMSetBlendState(nullptr, nullptr, ~0u);
+            context->PSSetShader(entryPS.Get(), nullptr, 0);
+            UploadParameters();
+            context->Draw(6, 0);
+            target = atlas.rtv.Get();
+            context->OMSetRenderTargets(1, &target, nullptr);
+            context->ClearRenderTargetView(target, empty);
+            params.view = params.revealView;
+            params.exteriorDepth.w = 1;
+            D3D11_VIEWPORT atlasViewport{0, 0, 1024, 1024, 0, 1};
+            context->RSSetViewports(1, &atlasViewport);
+            UploadParameters();
+            context->Draw(6, 0);
+            context->RSSetViewports(1, &viewport);
+            params.exteriorDepth.w = 0;
+            params.view = cameraView;
+            target = exterior.rtv.Get();
+            context->OMSetRenderTargets(1, &target, nullptr);
+            context->ClearRenderTargetView(target, blue);
+            auto* entryView = entries.srv.Get();
+            auto* revealView = atlas.srv.Get();
+            context->PSSetShaderResources(7, 1, &entryView);
+            context->PSSetShaderResources(16, 1, &revealView);
+            context->PSSetShader(scenePS.Get(), nullptr, 0);
+            auto* backing = wood.srv.Get();
+            context->PSSetShaderResources(0, 1, &backing);
+            params.model = Mat4::Identity();
+            params.model.m[0][0] = reverse ? -1.f : 1.f;
+            params.model.m[2][3] = .15f;
+            UploadParameters();
+            context->Draw(6, 0);
+            // Copy the raw exterior through glass without further host cuts.
+            params.model = params.view = Mat4::Identity();
+            UploadParameters();
+            Composite(glass.srv.Get(), depthMatch.srv.Get());
+            const auto image = ReadImage();
+            for (unsigned y = 18; y < 46; ++y)
+            {
+                for (unsigned x = 15; x < 50; ++x)
+                {
+                    const float wy = 1 - (y + .5f) / 32 - cameraView.m[1][3];
+                    const float wx = (x + .5f) / 32 - 1 - cameraView.m[0][3] - .9f * .65f;
+                    const float edge = std::abs(wx - .4f * wy) - .5f;
+                    if (std::abs(wy) >= .48f || std::abs(edge) < .004f)
+                    {
+                        continue; // atlas discretization is fixed in world space
+                    }
+                    const auto pixel = image.data() + (y * 64 + x) * 4;
+                    const bool cut = pixel[2] > 240 && pixel[0] < 10;
+                    if (cut != (edge < 0))
+                    {
+                        std::cerr << "phase=" << phase << " reverse=" << reverse << " pixel=" << x << ',' << y
+                                  << " world=" << wx << ',' << wy << " edge=" << edge
+                                  << " color=" << unsigned(pixel[0]) << ',' << unsigned(pixel[1]) << ','
+                                  << unsigned(pixel[2]) << '\n';
+                    }
+                    Require(cut == (edge < 0), "Moving camera left a pixel strip at a shell reveal edge");
+                    ++tested;
+                }
+            }
+        }
+    }
+    Require(tested > 20000, "Stable reveal sweep did not inspect enough edge-adjacent fragments");
+    context->PSSetShaderResources(7, 1, &nullView);
+    context->PSSetShaderResources(16, 1, &nullView);
+    params = saved;
+    UploadParameters();
 }
 
 void ShaderFixture::CheckTwoSidedScenery()

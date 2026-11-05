@@ -48,6 +48,7 @@ class ShaderFixture final : public test::SoftwareDevice
     explicit ShaderFixture(const char* profilePath);
     void CheckHostClipping();
     void CheckWindowReveals();
+    void CheckStableWindowReveals();
     void CheckTwoSidedScenery();
     void CheckGlassOcclusion();
     void CheckJitteredPaneDepth();

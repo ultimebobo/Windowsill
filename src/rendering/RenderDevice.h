@@ -34,11 +34,12 @@ struct RenderDevice
     ComPtr<ID3D11DepthStencilState> depthWrite, depthRead, depthOff;
     ComPtr<ID3D11DepthStencilState> exteriorDepthWrite, exteriorDepthRead;
     ComPtr<ID3D11BlendState> opaque, blend;
-    ComPtr<ID3D11Texture2D> sceneTexture, depthTexture, entryTexture;
-    ComPtr<ID3D11RenderTargetView> sceneRTV, entryRTV;
-    ComPtr<ID3D11ShaderResourceView> sceneSRV, entrySRV;
+    ComPtr<ID3D11Texture2D> sceneTexture, depthTexture, entryTexture, revealTexture;
+    ComPtr<ID3D11RenderTargetView> sceneRTV, entryRTV, revealRTV;
+    ComPtr<ID3D11ShaderResourceView> sceneSRV, entrySRV, revealSRV;
     ComPtr<ID3D11DepthStencilView> depthDSV;
     ComPtr<ID3D11ShaderResourceView> depthSRV;
     unsigned width{}, height{}, sceneWidth{}, sceneHeight{};
+    static constexpr unsigned revealSize = 1024;
 };
 } // namespace ws

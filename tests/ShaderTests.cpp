@@ -7,6 +7,7 @@ try
     return test::Run({
         {"CheckHostClipping", [&] { fixture.CheckHostClipping(); }},
         {"CheckWindowReveals", [&] { fixture.CheckWindowReveals(); }},
+        {"CheckStableWindowReveals", [&] { fixture.CheckStableWindowReveals(); }},
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},

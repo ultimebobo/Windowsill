@@ -262,6 +262,8 @@ struct alignas(16) RenderParams
     Float4 depthJitter{};   // stable presentation UV -> jittered game-depth UV offset
     Float4 particleShape{}, particleMotion{}, particleAtlas{}, particleVolume{}, particleVelocity{},
         particleCenter{};
+    Mat4 revealView{};    // camera-independent interior world -> opening atlas clip coordinates
+    Float4 revealPlane{}; // unit normal and world-space plane constant
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

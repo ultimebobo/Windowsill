@@ -68,6 +68,8 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
         }
         state.params = baseline;
         state.params.exteriorDepth.z = 1;
+        state.params.revealView = window.revealView;
+        state.params.revealPlane = window.revealPlane;
         state.portal = window.portal;
         // Shadows are built once in the common door coordinate system. Sample
         // that same exterior light-space from each independently mapped view.
@@ -124,7 +126,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
         gpu.context->RSSetState(gpu.windowRaster.Get());
         // Previous glass sampling must be unbound before the targets are reused.
         ID3D11ShaderResourceView* empty = nullptr;
-        for (unsigned slot : {1u, 6u, 7u})
+        for (unsigned slot : {1u, 6u, 7u, 16u})
         {
             gpu.context->PSSetShaderResources(slot, 1, &empty);
         }
@@ -271,6 +273,30 @@ void RenderPipeline::RenderEntryPlanes(FrameState& state, const Frame& frame,
             }
         }
     }
+    // A separate R8 atlas anchors the orthogonal shell reveal to the pane,
+    // independent of perspective, camera movement and display resolution.
+    const auto savedView = state.params.view;
+    state.params.view = state.params.revealView;
+    state.params.exteriorDepth.w = 1;
+    D3D11_VIEWPORT atlasViewport{0, 0, float(gpu.revealSize), float(gpu.revealSize), 0, 1};
+    const D3D11_RECT atlasBounds{0, 0, LONG(gpu.revealSize), LONG(gpu.revealSize)};
+    gpu.context->RSSetViewports(1, &atlasViewport);
+    gpu.context->RSSetScissorRects(1, &atlasBounds);
+    target = gpu.revealRTV.Get();
+    gpu.context->OMSetRenderTargets(1, &target, nullptr);
+    gpu.context->ClearRenderTargetView(target, noOpening);
+    for (const auto* pane : state.visiblePanes)
+    {
+        if ((pane->autoAperture || pane->aperture < settings.apertures.size()) &&
+            bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed))
+        {
+            bindings.DrawRanges(*pane);
+        }
+    }
+    state.params.view = savedView;
+    state.params.exteriorDepth.w = 0;
+    gpu.context->RSSetViewports(1, &state.viewport);
+    gpu.context->RSSetScissorRects(1, &state.bounds);
 }
 bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
 {
@@ -281,6 +307,8 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
     gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
     auto* entryPlanes = gpu.entrySRV.Get();
     gpu.context->PSSetShaderResources(7, 1, &entryPlanes);
+    auto* reveal = gpu.revealSRV.Get();
+    gpu.context->PSSetShaderResources(16, 1, &reveal);
     D3D11_VIEWPORT sceneViewport{0, 0, float(gpu.sceneWidth), float(gpu.sceneHeight), 0, 1};
     gpu.context->RSSetViewports(1, &sceneViewport);
     const D3D11_RECT bounds{state.bounds.left * LONG(gpu.sceneWidth / gpu.width),

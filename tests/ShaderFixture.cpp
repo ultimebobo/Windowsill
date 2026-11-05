@@ -52,7 +52,9 @@ void ShaderFixture::CreateShadersAndLayout()
         {"PreviousShadowView", offsetof(Params, previousShadowView)},
         {"ShadowTransition", offsetof(Params, shadowTransition)},
         {"ExteriorDepthParams", offsetof(Params, exteriorDepth)},
-        {"DepthJitter", offsetof(Params, depthJitter)}};
+        {"DepthJitter", offsetof(Params, depthJitter)},
+        {"RevealView", offsetof(Params, revealView)},
+        {"RevealPlane", offsetof(Params, revealPlane)}};
     for (auto [name, offset] : offsets)
     {
         D3D11_SHADER_VARIABLE_DESC d{};

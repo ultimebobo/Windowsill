@@ -31,6 +31,26 @@ inline Vec3 WindowUnit(Vec3 v)
     const float length = std::sqrt(WindowDot(v, v));
     return length > 1e-6f && std::isfinite(length) ? Vec3{v.x / length, v.y / length, v.z / length} : Vec3{};
 }
+// Rasterize the split pane in a fixed plane, so shell cuts cannot move with the
+// room camera's pixel grid. The radius encloses every retained pane vertex.
+inline Mat4 WindowRevealView(const WindowSurface& surface)
+{
+    const auto n = WindowUnit(surface.normal);
+    const auto right = WindowUnit(WindowCross({0, 0, 1}, n));
+    const auto up = WindowCross(n, right);
+    const float extent = std::max(surface.radius * 1.01f, 1.f);
+    auto view = Mat4::Identity();
+    const Vec3 axes[]{right, up, n};
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        view.m[i][0] = axes[i].x / extent;
+        view.m[i][1] = axes[i].y / extent;
+        view.m[i][2] = axes[i].z / extent;
+        view.m[i][3] = -WindowDot(axes[i], surface.center) / extent;
+    }
+    view.m[2][3] += .5f;
+    return view;
+}
 inline Mat4 CropWindowClip(const Mat4& clip, float left, float bottom, float right, float top)
 {
     if (right <= left || top <= bottom)
