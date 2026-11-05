@@ -193,6 +193,15 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, SelectionStats* selec
     }
     auto* lighting = geometry->lightingShaderProp_cast();
     const bool isEffect = property->GetMaterialType() == RE::BSShaderMaterial::Type::kEffect;
+    if (UnsupportedEffectFades(isEffect, property->flags.any(Flag::kFalloff),
+                              property->flags.any(Flag::kSoftEffect)))
+    {
+        if (selection)
+        {
+            ++selection->effectFades;
+        }
+        return {};
+    }
     if (!lighting && !isEffect)
     {
         return {};

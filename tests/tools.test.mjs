@@ -41,6 +41,24 @@ test('mapping report detects crossed floors and reversed portal facing', () => {
   assert.equal(bad.reversedOrTiltedPairs[0].orientationErrorDegrees,180);
   assert.throws(()=>inspectWindowMapping({schema:2}),/Unsupported/);
 });
+test('mapping report exposes foreign building pairs and doorway evidence', () => {
+  const portal = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const data = {
+    schema:1, cell:100, interior:[{normal:[1,0,0]}], exterior:[{owner:20,normal:[-1,0,0]}],
+    placements:[{valid:true,matched:true,exterior:0,interiorFloor:0,exteriorFloor:0,portal}],
+    buildingSelection:{owners:[10,11],entrances:[{host:10,cell:100},{host:20,cell:200},{host:10,cell:300}]},
+    entranceFit:{interiorRow:0,exteriorRow:1,scale:2,openings:[0]}
+  };
+  const report = inspectWindowMapping(data);
+  assert.deepEqual(report.buildingOwners,[10,11]);
+  assert.deepEqual(report.foreignEntranceHosts,[20]);
+  assert.deepEqual(report.sharedEntranceHosts,[10]);
+  assert.equal(report.foreignBuildingPairs.length,1);
+  assert.deepEqual(report.entranceFit,data.entranceFit);
+  data.exterior[0].owner=11;
+  assert.equal(inspectWindowMapping(data).foreignBuildingPairs.length,0);
+});
+
 test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', () => {
   assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
   const entries = new Map([ [ 'z.txt', Buffer.from('last') ], [ 'a.txt', Buffer.from('first') ] ]);
@@ -113,7 +131,7 @@ test('SKSE metadata reader checks the real Release DLL without executing it', ()
   const metadata =
       readSKSEMetadata(fs.readFileSync(path.join(projectRoot, 'build/bin/Release/Windowsill.dll')));
   assert.equal(metadata.name, 'Windowsill');
-  assert.equal(metadata.version, '0.2.32.0');
+  assert.equal(metadata.version, '0.2.36.0');
   assert.equal(metadata.addressLibraryV5, true);
   assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
 });

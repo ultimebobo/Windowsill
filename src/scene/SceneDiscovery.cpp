@@ -52,6 +52,10 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
         &player, settings.doorRadius + 4096,
         [&](RE::TESObjectREFR* ref)
         {
+            if (auto door = DoorLink(ref))
+            {
+                snapshot.buildingEntrances.push_back(*door);
+            }
             auto* root = ref->Get3D();
             auto* base = ref->GetBaseObject();
             if (!root || !base || !base->Is(RE::FormType::Static) || root->worldBound.radius < 250)
@@ -136,6 +140,14 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
     }
     for (auto& door : snapshot.doors)
     {
+        if (!door.host)
+        {
+            door.host = FindHost(std::span<const Snapshot::Shell>(fallbackShells), door.outside);
+        }
+    }
+    for (auto& door : snapshot.buildingEntrances)
+    {
+        door.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), door.outside);
         if (!door.host)
         {
             door.host = FindHost(std::span<const Snapshot::Shell>(fallbackShells), door.outside);

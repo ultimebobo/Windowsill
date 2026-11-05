@@ -184,6 +184,23 @@ bool WindowMapping::Finish(RenderDevice& gpu)
             if (!glass.empty() || (profile && profile->glassOnly && !mesh.draw.autoAperture))
             {
                 mesh.surfaces = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, glass);
+                if (std::find(exterior.begin(), exterior.end(), job.mesh) != exterior.end())
+                {
+                    auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, 2048, true);
+                    for (auto circle : CircularWindowFacades(frames))
+                    {
+                        FramedWindowCircle framed;
+                        for (const auto i : circle.openings)
+                        {
+                            framed.surfaces.push_back(frames[i]);
+                            framed.surfaces.back().ranges.clear();
+                        }
+                        circle.openings.resize(framed.surfaces.size());
+                        std::iota(circle.openings.begin(), circle.openings.end(), 0);
+                        framed.circle = std::move(circle);
+                        mesh.framedCircles.push_back(std::move(framed));
+                    }
+                }
             }
         }
     }
@@ -344,6 +361,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     dirty = false;
     windows.clear();
     std::vector<WindowSurface> inside, outside;
+    std::vector<FramedWindowCircle> framedCircles;
     std::vector<size_t> owners;
     std::vector<MappingSource> insideSources, outsideSources;
     const auto sourceOf = [](const Draw& draw)
@@ -362,6 +380,8 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     for (const auto index : exterior)
     {
+        framedCircles.insert(framedCircles.end(), meshes[index].framedCircles.begin(),
+                             meshes[index].framedCircles.end());
         for (const auto& surface : meshes[index].surfaces)
         {
             if (outside.size() < 256)
@@ -371,14 +391,50 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
+    if (!framedCircles.empty())
+    {
+        // Glass and framing are commonly separate shapes/buffers. Resolve
+        // precedence after all retained meshes have completed, not per draw.
+        const auto glazedCircles = CircularWindowFacades(outside);
+        std::erase_if(framedCircles,
+                      [&](const FramedWindowCircle& framed)
+                      {
+                          return std::any_of(glazedCircles.begin(), glazedCircles.end(),
+                                             [&](const WindowCircle& glazed)
+                                             {
+                                                 return Distance2(glazed.center, framed.circle.center) <
+                                                            framed.circle.height * framed.circle.height &&
+                                                        std::abs(glazed.radius - framed.circle.radius) <
+                                                            .25f * framed.circle.height;
+                                             });
+                      });
+    }
     WindowMatchReport report;
-    const auto placements =
-        AlignWindows(inside, outside, doorPortal, frame.hostVolume, frame.exteriorEntrance, &report);
+    const auto placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume,
+                                         frame.exteriorEntrance, &report, framedCircles);
     if (settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
     {
+        std::vector<MappingShell> shells;
+        std::vector<MappingEntrance> entrances;
+        for (const auto& shell : frame.exterior->shells)
+        {
+            shells.push_back({shell.owner, shell.volume, shell.center, shell.radius});
+        }
+        for (const auto* list : {&frame.exterior->buildingEntrances, &frame.exterior->doors})
+        {
+            for (const auto& door : *list)
+            {
+                if (std::none_of(entrances.begin(), entrances.end(),
+                                 [&](const MappingEntrance& e) { return e.exterior == door.exterior; }))
+                {
+                    entrances.push_back({door.exterior, door.host, door.cell, door.outside, door.outsideYaw});
+                }
+            }
+        }
         std::ostringstream data;
         WriteMappingSnapshot(data, cell, host, doorPortal, frame.hostVolume, frame.exteriorEntrance, inside,
-                             outside, insideSources, outsideSources, placements, report);
+                             outside, insideSources, outsideSources, placements, report, frame.hostOwners,
+                             shells, entrances);
         const auto content = data.str();
         const auto digest = std::hash<std::string>{}(content);
         if (mappingDigest != digest)

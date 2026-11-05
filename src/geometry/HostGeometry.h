@@ -1,6 +1,7 @@
 #pragma once
 #include "core/PortalMath.h"
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -59,6 +60,30 @@ struct HostVolume
         }
         return result;
     }
+    // A doorway belongs near a facade, not the centre of an overlapping OBND.
+    // Compare only vertical side planes: a low cellar door must not prefer a
+    // neighboring building simply because it is close to that box's bottom.
+    float SideDistanceSquared(Vec3 world) const
+    {
+        if (!valid)
+        {
+            return std::numeric_limits<float>::infinity();
+        }
+        const auto p = Transform(worldToBox, world);
+        const float components[]{p.x, p.y};
+        float result = std::numeric_limits<float>::infinity();
+        for (unsigned axis = 0; axis < 2; ++axis)
+        {
+            const auto& row = worldToBox.m[axis];
+            const float length2 = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+            if (std::isfinite(components[axis]) && std::isfinite(length2) && length2 > 0)
+            {
+                const float side = std::abs(1 - std::abs(components[axis]));
+                result = (std::min)(result, side * side / length2);
+            }
+        }
+        return result;
+    }
 };
 // A large neighboring building can have a closer sphere center while its
 // footprint is nowhere near the entrance. Prefer actual reference bounds;
@@ -68,13 +93,14 @@ template <class Shell> auto FindHost(std::span<const Shell> shells, Vec3 door)
     using Owner = decltype(Shell::owner);
     Owner owner{};
     bool bestVolume = false;
-    float best = std::numeric_limits<float>::infinity(), bestCenter = best;
+    float best = std::numeric_limits<float>::infinity(), bestSide = best, bestCenter = best;
     for (const auto& shell : shells)
     {
         const float center = Distance2(shell.center, door);
         const bool volume = shell.volume.valid;
         const float sphereDistance = (std::max)(0.f, std::sqrt(center) - shell.radius);
         const float distance = volume ? shell.volume.DistanceSquared(door) : sphereDistance * sphereDistance;
+        const float side = volume ? shell.volume.SideDistanceSquared(door) : 0;
         if (!std::isfinite(distance) || distance > 128.f * 128.f)
         {
             continue;
@@ -82,11 +108,14 @@ template <class Shell> auto FindHost(std::span<const Shell> shells, Vec3 door)
         if (!owner || (volume && !bestVolume) ||
             (volume == bestVolume &&
              (distance < best ||
-              (distance == best && (center < bestCenter || (center == bestCenter && shell.owner < owner))))))
+              (distance == best &&
+               (side < bestSide || (side == bestSide && (center < bestCenter ||
+                                                         (center == bestCenter && shell.owner < owner))))))))
         {
             owner = shell.owner;
             bestVolume = volume;
             best = distance;
+            bestSide = side;
             bestCenter = center;
         }
     }
@@ -153,8 +182,13 @@ inline bool ConnectedHostVolumes(const HostVolume& a, const HostVolume& b, float
     }
     return true;
 }
+struct HostEntrance
+{
+    std::uint32_t host{}, cell{};
+};
 template <class Shell>
-std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(Shell::owner) owner)
+std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(Shell::owner) owner,
+                                        std::span<const HostEntrance> entrances = {}, std::uint32_t cell = 0)
 {
     std::vector<size_t> result;
     for (size_t i = 0; i < shells.size(); ++i)
@@ -169,6 +203,22 @@ std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(
     {
         for (size_t i = 0; i < shells.size() && result.size() < 16; ++i)
         {
+            bool sameInterior = false, otherInterior = false;
+            for (const auto& entrance : entrances)
+            {
+                if (cell && entrance.host == shells[i].owner)
+                {
+                    sameInterior |= entrance.cell == cell;
+                    otherInterior |= entrance.cell && entrance.cell != cell;
+                }
+            }
+            // Overlapping record bounds are connectivity evidence, not shared
+            // building identity. An independently entered interior is a graph
+            // boundary, including for further shells reachable through it.
+            if (otherInterior && !sameInterior)
+            {
+                continue;
+            }
             if (std::find(result.begin(), result.end(), i) == result.end() &&
                 ConnectedHostVolumes(shells[result[next]].volume, shells[i].volume))
             {

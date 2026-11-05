@@ -90,7 +90,8 @@ std::vector<std::uint8_t> WindowGlassTriangles(std::span<const UVPoint> uv,
 inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vertices,
                                                       std::span<const std::uint16_t> indices,
                                                       std::span<const IndexRange> ranges,
-                                                      std::span<const std::uint8_t> glass = {})
+                                                      std::span<const std::uint8_t> glass = {},
+                                                      size_t limit = 256, bool framing = false)
 {
     struct Triangle
     {
@@ -142,7 +143,9 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
                 WindowUnit(WindowCross(vertices[v[1]] - vertices[v[0]], vertices[v[2]] - vertices[v[0]]));
             // Upright facade windows only. Horizontal trim/roof surfaces must
             // not become extra windows or connect openings around a corner.
-            if (WindowDot(normal, normal) < .9f || std::abs(normal.z) > .02f)
+            // Low-poly frame bevels can be slightly warped. This tolerance is
+            // used only for structural evidence, never to classify more glass.
+            if (WindowDot(normal, normal) < .9f || std::abs(normal.z) > (framing ? .1f : .02f))
             {
                 continue;
             }
@@ -154,7 +157,7 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
                 auto& neighbors = edges[{edge.first, edge.second}];
                 for (const auto other : neighbors)
                 {
-                    if (std::abs(WindowDot(normal, triangles[other].normal)) > .999f)
+                    if (std::abs(WindowDot(normal, triangles[other].normal)) > (framing ? .996f : .999f))
                     {
                         triangles[root(id)].parent = root(other);
                     }
@@ -220,7 +223,7 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
             }
         }
         result.push_back(std::move(surface));
-        if (result.size() == 256)
+        if (result.size() == limit)
         {
             break;
         }

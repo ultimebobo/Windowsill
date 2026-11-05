@@ -10,6 +10,42 @@
 using test::Require;
 namespace
 {
+void CheckUnsupportedEffectFades()
+{
+    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+    using Flags = decltype(RE::BSShaderProperty::flags);
+    struct Material
+    {
+        const char* name;
+        bool effect;
+        std::uint64_t flags;
+        bool omit;
+    };
+    // Numeric shader flags from local vanilla NIF inspection. The smoke/glow
+    // sheets lie between Candlehearth and the Windhelm gate. No assets ship.
+    const std::array materials{
+        Material{"smoke wisps", true, 0x40000030e0000058ull, true},
+        Material{"blowing snow", true, 0x40000030e0000048ull, true},
+        Material{"round glow fill", true, 0x40000020e0000048ull, true},
+        Material{"window glow", true, 0x40000020a0000048ull, true},
+        Material{"animated fire atlas", true, 0x0000002080000038ull, false},
+        Material{"fire coals", true, 0x0000002180000010ull, false},
+        Material{"falloff only", true, static_cast<std::uint64_t>(Flag::kFalloff), true},
+        Material{"soft effect only", true, static_cast<std::uint64_t>(Flag::kSoftEffect), true},
+        Material{"ordinary lighting", false, 0x40000030e0000058ull, false},
+    };
+    for (const auto& material : materials)
+    {
+        const Flags flags{static_cast<Flag>(material.flags)};
+        Require(ws::UnsupportedEffectFades(material.effect, flags.any(Flag::kFalloff),
+                                           flags.any(Flag::kSoftEffect)) == material.omit,
+                material.name);
+    }
+    Require(ws::UnsupportedRefraction(true, false) && ws::UnsupportedRefraction(false, true) &&
+                !ws::UnsupportedRefraction(false, false),
+            "heat-distortion exclusion changed");
+}
+
 void CheckProxyClassification()
 {
     Require(!(!ws::ClipHostProxy(true, true) || ws::ClipHostProxy(true, false) ||
@@ -120,6 +156,111 @@ void CheckHostSelection()
     Require(!(host({0, 0, 0}) != 3), "invalid bounds lost sphere fallback");
 }
 
+void CheckAmbiguousCellarDoorHost()
+{
+    struct Shell
+    {
+        unsigned owner;
+        ws::Vec3 center;
+        float radius;
+        ws::HostVolume volume;
+    };
+    const auto box = [](ws::Vec3 low, ws::Vec3 high)
+    { return ws::MakeHostVolume(ws::Mat4::Identity(), low, high, 0); };
+    std::vector<Shell> shells{{10, {-500, 0, 500}, 2000, box({-1000, -1200, -600}, {1000, 1000, 1600})},
+                              {11, {-1200, 400, 400}, 1600, box({-1500, 100, -500}, {-850, 800, 1400})},
+                              {20, {1000, 0, 0}, 1700, box({800, -600, -200}, {2600, 600, 1500})}};
+    const std::array<ws::Vec3, 4> doors{{{0, -1190, 0}, {940, 0, -100}, {2400, 0, 0}, {2300, 500, -100}}};
+    const std::array<unsigned, 4> cells{100, 100, 200, 200}, expected{10, 10, 20, 20};
+    Require(shells[0].volume.DistanceSquared(doors[1]) == 0 &&
+                shells[2].volume.DistanceSquared(doors[1]) == 0 &&
+                ws::Distance2(shells[2].center, doors[1]) < ws::Distance2(shells[0].center, doors[1]),
+            "cellar fixture no longer reproduces overlapping containment and the misleading bound centre");
+    Require(std::abs(shells[0].volume.SideDistanceSquared(doors[1]) - 3600) < .1f,
+            "door-to-facade distance includes the cellar floor instead of the vertical side");
+    const auto verify = [&](const auto& points)
+    {
+        std::vector<ws::HostEntrance> entrances;
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            const auto owner = ws::FindHost(std::span<const Shell>(shells), points[i]);
+            Require(owner == expected[i],
+                    "an ambiguous cellar door claimed the independently entered neighbor");
+            entrances.push_back({owner, cells[i]});
+        }
+        std::vector<unsigned> owners;
+        for (const auto i : ws::ConnectedHostShells(std::span<const Shell>(shells), 10u, entrances, 100))
+        {
+            owners.push_back(shells[i].owner);
+        }
+        std::sort(owners.begin(), owners.end());
+        Require(owners == std::vector<unsigned>({10, 11}),
+                "a misassociated secondary entrance merged the neighboring building");
+    };
+    verify(doors);
+    const auto pose = ws::ExteriorToInterior({50000, -70000, 2000}, .7f, {}, 0, 0, 1.7f);
+    ws::Mat4 inverse{};
+    Require(ws::Inverse(pose, inverse), "cellar test pose is singular");
+    for (auto& shell : shells)
+    {
+        shell.volume.worldToBox = shell.volume.worldToBox * inverse;
+        shell.center = ws::Transform(pose, shell.center);
+        shell.radius *= 1.7f;
+    }
+    auto moved = doors;
+    for (auto& point : moved)
+    {
+        point = ws::Transform(pose, point);
+    }
+    std::reverse(shells.begin(), shells.end());
+    verify(moved);
+}
+void CheckIndependentBuildingEntrances()
+{
+    struct Shell
+    {
+        unsigned owner;
+        ws::HostVolume volume;
+    };
+    const auto box = [](ws::Vec3 low, ws::Vec3 high)
+    { return ws::MakeHostVolume(ws::Mat4::Identity(), low, high, 0); };
+    std::vector<Shell> shells{
+        {10, box({-500, -700, 0}, {500, 700, 1200})}, {11, box({-900, 200, 0}, {-400, 700, 800})},
+        {12, box({400, -300, 1000}, {600, 0, 1800})}, {20, box({450, 400, 0}, {1000, 1100, 1500})},
+        {21, box({850, 900, 0}, {1400, 1600, 1500})}, {22, box({450, -500, 0}, {1300, 400, 1200})},
+        {23, box({950, 1000, 0}, {1400, 1500, 1200})}};
+    std::vector<ws::HostEntrance> entrances{{10, 100}, {20, 200}, {21, 201}, {22, 202}};
+    Require(ws::ConnectedHostShells(std::span<const Shell>(shells), 10u).size() == 7,
+            "ownership fixture no longer reproduces the overlapping-neighbor chain");
+    const auto verify = [&]
+    {
+        std::vector<unsigned> owners;
+        for (const auto i : ws::ConnectedHostShells(std::span<const Shell>(shells), 10u, entrances, 100))
+        {
+            owners.push_back(shells[i].owner);
+        }
+        std::sort(owners.begin(), owners.end());
+        Require(owners == std::vector<unsigned>({10, 11, 12}),
+                "an independently entered building or its chained annex joined the host");
+    };
+    verify();
+    const auto pose = ws::ExteriorToInterior({50000, -70000, 2000}, .7f, {}, 0, 0, 1.5f);
+    ws::Mat4 inverse{};
+    Require(ws::Inverse(pose, inverse), "ownership test pose is singular");
+    for (auto& shell : shells)
+    {
+        shell.volume.worldToBox = shell.volume.worldToBox * inverse;
+    }
+    std::reverse(shells.begin(), shells.end());
+    std::reverse(entrances.begin(), entrances.end());
+    verify();
+    // One exterior shell can legitimately contain several interiors. A door
+    // into the current interior is positive ownership evidence for that shell.
+    entrances.push_back({20, 100});
+    const auto shared = ws::ConnectedHostShells(std::span<const Shell>(shells), 10u, entrances, 100);
+    Require(std::any_of(shared.begin(), shared.end(), [&](size_t i) { return shells[i].owner == 20; }),
+            "a shared shell's own entrance was ignored");
+}
 void CheckCaptureOrder()
 {
     // A two-draw budget previously filled with nearby clutter and lost mountains.
@@ -160,11 +301,14 @@ void CheckGeometryTypes()
 int main()
 {
     return test::Run({
+        {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},
         {"CheckProxyClassification", CheckProxyClassification},
         {"CheckVisibleRanges", CheckVisibleRanges},
         {"CheckMeshLOD", CheckMeshLOD},
         {"CheckHostBounds", CheckHostBounds},
         {"CheckHostSelection", CheckHostSelection},
+        {"ambiguous cellar door host and ownership", CheckAmbiguousCellarDoorHost},
+        {"independent entrance ownership across overlapping shells", CheckIndependentBuildingEntrances},
         {"CheckCaptureOrder", CheckCaptureOrder},
         {"CheckGeometryTypes", CheckGeometryTypes},
     });

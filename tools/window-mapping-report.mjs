@@ -15,6 +15,9 @@ export function inspectWindowMapping(data) {
       !Array.isArray(data.placements) || data.placements.length !== data.interior.length)
     throw Error('Unsupported or incomplete Windowsill mapping snapshot');
   const pairs = [];
+  const buildingOwners = data.buildingSelection?.owners ?? [];
+  const entrances = data.buildingSelection?.entrances ?? [];
+  const ownHosts = new Set(entrances.filter(e => e.cell === data.cell).map(e => e.host));
   let estimates = 0, invalid = 0;
   for (let i = 0; i < data.placements.length; ++i) {
     const p = data.placements[i];
@@ -52,6 +55,13 @@ export function inspectWindowMapping(data) {
     paired : pairs.length,
     estimates,
     invalid,
+    buildingOwners,
+    foreignEntranceHosts : [...new Set(entrances.filter(e => e.host && e.cell && e.cell !== data.cell &&
+                                                            !ownHosts.has(e.host)).map(e => e.host))],
+    sharedEntranceHosts : [...new Set(entrances.filter(e => e.host && e.cell && e.cell !== data.cell &&
+                                                           ownHosts.has(e.host)).map(e => e.host))],
+    foreignBuildingPairs : buildingOwners.length ? pairs.filter(p => !buildingOwners.includes(p.owner)) : [],
+    entranceFit : data.entranceFit ?? null,
     interiorLevels : data.interiorHierarchy?.levels ?? [],
     exteriorLevels : data.exteriorHierarchy?.levels ?? [],
     crossFloorPairs : pairs.filter(p => p.interiorFloor !== p.exteriorFloor),

@@ -47,6 +47,7 @@ class WindowMapping
     {
         Draw draw;
         std::vector<WindowSurface> surfaces;
+        std::vector<FramedWindowCircle> framedCircles;
         bool ready{};
     };
     struct Readback

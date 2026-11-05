@@ -140,9 +140,9 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
         spdlog::info(
             "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
             selection.segmented, selection.meshLOD, selection.hiddenTriangles);
-        spdlog::info("Exterior effects: {} supported effect surfaces, {} heat-distortion surfaces excluded "
-                     "from color capture",
-                     selection.effects, selection.refraction);
+        spdlog::info("Exterior effects: {} supported effect surfaces, {} heat-distortion surfaces and {} "
+                     "unsupported effect-fade surfaces excluded from color capture",
+                     selection.effects, selection.refraction, selection.effectFades);
     }
 
     Status(fmt::format("exterior {:08X}: snapshot ready", cell.GetFormID()));
@@ -249,8 +249,17 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
     next->cell = currentCell;
     next->host = link.host;
     next->exteriorEntrance = link.outside;
-    for (const auto index :
-         ConnectedHostShells(std::span<const Snapshot::Shell>(snapshot->shells), link.host))
+    std::vector<HostEntrance> entrances;
+    for (const auto& door : snapshot->buildingEntrances)
+    {
+        entrances.push_back({door.host, door.cell});
+    }
+    for (const auto& door : snapshot->doors)
+    {
+        entrances.push_back({door.host, door.cell});
+    }
+    for (const auto index : ConnectedHostShells(std::span<const Snapshot::Shell>(snapshot->shells), link.host,
+                                                entrances, link.cell))
     {
         const auto& shell = snapshot->shells[index];
         next->hostOwners.push_back(shell.owner);

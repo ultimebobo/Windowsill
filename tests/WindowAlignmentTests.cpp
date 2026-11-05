@@ -50,6 +50,12 @@ void CheckSplit()
     Require(SplitWindowSurfaces(badVertices, indices, ranges).empty(), "invalid position accepted");
     Require(SplitWindowSurfaces(vertices, indices, std::vector<IndexRange>{{17, 3}}).empty(),
             "invalid range accepted");
+    const std::vector<Vec3> warped{{0, 0, 0}, {80, 0, 0}, {80, 12, 180}, {0, 12, 180}};
+    const std::vector<std::uint16_t> quad{0, 1, 2, 0, 2, 3};
+    const std::vector<IndexRange> whole{{0, 6}};
+    Require(SplitWindowSurfaces(warped, quad, whole).empty() &&
+                SplitWindowSurfaces(warped, quad, whole, {}, 2048, true).size() == 1,
+            "warped framing was lost or structural tolerance changed glass classification");
 }
 void CheckViewpoint()
 {
@@ -350,6 +356,370 @@ void CheckGlassSelection()
     Require(surfaces.size() == 1 && surfaces[0].ranges[0].count == 3,
             "opaque atlas trim survived surface splitting");
 }
+void CheckPartialWingCorrespondence()
+{
+    const auto identity = Mat4::Identity();
+    const auto host = MakeHostVolume(identity, {-1500, -1300, 0}, {1500, 1300, 1200}, 0);
+    std::vector<WindowSurface> inside, outside;
+    std::vector<std::pair<size_t, size_t>> expected;
+    const auto add = [&](Vec3 a, Vec3 b, Vec3 normal, bool assertPair)
+    {
+        const auto i = inside.size(), j = outside.size();
+        inside.push_back(Surface(a, {-normal.x, -normal.y, 0}));
+        outside.push_back(Surface(b, normal));
+        if (assertPair)
+        {
+            expected.emplace_back(i, j);
+        }
+    };
+    // A complete clerestory describes both wings. Only the near wing has
+    // lower courtyard windows. These must use the first two courtyard slots,
+    // not the two ends of that long exterior row or a short entrance facade.
+    for (const auto [x, y] : std::array<std::pair<float, float>, 5>{
+             {{0.f, -900.f}, {600.f, -600.f}, {3000.f, 300.f}, {3300.f, 600.f}, {3600.f, 900.f}}})
+    {
+        add({x, 0, 700}, {y, 500, 700}, {0, -1, 0}, true);
+        add({x, 800, 700}, {y, 1100, 700}, {0, 1, 0}, false);
+    }
+    for (float x : {-300.f, 0.f})
+    {
+        outside.push_back(Surface({x, 500, 700}, {0, -1, 0}));
+    }
+    for (float x = -900; x <= 900; x += 300)
+    {
+        outside.push_back(Surface({x, 500, 200}, {0, -1, 0}));
+        outside.push_back(Surface({x, 1100, 200}));
+    }
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const auto courtyard = inside.size();
+        inside.push_back(Surface({600.f * i, 0, 200}));
+        expected.emplace_back(courtyard, 12 + 2 * i);
+        const auto front = inside.size();
+        inside.push_back(Surface({600.f * i, 800, 200}, {0, -1, 0}));
+        expected.emplace_back(front, 13 + 2 * i);
+    }
+    // Sparse side windows sit between the courtyard and front walls. The
+    // other wing has no interior; normalizing this two-window row alone would
+    // incorrectly send its first pane to that uninhabited wing.
+    for (float y : {-950.f, -650.f, -350.f, 350.f, 650.f, 950.f})
+    {
+        outside.push_back(Surface({-1350, y, 200}, {-1, 0, 0}));
+    }
+    const auto side = inside.size(), end = outside.size();
+    inside.push_back(Surface({-150, 150, 200}, {1, 0, 0}));
+    inside.push_back(Surface({-150, 650, 200}, {1, 0, 0}));
+    expected.emplace_back(side, end - 2);
+    expected.emplace_back(side + 1, end - 1);
+    outside.push_back(Surface({0, -300, 200}, {0, -1, 0}));
+    outside.push_back(Surface({600, -300, 200}, {0, -1, 0}));
+    const auto verify = [&](const auto& a, const auto& b, const Mat4& door, const HostVolume& volume,
+                            const std::vector<size_t>& order)
+    {
+        const auto paired = AlignWindows(a, b, door, volume);
+        for (const auto [i, j] : expected)
+        {
+            Require(paired[i].matched && order[paired[i].exterior] == j,
+                    "partial room row shifted a courtyard/front/side pane to another opening or wing");
+            Mat4 inverse{};
+            Require(Inverse(paired[i].portal, inverse), "partial row portal is singular");
+            Equal(Transform(inverse, a[i].center), b[paired[i].exterior].center);
+        }
+    };
+    std::vector<size_t> order(outside.size());
+    std::iota(order.begin(), order.end(), 0);
+    verify(inside, outside, identity, host, order);
+    // The acceptance oracle is opening identity, also under independent world
+    // poses, scale and shuffled discovery. It is not just a paired count.
+    const auto exteriorPose = ExteriorToInterior({50000, -70000, 1000}, .7f, {}, 0);
+    const auto interiorPose = ExteriorToInterior({2000, 3000, 400}, .2f, {}, 0, 0, 2);
+    Mat4 undo{};
+    Require(Inverse(exteriorPose, undo), "test pose is singular");
+    for (auto& s : inside)
+    {
+        s.center = Transform(interiorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(interiorPose, s.normal));
+        s.width *= 2;
+        s.height *= 2;
+    }
+    for (auto& s : outside)
+    {
+        s.center = Transform(exteriorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(exteriorPose, s.normal));
+    }
+    std::reverse(outside.begin(), outside.end());
+    std::reverse(order.begin(), order.end());
+    verify(inside, outside, interiorPose * undo,
+           MakeHostVolume(exteriorPose, {-1500, -1300, 0}, {1500, 1300, 1200}, 0), order);
+}
+void CheckArchCapsShareOneOpening()
+{
+    std::vector<WindowSurface> inside, outside;
+    for (float x : {0.f, 400.f})
+    {
+        inside.push_back({{x, 0, 330}, {0, -1, 0}, 175, 168, 0, {}});
+        inside.push_back({{x + 3.5f, 0, 463}, {0, -1, 0}, 128, 40, 0, {}});
+        inside.push_back({{x - 49, 0, 312}, {0, -1, 0}, 84, 133, 0, {}});
+        outside.push_back({{x * .5f, 500, 253}, {0, 1, 0}, 88, 131, 0, {}});
+        outside.push_back({{x * .5f + 7, 500, 325.5f}, {0, 1, 0}, 48, 13, 0, {}});
+    }
+    const auto openings = WindowOpenings(inside);
+    Require(openings.size() == 2 && openings[0].pieces.size() == 3 && openings[1].pieces.size() == 3,
+            "broad leading split a tapered arch cap from its physical opening");
+    const auto paired = AlignWindows(inside, outside, Mat4::Identity());
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Require(paired[i].matched && paired[i].exterior == static_cast<int>((i / 3) * 2) &&
+                    std::memcmp(&paired[i].portal, &paired[(i / 3) * 3].portal, sizeof(Mat4)) == 0,
+                "an arch cap/body selected a different opening, storey or portal");
+    }
+    auto separate = inside;
+    separate.push_back({{0, 0, 800}, {0, -1, 0}, 250, 40, 0, {}});
+    Require(WindowOpenings(separate).size() == 3,
+            "an independent clerestory was absorbed into the lower arch");
+}
+void CheckEntranceAndDistantCoplanarRows()
+{
+    std::vector<WindowSurface> inside, outside;
+    const auto pair = [&](Vec3 source, Vec3 target, Vec3 normal)
+    {
+        inside.push_back(Surface(source, {-normal.x, -normal.y, 0}));
+        outside.push_back(Surface(target, normal));
+    };
+    pair({100, -150, 200}, {-800, -150, 200}, {-1, 0, 0});
+    pair({100, 150, 200}, {-800, 150, 200}, {-1, 0, 0});
+    for (float side : {-1.f, 1.f})
+    {
+        // An entrance segment and a distant wing share an interior plane,
+        // while their exterior counterparts have different facade setbacks.
+        pair({300, side * 400, 200}, {-500, side * 350, 200}, {0, side, 0});
+        pair({600, side * 400, 200}, {-200, side * 350, 200}, {0, side, 0});
+        pair({2200, side * 400, 200}, {1400, side * 600, 200}, {0, side, 0});
+        pair({2500, side * 400, 200}, {1700, side * 600, 200}, {0, side, 0});
+    }
+    const auto verify = [&](const std::vector<WindowSurface>& a, const std::vector<WindowSurface>& b,
+                            const Mat4& door, Vec3 entrance, const std::vector<size_t>& order,
+                            const std::vector<size_t>& sources)
+    {
+        const auto placements = AlignWindows(a, b, door, {}, entrance);
+        std::set<int> used;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            Require(placements[i].matched && order[placements[i].exterior] == sources[i] &&
+                        used.insert(placements[i].exterior).second,
+                    "entrance segment or distant coplanar wing selected another facade/opening");
+        }
+    };
+    std::vector<size_t> order(outside.size());
+    std::iota(order.begin(), order.end(), 0);
+    auto sources = order;
+    verify(inside, outside, Mat4::Identity(), {}, order, sources);
+    const auto exteriorPose = ExteriorToInterior({50000, -70000, 1000}, .7f, {}, 0);
+    const auto interiorPose = ExteriorToInterior({2000, 3000, 400}, .2f, {}, 0, 0, 2);
+    Mat4 undo{};
+    Require(Inverse(exteriorPose, undo), "entrance test pose is singular");
+    for (auto& s : inside)
+    {
+        s.center = Transform(interiorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(interiorPose, s.normal));
+        s.width *= 2;
+        s.height *= 2;
+    }
+    for (auto& s : outside)
+    {
+        s.center = Transform(exteriorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(exteriorPose, s.normal));
+    }
+    std::reverse(outside.begin(), outside.end());
+    std::reverse(order.begin(), order.end());
+    std::reverse(inside.begin(), inside.end());
+    std::reverse(sources.begin(), sources.end());
+    verify(inside, outside, interiorPose * undo, Transform(exteriorPose, {}), order, sources);
+}
+void CheckRecessedCourtyardEntrance()
+{
+    std::vector<WindowSurface> inside, outside;
+    for (float y : {-200.f, 0.f, 200.f})
+    {
+        inside.push_back(Surface({100, y, 200}, {1, 0, 0}));
+        // A farther front facade has exactly the same window pattern. Pattern
+        // similarity must not send a recessed doorway across its courtyard.
+        outside.push_back(Surface({-900, y, 200}, {-1, 0, 0}));
+    }
+    for (float y : {-400.f, 400.f})
+    {
+        outside.push_back(Surface({-300, y, 200}, {-1, 0, 0}));
+    }
+    const auto verify = [&](const auto& a, const auto& b, const Mat4& door, Vec3 entrance, const Mat4& undo)
+    {
+        const auto placements = AlignWindows(a, b, door, {}, entrance);
+        size_t paired = 0;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            Mat4 inverse{};
+            Require(placements[i].valid && Inverse(placements[i].portal, inverse),
+                    "recessed courtyard entrance lost a view");
+            const auto point = Transform(undo, Transform(inverse, a[i].center));
+            Require(std::abs(point.x + 300) < .05f,
+                    "doorway-local fit chose the front facade across the courtyard instead of its back wall");
+            if (placements[i].matched)
+            {
+                ++paired;
+                Require(std::abs(Transform(undo, b[placements[i].exterior].center).x + 300) < .05f,
+                        "a courtyard pane used a more similar window on the remote front facade");
+            }
+        }
+        Require(paired == 2, "recessed entrance did not preserve its two real courtyard openings");
+    };
+    verify(inside, outside, Mat4::Identity(), {}, Mat4::Identity());
+    const auto exteriorPose = ExteriorToInterior({50000, -70000, 1000}, .7f, {}, 0);
+    const auto interiorPose = ExteriorToInterior({2000, 3000, 400}, .2f, {}, 0, 0, 2);
+    Mat4 undo{};
+    Require(Inverse(exteriorPose, undo), "courtyard test pose is singular");
+    for (auto& s : inside)
+    {
+        s.center = Transform(interiorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(interiorPose, s.normal));
+        s.width *= 2;
+        s.height *= 2;
+    }
+    for (auto& s : outside)
+    {
+        s.center = Transform(exteriorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(exteriorPose, s.normal));
+    }
+    std::reverse(inside.begin(), inside.end());
+    std::reverse(outside.begin(), outside.end());
+    verify(inside, outside, interiorPose * undo, Transform(exteriorPose, {}), undo);
+}
+void CheckCircularFraming()
+{
+    std::vector<WindowSurface> inside, frames;
+    const Vec3 sourceCenter{2500, 3000, 800}, targetCenter{-500, 600, 1200};
+    for (unsigned i = 0; i < 24; ++i)
+    {
+        const float angle = i * 6.283185308f / 24;
+        const Vec3 normal{std::cos(angle), std::sin(angle), 0};
+        inside.push_back(
+            Surface(sourceCenter + Vec3{normal.x * 1000, normal.y * 1000, 0}, {-normal.x, -normal.y, 0}));
+        frames.push_back(Surface(targetCenter + Vec3{normal.x * 500, normal.y * 500, 0}, normal));
+    }
+    // Reversed frame reveals and unrelated dormers cannot become extra drums.
+    auto noise = frames;
+    for (auto& s : noise)
+    {
+        s.normal = {-s.normal.x, -s.normal.y, 0};
+    }
+    noise.insert(noise.end(), frames.begin(), frames.end());
+    noise.push_back(Surface({2500, 0, 2000}));
+    const auto circles = CircularWindowFacades(noise);
+    Require(circles.size() == 1 && circles[0].openings.size() == 24,
+            "circular frame consensus accepted inward reveals or lost outward openings");
+    Equal(circles[0].center, targetCenter);
+    std::vector<FramedWindowCircle> framed{{circles[0], noise}};
+    const auto host = MakeHostVolume(Mat4::Identity(), {-1500, -1500, 0}, {1500, 1500, 2400}, 0);
+    // Cardinal dormers have the same storey as the drum and would previously
+    // steal a few panes while the rest were projected onto unrelated box faces.
+    const std::vector<WindowSurface> dormers{Surface({-1400, 0, 1200}, {-1, 0, 0}),
+                                             Surface({1400, 0, 1200}, {1, 0, 0}), Surface({0, 1400, 1200}),
+                                             Surface({0, -1400, 1200}, {0, -1, 0})};
+    const auto paired = AlignWindows(inside, dormers, Mat4::Identity(), host, {}, nullptr, framed);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(paired[i].valid && paired[i].estimated && !paired[i].matched &&
+                    Inverse(paired[i].portal, inverse),
+                "framed drum placement was mislabeled or missing");
+        Equal(Transform(inverse, inside[i].center), frames[i].center);
+        const auto eye = Transform(inverse, inside[i].center + inside[i].normal);
+        Require(WindowDot(eye - frames[i].center, frames[i].normal) < 0,
+                "drum eye crossed to the outdoor side of its frame");
+    }
+    auto anotherRoom = inside;
+    anotherRoom.push_back(Surface(sourceCenter + Vec3{1000, 3000, 0}, {-1, 0, 0}));
+    auto anotherOutside = dormers;
+    anotherOutside.push_back(Surface(targetCenter + Vec3{500, 2500, 0}, {1, 0, 0}));
+    const auto separate =
+        AlignWindows(anotherRoom, anotherOutside, Mat4::Identity(), host, {}, nullptr, framed);
+    Require(separate.back().valid && separate.back().matched && separate.back().exterior == 4,
+            "a drum consumed another room's coplanar row or exterior opening");
+    const std::vector<WindowSurface> box{frames[0], frames[6], frames[12], frames[18]};
+    Require(CircularWindowFacades(box).empty(), "four box walls were classified as a circular drum");
+    auto partial = std::vector<WindowSurface>(frames.begin(), frames.begin() + 8);
+    Require(CircularWindowFacades(partial).empty(), "a partial arc invented a complete drum");
+    auto sparse = frames;
+    for (int i : {21, 15, 9, 3})
+    {
+        sparse.erase(sparse.begin() + i);
+    }
+    const auto sparseCircles = CircularWindowFacades(sparse);
+    Require(sparseCircles.size() == 1, "a few missing frame planes lost the whole drum");
+    const std::array<FramedWindowCircle, 1> sparseFramed{{{sparseCircles[0], sparse}}};
+    const auto filled = AlignWindows(inside, dormers, Mat4::Identity(), host, {}, nullptr, sparseFramed);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(filled[i].valid && Inverse(filled[i].portal, inverse), "sparse drum lost an interior view");
+        Equal(Transform(inverse, inside[i].center), frames[i].center);
+    }
+    std::vector<WindowSurface> multipleInside, multipleFrames;
+    std::vector<Vec3> multipleExpected;
+    for (unsigned c = 0; c < 3; ++c)
+    {
+        const Vec3 sourceOffset{c == 1 ? 6000.f : 0.f, 0, c == 2 ? 2000.f : 0.f};
+        const Vec3 targetOffset{c == 1 ? 3000.f : 0.f, 0, c == 2 ? 1000.f : 0.f};
+        for (size_t i = 0; i < inside.size(); ++i)
+        {
+            auto s = inside[i], t = frames[i];
+            s.center = s.center + sourceOffset;
+            t.center = t.center + targetOffset;
+            multipleInside.push_back(s);
+            multipleFrames.push_back(t);
+            multipleExpected.push_back(t.center);
+        }
+    }
+    std::reverse(multipleFrames.begin(), multipleFrames.end());
+    std::vector<FramedWindowCircle> multipleFramed;
+    for (const auto& circle : CircularWindowFacades(multipleFrames))
+    {
+        multipleFramed.push_back({circle, multipleFrames});
+    }
+    Require(multipleFramed.size() == 3, "distinct wings or stacked drums were merged");
+    const auto multiple = AlignWindows(multipleInside, {}, Mat4::Identity(), {}, {}, nullptr, multipleFramed);
+    for (size_t i = 0; i < multipleInside.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(multiple[i].valid && Inverse(multiple[i].portal, inverse), "multiple drums lost a view");
+        Equal(Transform(inverse, multipleInside[i].center), multipleExpected[i]);
+    }
+    const auto exteriorPose = ExteriorToInterior({50000, -70000, 1000}, .7f, {}, 0);
+    const auto interiorPose = ExteriorToInterior({2000, 3000, 400}, .2f, {}, 0, 0, 2);
+    Mat4 undo{};
+    Require(Inverse(exteriorPose, undo), "circle test pose is singular");
+    for (auto& s : inside)
+    {
+        s.center = Transform(interiorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(interiorPose, s.normal));
+        s.width *= 2;
+        s.height *= 2;
+    }
+    for (auto& s : frames)
+    {
+        s.center = Transform(exteriorPose, s.center);
+        s.normal = WindowUnit(TransformDirection(exteriorPose, s.normal));
+    }
+    std::reverse(frames.begin(), frames.end());
+    const auto movedCircles = CircularWindowFacades(frames);
+    Require(movedCircles.size() == 1, "world transform changed drum recognition");
+    const std::array<FramedWindowCircle, 1> movedFramed{{{movedCircles[0], frames}}};
+    const auto moved = AlignWindows(inside, {}, interiorPose * undo, {}, {}, nullptr, movedFramed);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 inverse{};
+        Require(moved[i].valid && Inverse(moved[i].portal, inverse), "transformed drum lost a view");
+        Equal(Transform(inverse, inside[i].center), frames[23 - i].center);
+    }
+}
 void CheckWindowCulling()
 {
     const auto window = CropWindowClip(Mat4::Identity(), -.8f, -.4f, -.4f, .4f);
@@ -361,13 +731,19 @@ void CheckWindowCulling()
 } // namespace
 int main()
 {
-    return test::Run({{"split facade windows", CheckSplit},
-                      {"window-centered viewpoint and parallax", CheckViewpoint},
-                      {"facade pairs across scale and order", CheckFacadePairs},
-                      {"courtyard walls and signed facing", CheckCourtyardNormals},
-                      {"storey constraints with extra tower levels", CheckStoreysAndExtraTowerLevels},
-                      {"exposed facades and complete fallback coverage", CheckExposedFacadeAndFallback},
-                      {"physical openings and multipart shells", CheckOpeningPiecesAndConnectedShells},
-                      {"glass versus atlas trim", CheckGlassSelection},
-                      {"window frustum culling", CheckWindowCulling}});
+    return test::Run(
+        {{"split facade windows", CheckSplit},
+         {"window-centered viewpoint and parallax", CheckViewpoint},
+         {"facade pairs across scale and order", CheckFacadePairs},
+         {"courtyard walls and signed facing", CheckCourtyardNormals},
+         {"storey constraints with extra tower levels", CheckStoreysAndExtraTowerLevels},
+         {"exposed facades and complete fallback coverage", CheckExposedFacadeAndFallback},
+         {"physical openings and multipart shells", CheckOpeningPiecesAndConnectedShells},
+         {"glass versus atlas trim", CheckGlassSelection},
+         {"partial room rows preserve courtyard, front and wing identity", CheckPartialWingCorrespondence},
+         {"entrance and distant coplanar facade identity", CheckEntranceAndDistantCoplanarRows},
+         {"recessed entrance uses the back of its courtyard", CheckRecessedCourtyardEntrance},
+         {"arch caps share their body's opening and portal", CheckArchCapsShareOneOpening},
+         {"circular framing preserves every drum opening", CheckCircularFraming},
+         {"window frustum culling", CheckWindowCulling}});
 }

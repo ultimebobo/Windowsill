@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Windowsill VERSION 0.2.32 LANGUAGES CXX)
+project(Windowsill VERSION 0.2.36 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
@@ -90,6 +90,7 @@ add_library(Windowsill SHARED
   src/windows/MappingSnapshot.h
   src/windows/TextureAperture.h
   src/windows/WindowAlignment.h
+  src/windows/WindowCircles.h
   src/windows/WindowMapping.cpp
   src/windows/WindowMapping.h
   src/windows/WindowPolicy.h

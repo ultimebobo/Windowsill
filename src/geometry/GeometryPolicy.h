@@ -9,6 +9,14 @@ inline bool UnsupportedRefraction(bool refraction, bool temporaryRefraction)
 {
     return refraction || temporaryRefraction;
 }
+// Atmospheric/glow sheets require angle and scene-depth fades to conceal their
+// mesh boundaries. Until those effect passes are reproduced, omit them rather
+// than retaining an unfaded (and potentially frozen) white plane. These flags
+// have this meaning on effect materials, not ordinary lighting materials.
+inline bool UnsupportedEffectFades(bool effect, bool falloff, bool softEffect)
+{
+    return effect && (falloff || softEffect);
+}
 // LOD materials can occur on ordinary static meshes, without an LOD shader
 // flag. Match an explicit asset directory, not arbitrary "lod" substrings or
 // texture dimensions: a small regular texture is still legitimate scenery.

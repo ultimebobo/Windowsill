@@ -395,6 +395,260 @@ void CheckWindowMapping(RenderDevice& gpu)
     mapping.Reset();
     gpu.context->ClearState();
 }
+void CheckIndependentBuildingReadback(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.texture = "textures/test/window.dds";
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    auto snapshot = std::make_shared<Snapshot>();
+    const auto box = [](Vec3 low, Vec3 high) { return MakeHostVolume(Mat4::Identity(), low, high, 0); };
+    snapshot->shells = {{10, {0, 0, 400}, 1000, box({-500, -500, 0}, {500, 500, 900})},
+                        {11, {0, 600, 400}, 1000, box({-500, 300, 0}, {500, 900, 900})},
+                        {20, {0, 450, 50}, 1000, box({-500, -200, 0}, {500, 700, 900})}};
+    // Resolve the ambiguous cellar door instead of supplying correct labels.
+    // All three boxes contain it, and the neighbor has the nearest centre.
+    const std::array<Vec3, 4> doorwayPositions{{{0, -490, 200}, {0, 450, 40}, {0, 690, 200}, {0, 680, 40}}};
+    const std::array<unsigned, 4> doorwayCells{100, 100, 200, 200};
+    std::vector<HostEntrance> evidence;
+    for (size_t i = 0; i < doorwayPositions.size(); ++i)
+    {
+        evidence.push_back({FindHost(std::span<const Snapshot::Shell>(snapshot->shells), doorwayPositions[i]),
+                            doorwayCells[i]});
+    }
+    Frame frame;
+    frame.cell = 100;
+    frame.host = 10;
+    frame.exterior = snapshot;
+    for (const auto i : ConnectedHostShells(std::span<const Snapshot::Shell>(snapshot->shells), frame.host,
+                                            evidence, frame.cell))
+    {
+        frame.hostOwners.push_back(snapshot->shells[i].owner);
+        frame.hostVolume = MergeHostVolume(frame.hostVolume, snapshot->shells[i].volume);
+    }
+    for (float x : {-300.f, 0.f, 300.f})
+    {
+        auto pane = MakeWindow(*gpu.device.Get(), {x, 120, 200}, 30);
+        pane.texture = glass.texture;
+        frame.panes.push_back(std::move(pane));
+        // The independent house supplies tempting, much closer openings.
+        auto neighbor = MakeWindow(*gpu.device.Get(), {x, 100, 200}, 20, true);
+        neighbor.texture = glass.texture;
+        snapshot->geometry.push_back(std::move(neighbor));
+        auto courtyard = MakeWindow(*gpu.device.Get(), {x, 500, 200}, 11, true);
+        courtyard.texture = glass.texture;
+        snapshot->geometry.push_back(std::move(courtyard));
+    }
+    WindowMapping mapping(settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu);
+    Require(windows.size() == 3, "ownership filtering lost the actual courtyard windows");
+    for (const auto& window : windows)
+    {
+        Mat4 inverse{};
+        Require(!window.inferred && Inverse(window.portal, inverse), "courtyard counterpart was not paired");
+        const auto target = Transform(inverse, window.pane.center);
+        Require(std::abs(target.y - 500) < .01f && std::abs(target.x - window.pane.center.x) < .01f,
+                "production readback selected an independently entered neighboring house");
+    }
+    mapping.Reset();
+    gpu.context->ClearState();
+}
+
+void CheckRecessedEntranceReadback(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.texture = "textures/test/window.dds";
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    auto snapshot = std::make_shared<Snapshot>();
+    Frame frame;
+    frame.cell = 100;
+    frame.host = 10;
+    frame.exteriorEntrance = Vec3{};
+    frame.exterior = snapshot;
+    const auto pane = [&](Vec3 center, bool exterior)
+    {
+        auto draw = MakeWindow(*gpu.device.Get(), center, exterior ? 10 : 30, exterior);
+        draw.texture = glass.texture;
+        draw.world.m[0][0] = draw.world.m[1][1] = 0;
+        draw.world.m[1][0] = 1;
+        draw.world.m[0][1] = -1;
+        return draw;
+    };
+    for (float y : {-200.f, 0.f, 200.f})
+    {
+        frame.panes.push_back(pane({100, y, 200}, false));
+        snapshot->geometry.push_back(pane({-900, y, 200}, true));
+    }
+    for (float y : {-400.f, 400.f})
+    {
+        snapshot->geometry.push_back(pane({-300, y, 200}, true));
+    }
+    WindowMapping mapping(settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu);
+    Require(windows.size() == 3, "courtyard back-wall readback lost a recessed entrance pane");
+    size_t matched = 0;
+    for (const auto& window : windows)
+    {
+        Mat4 inverse{};
+        Require(Inverse(window.portal, inverse), "courtyard entrance readback produced a singular portal");
+        Require(std::abs(Transform(inverse, window.pane.center).x + 300) < .01f,
+                "production readback sent the entrance to the front facade across its courtyard");
+        matched += !window.inferred;
+    }
+    Require(matched == 2, "courtyard back-wall readback lost its two real openings");
+    mapping.Reset();
+    gpu.context->ClearState();
+}
+void CheckFramedDrumReadback(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.texture = "textures/test/window.dds";
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    auto opaque = glass;
+    opaque.texture = "textures/test/window-frame.dds";
+    opaque.glassOnly = false;
+    opaque.polygons = {{{.6f, .6f}, {.9f, .6f}, {.9f, .9f}, {.6f, .9f}}};
+    settings.apertures.push_back(opaque);
+    struct Vertex
+    {
+        Vec3 position;
+        std::uint16_t uv[2]{};
+    };
+    std::vector<Vertex> vertices;
+    std::vector<std::uint16_t> indices;
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-800, -800, 0}, {800, 800, 1800}, 0);
+    const Vec3 insideCenter{2000, 3000, 800}, outsideCenter{0, 0, 1000};
+    for (unsigned i = 0; i < 24; ++i)
+    {
+        const float angle = i * 6.283185308f / 24;
+        const Vec3 normal{std::cos(angle), std::sin(angle), 0}, right{-normal.y, normal.x, 0};
+        const Vec3 center{500 * normal.x, 500 * normal.y, outsideCenter.z};
+        const auto first = static_cast<std::uint16_t>(vertices.size());
+        for (float size : {1.f, .84f})
+        {
+            for (const auto [x, z] : std::array<std::pair<float, float>, 4>{
+                     {{-50.f, -100.f}, {50.f, -100.f}, {50.f, 100.f}, {-50.f, 100.f}}})
+            {
+                vertices.push_back({center + Vec3{right.x * x * size, right.y * x * size, z * size}, {}});
+            }
+        }
+        for (unsigned edge = 0; edge < 4; ++edge)
+        {
+            const auto a = static_cast<std::uint16_t>(first + edge);
+            const auto b = static_cast<std::uint16_t>(first + (edge + 1) % 4);
+            indices.insert(indices.end(),
+                           {a, b, static_cast<std::uint16_t>(b + 4), a, static_cast<std::uint16_t>(b + 4),
+                            static_cast<std::uint16_t>(a + 4)});
+        }
+        auto pane =
+            MakeWindow(*gpu.device.Get(), insideCenter + Vec3{1000 * normal.x, 1000 * normal.y, 0}, 20 + i);
+        pane.texture = glass.texture;
+        pane.world.m[0][0] = normal.y;
+        pane.world.m[1][0] = -normal.x;
+        pane.world.m[0][1] = normal.x;
+        pane.world.m[1][1] = normal.y;
+        frame.panes.push_back(std::move(pane));
+    }
+    auto draw = MakeDraw(*gpu.device.Get());
+    D3D11_BUFFER_DESC descriptor{};
+    descriptor.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    descriptor.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{vertices.data(), 0, 0};
+    draw.vertices.Reset();
+    RequireD3D(gpu.device->CreateBuffer(&descriptor, &data, &draw.vertices));
+    descriptor.ByteWidth = static_cast<UINT>(indices.size() * sizeof(std::uint16_t));
+    descriptor.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    data.pSysMem = indices.data();
+    draw.indices.Reset();
+    RequireD3D(gpu.device->CreateBuffer(&descriptor, &data, &draw.indices));
+    draw.world = Mat4::Identity();
+    draw.owner = 10;
+    draw.stride = sizeof(Vertex);
+    draw.hasUV = true;
+    draw.fullPrecision = true;
+    draw.uvOffset = sizeof(Vec3);
+    draw.uvTransform = {1, 1, 0, 0};
+    draw.count = static_cast<unsigned>(indices.size());
+    draw.ranges = {{0, draw.count}};
+    draw.aperture = 1;
+    draw.texture = opaque.texture;
+    draw.windowCandidate = true;
+    auto snapshot = std::make_shared<Snapshot>();
+    snapshot->geometry.push_back(draw);
+    frame.exterior = snapshot;
+    WindowMapping mapping(settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu);
+    Require(windows.size() == 24, "opaque framed drum was lost during production buffer/mask readback");
+    for (const auto& window : windows)
+    {
+        Mat4 inverse{};
+        Require(window.estimated && window.inferred && Inverse(window.portal, inverse),
+                "frame-only evidence was mislabeled as a glass correspondence");
+        const auto target = Transform(inverse, window.pane.center);
+        const auto expected = outsideCenter + Vec3{(window.pane.center.x - insideCenter.x) * .5f,
+                                                   (window.pane.center.y - insideCenter.y) * .5f, 0};
+        Require(Distance2(target, expected) < .1f,
+                "readback sent a drum pane to a box face or another opening");
+    }
+    // Separate glass and frame shapes are common in combined building meshes.
+    // Complete glass evidence must replace the structural estimates after the
+    // final readback, even when the frame draw was analyzed first.
+    for (unsigned i = 0; i < 24; ++i)
+    {
+        const float angle = i * 6.283185308f / 24;
+        const Vec3 normal{std::cos(angle), std::sin(angle), 0};
+        auto pane =
+            MakeWindow(*gpu.device.Get(), outsideCenter + Vec3{500 * normal.x, 500 * normal.y, 0}, 10, true);
+        pane.texture = glass.texture;
+        pane.world.m[0][0] = normal.y;
+        pane.world.m[1][0] = -normal.x;
+        pane.world.m[0][1] = normal.x;
+        pane.world.m[1][1] = normal.y;
+        snapshot->geometry.push_back(std::move(pane));
+    }
+    const auto glassDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < glassDeadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& glazed = mapping.Update(frame, gpu);
+    Require(glazed.size() == 24 && std::all_of(glazed.begin(), glazed.end(), [](const MappedWindow& window)
+                                               { return !window.estimated && !window.inferred; }),
+            "frame estimates overrode actual glass on a separate retained mesh");
+    mapping.Reset();
+    gpu.context->ClearState();
+}
+
 void CheckWindowLighting()
 {
     const auto door = ExteriorToInterior({500, 300, 20}, .2f, {50000, -70000, 2000}, 1.3f, 0, 1.5f);
@@ -525,6 +779,11 @@ int main()
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"neighboring building ownership and courtyard readback",
+             [&] { CheckIndependentBuildingReadback(gpu); }},
+            {"recessed entrance and courtyard back-wall readback",
+             [&] { CheckRecessedEntranceReadback(gpu); }},
+            {"framed drum buffer readback", [&] { CheckFramedDrumReadback(gpu); }},
             {"per-window sky, clipping and shadows", CheckWindowLighting},
             {"automatic window geometry masks and view refresh", [&] { CheckAutomaticWindowMapping(gpu); }},
             {"context restoration", [&] { CheckContextRestoration(gpu); }},

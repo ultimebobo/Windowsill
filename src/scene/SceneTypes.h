@@ -51,6 +51,9 @@ struct Snapshot
     };
     std::vector<Draw> geometry;
     std::vector<Door> doors;
+    // Entrance evidence over the shell-discovery area, independent of the
+    // smaller radius used to resolve the player's actual transition.
+    std::vector<Door> buildingEntrances;
     std::vector<Shell> shells;
     RE::FormID worldspace{};
     Vec3 origin;

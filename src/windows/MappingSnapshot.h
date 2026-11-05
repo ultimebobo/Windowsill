@@ -12,6 +12,19 @@ struct MappingSource
     std::uint32_t owner{};
     std::string model, shape, texture;
 };
+struct MappingShell
+{
+    std::uint32_t owner{};
+    HostVolume volume;
+    Vec3 center{};
+    float radius{};
+};
+struct MappingEntrance
+{
+    std::uint32_t exterior{}, host{}, cell{};
+    Vec3 position{};
+    float yaw{};
+};
 inline void MappingString(std::ostream& out, const std::string& value)
 {
     constexpr char hex[] = "0123456789abcdef";
@@ -72,17 +85,17 @@ inline void MappingMatrix(std::ostream& out, const Mat4& value)
 }
 // Complete numeric inputs plus the hierarchy and assignments. This is small,
 // engine-independent and replayable; it contains no mesh or texture pixels.
-inline void WriteMappingSnapshot(std::ostream& out, std::uint32_t cell, std::uint32_t host, const Mat4& door,
-                                 const HostVolume& volume, std::optional<Vec3> entrance,
-                                 std::span<const WindowSurface> inside,
-                                 std::span<const WindowSurface> outside,
-                                 std::span<const MappingSource> insideSources,
-                                 std::span<const MappingSource> outsideSources,
-                                 std::span<const WindowPlacement> placements, const WindowMatchReport& report)
+inline void WriteMappingSnapshot(
+    std::ostream& out, std::uint32_t cell, std::uint32_t host, const Mat4& door, const HostVolume& volume,
+    std::optional<Vec3> entrance, std::span<const WindowSurface> inside,
+    std::span<const WindowSurface> outside, std::span<const MappingSource> insideSources,
+    std::span<const MappingSource> outsideSources, std::span<const WindowPlacement> placements,
+    const WindowMatchReport& report, std::span<const std::uint32_t> owners = {},
+    std::span<const MappingShell> shells = {}, std::span<const MappingEntrance> entrances = {})
 {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    out << "{\"schema\":1,\"algorithm\":\"shape-context-rows-v1\",\"cell\":" << cell << ",\"host\":" << host
+    out << "{\"schema\":1,\"algorithm\":\"doorway-facades-v4\",\"cell\":" << cell << ",\"host\":" << host
         << ",\"doorPortal\":";
     MappingMatrix(out, door);
     out << ",\"hostVolume\":{\"valid\":" << (volume.valid ? "true" : "false") << ",\"worldToBox\":";
@@ -91,6 +104,70 @@ inline void WriteMappingSnapshot(std::ostream& out, std::uint32_t cell, std::uin
     if (entrance)
     {
         MappingVector(out, *entrance);
+    }
+    else
+    {
+        out << "null";
+    }
+    out << ",\"buildingSelection\":{\"owners\":[";
+    for (size_t i = 0; i < owners.size(); ++i)
+    {
+        if (i)
+        {
+            out << ',';
+        }
+        out << owners[i];
+    }
+    out << "],\"shells\":[";
+    for (size_t i = 0; i < shells.size(); ++i)
+    {
+        if (i)
+        {
+            out << ',';
+        }
+        out << "{\"owner\":" << shells[i].owner
+            << ",\"valid\":" << (shells[i].volume.valid ? "true" : "false") << ",\"worldToBox\":";
+        MappingMatrix(out, shells[i].volume.worldToBox);
+        out << ",\"center\":";
+        MappingVector(out, shells[i].center);
+        out << ",\"radius\":";
+        MappingNumber(out, shells[i].radius);
+        out << '}';
+    }
+    out << "],\"entrances\":[";
+    for (size_t i = 0; i < entrances.size(); ++i)
+    {
+        if (i)
+        {
+            out << ',';
+        }
+        const auto& e = entrances[i];
+        out << "{\"exterior\":" << e.exterior << ",\"host\":" << e.host << ",\"cell\":" << e.cell
+            << ",\"position\":";
+        MappingVector(out, e.position);
+        out << ",\"yaw\":";
+        MappingNumber(out, e.yaw);
+        out << '}';
+    }
+    out << "]},\"entranceFit\":";
+    if (report.entranceFit)
+    {
+        const auto& fit = *report.entranceFit;
+        out << "{\"interiorRow\":" << fit.interiorRow << ",\"exteriorRow\":" << fit.exteriorRow
+            << ",\"scale\":";
+        MappingNumber(out, fit.scale);
+        out << ",\"layoutExteriorRow\":" << fit.layoutExteriorRow << ",\"layoutScale\":";
+        MappingNumber(out, fit.layoutScale);
+        out << ",\"openings\":[";
+        for (size_t i = 0; i < fit.openings.size(); ++i)
+        {
+            if (i)
+            {
+                out << ',';
+            }
+            out << fit.openings[i];
+        }
+        out << "]}";
     }
     else
     {
@@ -131,6 +208,34 @@ inline void WriteMappingSnapshot(std::ostream& out, std::uint32_t cell, std::uin
     };
     surfaces("interior", inside, insideSources);
     surfaces("exterior", outside, outsideSources);
+    out << ",\"framedCircles\":[";
+    for (size_t i = 0; i < report.framedCircles.size(); ++i)
+    {
+        if (i)
+        {
+            out << ',';
+        }
+        const auto& framed = report.framedCircles[i];
+        out << "{\"center\":";
+        MappingVector(out, framed.circle.center);
+        out << ",\"radius\":";
+        MappingNumber(out, framed.circle.radius);
+        out << ",\"height\":";
+        MappingNumber(out, framed.circle.height);
+        out << ",\"openings\":[";
+        for (size_t j = 0; j < framed.circle.openings.size(); ++j)
+        {
+            if (j)
+            {
+                out << ',';
+            }
+            out << framed.circle.openings[j];
+        }
+        out << ']';
+        surfaces("surfaces", framed.surfaces, {});
+        out << '}';
+    }
+    out << ']';
     const auto hierarchy = [&](const char* name, const std::vector<WindowLevel>& levels,
                                const std::vector<WindowRow>& rows, const std::vector<WindowOpening>& openings)
     {
@@ -186,9 +291,9 @@ inline void WriteMappingSnapshot(std::ostream& out, std::uint32_t cell, std::uin
         const auto& p = placements[i];
         out << "{\"valid\":" << (p.valid ? "true" : "false")
             << ",\"matched\":" << (p.matched ? "true" : "false") << ",\"exterior\":" << p.exterior
-            << ",\"interiorRow\":" << p.interiorRow << ",\"exteriorRow\":" << p.exteriorRow
-            << ",\"interiorFloor\":" << p.interiorFloor << ",\"exteriorFloor\":" << p.exteriorFloor
-            << ",\"cost\":";
+            << ",\"estimated\":" << (p.estimated ? "true" : "false") << ",\"interiorRow\":" << p.interiorRow
+            << ",\"exteriorRow\":" << p.exteriorRow << ",\"interiorFloor\":" << p.interiorFloor
+            << ",\"exteriorFloor\":" << p.exteriorFloor << ",\"cost\":";
         MappingNumber(out, p.cost);
         out << ",\"portal\":";
         MappingMatrix(out, p.portal);

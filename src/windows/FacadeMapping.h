@@ -1,5 +1,6 @@
 #pragma once
 #include "windows/WindowAlignment.h"
+#include "windows/WindowCircles.h"
 #include "geometry/HostGeometry.h"
 #include <optional>
 
@@ -169,6 +170,48 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
         surface.width = high - low;
         surface.height = top - bottom;
         result.push_back({surface, pieces});
+    }
+    // A tapered arch cap can be separated from its body by broad leading.
+    // Test assembled bodies so a cap spanning several adjacent glass islands
+    // is not mistaken for a separate clerestory/storey.
+    bool joined = true;
+    while (joined)
+    {
+        joined = false;
+        for (size_t i = 0; i < result.size() && !joined; ++i)
+        {
+            for (size_t j = 0; j < result.size(); ++j)
+            {
+                const auto& cap = result[i].surface;
+                const auto& body = result[j].surface;
+                const Vec3 right{-body.normal.y, body.normal.x, 0};
+                const float gap = cap.center.z - cap.height * .5f - body.center.z - body.height * .5f;
+                if (i == j || cap.height > .4f * body.height || cap.width > 1.15f * body.width ||
+                    WindowDot(cap.normal, body.normal) < .999f ||
+                    std::abs(WindowDot(cap.center - body.center, body.normal)) > 4 * scale ||
+                    std::abs(WindowDot(cap.center - body.center, right)) > .2f * body.width || gap < 0 ||
+                    gap > .3f * body.height)
+                {
+                    continue;
+                }
+                const float top = cap.center.z + cap.height * .5f;
+                const float capT = WindowDot(cap.center, right), bodyT = WindowDot(body.center, right);
+                const float low = std::min(capT - cap.width * .5f, bodyT - body.width * .5f);
+                const float high = std::max(capT + cap.width * .5f, bodyT + body.width * .5f);
+                const float plane = WindowDot(body.center, body.normal), middle = (low + high) * .5f;
+                auto& opening = result[j];
+                const float bottom = body.center.z - body.height * .5f;
+                opening.surface.center = {right.x * middle + body.normal.x * plane,
+                                          right.y * middle + body.normal.y * plane, (top + bottom) * .5f};
+                opening.surface.width = high - low;
+                opening.surface.height = top - bottom;
+                opening.surface.radius = .5f * std::hypot(opening.surface.width, opening.surface.height);
+                opening.pieces.insert(opening.pieces.end(), result[i].pieces.begin(), result[i].pieces.end());
+                result.erase(result.begin() + i);
+                joined = true;
+                break;
+            }
+        }
     }
     return result;
 }
@@ -348,6 +391,22 @@ inline std::vector<WindowRow> WindowRows(const std::vector<WindowOpening>& openi
             }
         }
     }
+    // A partly furnished storey may expose only one end of a wall. Measure
+    // sequence coordinates against the whole facade, including other storeys,
+    // rather than stretching that subset across every exterior window.
+    const auto measured = rows;
+    for (auto& row : rows)
+    {
+        for (const auto& other : measured)
+        {
+            if (WindowDot(row.normal, other.normal) > .996f &&
+                std::abs(WindowDot(row.center - other.center, row.normal)) < 16)
+            {
+                row.low = std::min(row.low, other.low);
+                row.high = std::max(row.high, other.high);
+            }
+        }
+    }
     // Shape contexts: log-polar neighbourhood histograms, compared with chi^2
     // and assigned by the Hungarian method (Belongie, Malik & Puzicha, 2002).
     // https://www2.eecs.berkeley.edu/Research/Projects/CS/vision/shape/pami.html
@@ -405,11 +464,54 @@ struct WindowSequenceMatch
     std::vector<int> matches;
     float cost{};
 };
+struct WindowRowRegistration
+{
+    float sourceLow{}, sourceHigh{}, targetLow{}, targetHigh{};
+};
+inline std::optional<WindowRowRegistration>
+EnclosingWindowWalls(const WindowRow& source, const WindowRow& target, const std::vector<WindowRow>& inside,
+                     const std::vector<WindowRow>& outside, const std::vector<int>& matches)
+{
+    const Vec3 right{-source.normal.y, source.normal.x, 0}, targetRight{-target.normal.y, target.normal.x, 0};
+    WindowRowRegistration bounds{-INFINITY, INFINITY, 0, 0};
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        if (matches[i] < 0 || inside[i].floor != source.floor)
+        {
+            continue;
+        }
+        const auto& a = inside[i];
+        const auto& b = outside[matches[i]];
+        const float alignment = WindowDot(a.normal, right);
+        const float x = WindowDot(a.center, right), y = WindowDot(b.center, targetRight);
+        if (y < target.low - 2 * target.height || y > target.high + 2 * target.height)
+        {
+            continue;
+        }
+        if (alignment < -.985f && x < source.low && x > bounds.sourceLow)
+        {
+            bounds.sourceLow = x;
+            bounds.targetLow = y;
+        }
+        if (alignment > .985f && x > source.high && x < bounds.sourceHigh)
+        {
+            bounds.sourceHigh = x;
+            bounds.targetHigh = y;
+        }
+    }
+    if (std::isfinite(bounds.sourceLow) && std::isfinite(bounds.sourceHigh) &&
+        bounds.targetHigh > bounds.targetLow)
+    {
+        return bounds;
+    }
+    return {};
+}
 // Needleman-Wunsch dynamic programming with insertion/deletion costs. Window
 // order cannot cross, and missing/excess windows do not shift the whole row.
 inline WindowSequenceMatch AlignWindowRow(const WindowRow& a, const WindowRow& b,
                                           const std::vector<WindowOpening>& inside,
-                                          const std::vector<WindowOpening>& outside)
+                                          const std::vector<WindowOpening>& outside,
+                                          std::optional<WindowRowRegistration> registration = {})
 {
     const size_t n = a.openings.size(), m = b.openings.size(), columns = m + 1;
     std::vector<float> cost((n + 1) * columns);
@@ -439,8 +541,17 @@ inline WindowSequenceMatch AlignWindowRow(const WindowRow& a, const WindowRow& b
             const float aspect =
                 std::min(2.f, std::abs(std::log((x.width / x.height) / (y.width / y.height))));
             const float distance = std::sqrt(Distance2(x.center, y.center));
-            const float pair = (m == 1 ? 0.f : 1.5f * std::abs(position(a, x) - position(b, y))) +
-                               .15f * aspect + .05f * distance / (std::max(x.height, y.height) + distance);
+            float separation = std::abs(position(a, x) - position(b, y));
+            if (registration)
+            {
+                const auto r = *registration;
+                const Vec3 rightA{-a.normal.y, a.normal.x, 0}, rightB{-b.normal.y, b.normal.x, 0};
+                separation =
+                    std::abs((WindowDot(x.center, rightA) - r.sourceLow) / (r.sourceHigh - r.sourceLow) -
+                             (WindowDot(y.center, rightB) - r.targetLow) / (r.targetHigh - r.targetLow));
+            }
+            const float pair = (m == 1 ? 0.f : 1.5f * separation) + .15f * aspect +
+                               .05f * distance / (std::max(x.height, y.height) + distance);
             const size_t index = i * columns + j;
             cost[index] = cost[(i - 1) * columns + j - 1] + pair;
             if (cost[(i - 1) * columns + j] + gap < cost[index])
@@ -486,6 +597,48 @@ struct WindowMatchReport
     std::vector<WindowRow> interiorRows, exteriorRows;
     std::vector<int> rowMatches;
     std::vector<float> rowCosts;
+    std::vector<FramedWindowCircle> framedCircles;
+    struct EntranceFit
+    {
+        int interiorRow{}, exteriorRow{};
+        float scale{};
+        std::vector<size_t> openings;
+        int layoutExteriorRow{-1};
+        float layoutScale{};
+    };
+    std::optional<EntranceFit> entranceFit;
+};
+// Positions live in the host's upright axes, with independent layout extents.
+// This preserves which end/wing of a building a partial row occupies without
+// assuming that its doorway offset or room spacing matches the exterior.
+struct WindowLayout
+{
+    Mat4 basis{Mat4::Identity()};
+    Vec3 low{INFINITY, INFINITY, INFINITY}, high{-INFINITY, -INFINITY, -INFINITY};
+    WindowLayout(const std::vector<WindowOpening>& openings, const HostVolume& host)
+    {
+        if (host.valid)
+        {
+            basis = host.worldToBox;
+        }
+        for (const auto& opening : openings)
+        {
+            const auto p = Transform(basis, opening.surface.center);
+            low.x = std::min(low.x, p.x);
+            low.y = std::min(low.y, p.y);
+            low.z = std::min(low.z, p.z);
+            high.x = std::max(high.x, p.x);
+            high.y = std::max(high.y, p.y);
+            high.z = std::max(high.z, p.z);
+        }
+    }
+    Vec3 Position(Vec3 center, bool height = false) const
+    {
+        const auto p = Transform(basis, center);
+        return {high.x - low.x > 1e-6f ? (p.x - low.x) / (high.x - low.x) : .5f,
+                high.y - low.y > 1e-6f ? (p.y - low.y) / (high.y - low.y) : .5f,
+                height && high.z - low.z > 1e-6f ? (p.z - low.z) / (high.z - low.z) : .5f};
+    }
 };
 inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, Vec3 source, const HostVolume& host,
                                  Vec3 face, const WindowSurface& original, float& portalScale)
@@ -524,11 +677,326 @@ inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, Vec3 sou
            std::clamp(box.z, -1 + z, 1 - z)};
     return Transform(boxToWorld, box);
 }
-inline std::vector<WindowPlacement> AlignWindows(std::span<const WindowSurface> inside,
-                                                 std::span<const WindowSurface> outside,
-                                                 const Mat4& doorPortal, const HostVolume& host = {},
-                                                 std::optional<Vec3> entrance = {},
-                                                 WindowMatchReport* output = nullptr)
+// A recessed entrance must use the courtyard wall encountered from that
+// entrance, before a parallel facade farther across the courtyard. The ray
+// follows the authored outward normal; it does not assume a convex building.
+inline bool FirstDoorwayFacade(const WindowRow& row, const std::vector<WindowRow>& rows, Vec3 entrance)
+{
+    const auto intersection = [&](const WindowRow& candidate, float& travel)
+    {
+        const float alignment = WindowDot(candidate.normal, row.normal);
+        if (alignment < .996f)
+        {
+            return false;
+        }
+        travel = WindowDot(candidate.center - entrance, candidate.normal) / alignment;
+        const Vec3 point = entrance + Vec3{row.normal.x * travel, row.normal.y * travel, 0};
+        const Vec3 right{-candidate.normal.y, candidate.normal.x, 0};
+        const float t = WindowDot(point, right);
+        return t >= candidate.low - .5f * candidate.height && t <= candidate.high + .5f * candidate.height;
+    };
+    float distance{};
+    if (!intersection(row, distance) || distance < -.1f * row.height)
+    {
+        return false;
+    }
+    for (const auto& other : rows)
+    {
+        float nearer{};
+        if (other.floor != row.floor || !intersection(other, nearer))
+        {
+            continue;
+        }
+        if (nearer >= -.1f * other.height && nearer < distance - std::max(16.f, .1f * row.height))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+// Doorway-local evidence is resolved before the global layout competes for
+// those openings. Working rows retain their original descriptors and spans.
+inline void RefineEntranceWindows(const std::vector<WindowOpening>& raw, std::vector<WindowRow>& a,
+                                  std::vector<WindowRow>& b, std::vector<float>& costs,
+                                  std::vector<WindowPlacement>& placements, WindowMatchReport& report,
+                                  const WindowLayout& layoutA, const WindowLayout& layoutB, float scale,
+                                  std::optional<Vec3> entrance)
+{
+    const size_t n = a.size(), m = b.size(), columns = n + m;
+    constexpr float unmatched = 5;
+    std::vector<bool> localized(raw.size()), reserved(report.exteriorOpenings.size());
+    if (entrance)
+    {
+        const auto provisional = AssignWindowCosts(costs, n, m, unmatched);
+        int anchor = -1, exteriorAnchor = -1;
+        float best = INFINITY, ratio = 1;
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (a[i].openings.size() < 2)
+            {
+                continue;
+            }
+            const float d1 = std::sqrt(Distance2(a[i].center, *entrance)) / a[i].height;
+            if (d1 > 8)
+            {
+                continue;
+            }
+            for (size_t j = 0; j < m; ++j)
+            {
+                const auto& target = b[j];
+                if (target.openings.size() < 2 || target.floor != a[i].floor ||
+                    WindowDot(a[i].normal, target.normal) < .985f ||
+                    !FirstDoorwayFacade(target, b, *entrance))
+                {
+                    continue;
+                }
+                const float d2 = std::sqrt(Distance2(target.center, *entrance)) / target.height;
+                if (d2 > 8 || d1 + d2 >= best)
+                {
+                    continue;
+                }
+                const auto sequence = AlignWindowRow(a[i], target, raw, report.exteriorOpenings);
+                std::vector<float> ratios;
+                for (size_t k = 0; k < sequence.matches.size(); ++k)
+                {
+                    if (sequence.matches[k] >= 0)
+                    {
+                        ratios.push_back(WindowOpeningScale(
+                            raw[a[i].openings[k]].surface,
+                            report.exteriorOpenings[target.openings[sequence.matches[k]]].surface));
+                    }
+                }
+                if (ratios.size() >= 2)
+                {
+                    anchor = static_cast<int>(i);
+                    exteriorAnchor = static_cast<int>(j);
+                    best = d1 + d2;
+                    ratio = WindowMedian(ratios);
+                }
+            }
+        }
+        if (anchor >= 0)
+        {
+            report.entranceFit = WindowMatchReport::EntranceFit{anchor, exteriorAnchor, ratio, {}};
+            const auto& sourceAnchor = a[anchor];
+            const auto& targetAnchor = b[exteriorAnchor];
+            int layoutAnchor = exteriorAnchor;
+            float layoutRatio = ratio;
+            // The doorway constrains this wall's normal setback. It must not
+            // translate every orthogonal wall's tangent layout by that setback.
+            // Retain the independently established layout for other wall planes.
+            if (provisional[anchor] >= 0)
+            {
+                const auto& candidate = b[provisional[anchor]];
+                const auto sequence = AlignWindowRow(sourceAnchor, candidate, raw, report.exteriorOpenings);
+                std::vector<float> ratios;
+                for (size_t k = 0; k < sequence.matches.size(); ++k)
+                {
+                    if (sequence.matches[k] >= 0)
+                    {
+                        ratios.push_back(WindowOpeningScale(
+                            raw[sourceAnchor.openings[k]].surface,
+                            report.exteriorOpenings[candidate.openings[sequence.matches[k]]].surface));
+                    }
+                }
+                if (ratios.size() >= 2)
+                {
+                    layoutAnchor = provisional[anchor];
+                    layoutRatio = WindowMedian(ratios);
+                }
+            }
+            report.entranceFit->layoutExteriorRow = layoutAnchor;
+            report.entranceFit->layoutScale = layoutRatio;
+            const auto onDoorWall = [&](size_t i)
+            {
+                return WindowDot(a[i].normal, sourceAnchor.normal) > .996f &&
+                       std::abs(WindowDot(a[i].center - sourceAnchor.center, sourceAnchor.normal)) < 16;
+            };
+            std::map<std::pair<size_t, size_t>, WindowRow> groups;
+            for (size_t i = 0; i < n; ++i)
+            {
+                if (a[i].floor != sourceAnchor.floor)
+                {
+                    continue;
+                }
+                for (const auto opening : a[i].openings)
+                {
+                    const auto& s = raw[opening].surface;
+                    const auto delta = s.center - sourceAnchor.center;
+                    if (std::hypot(delta.x, delta.y) > 8 * sourceAnchor.height)
+                    {
+                        continue;
+                    }
+                    const bool doorWall = onDoorWall(i);
+                    const float registrationScale = doorWall ? ratio : layoutRatio;
+                    const auto& reference = b[doorWall ? exteriorAnchor : layoutAnchor];
+                    const Vec3 expected =
+                        reference.center + Vec3{delta.x / registrationScale, delta.y / registrationScale,
+                                                delta.z / registrationScale};
+                    size_t row = doorWall ? static_cast<size_t>(exteriorAnchor) : m;
+                    float distance = INFINITY;
+                    for (size_t j = 0; !doorWall && j < m; ++j)
+                    {
+                        if (a[i].floor != b[j].floor || WindowDot(a[i].normal, b[j].normal) < .985f)
+                        {
+                            continue;
+                        }
+                        for (const auto other : b[j].openings)
+                        {
+                            const float d =
+                                Distance2(expected, report.exteriorOpenings[other].surface.center);
+                            if (d < distance)
+                            {
+                                row = j;
+                                distance = d;
+                            }
+                        }
+                    }
+                    if (row < m && (doorWall || distance < 16 * targetAnchor.height * targetAnchor.height))
+                    {
+                        auto [it, added] = groups.try_emplace({i, row}, a[i]);
+                        if (added)
+                        {
+                            it->second.openings.clear();
+                        }
+                        it->second.openings.push_back(opening);
+                    }
+                }
+            }
+            // Reserve doorway-local correspondences before distant wall rows
+            // compete for them. A coplanar interior row may contain both a
+            // local segment and a distant wing; only the supported segment is
+            // removed. The original descriptors/spans remain unchanged.
+            std::vector<std::pair<std::pair<size_t, size_t>, WindowRow>> ordered(groups.begin(),
+                                                                                 groups.end());
+            const auto distanceToAnchor = [&](const WindowRow& group)
+            {
+                float distance = INFINITY;
+                for (const auto opening : group.openings)
+                {
+                    distance =
+                        std::min(distance, Distance2(raw[opening].surface.center, sourceAnchor.center));
+                }
+                return distance;
+            };
+            std::stable_sort(ordered.begin(), ordered.end(),
+                             [&](const auto& x, const auto& y)
+                             {
+                                 const bool anchorX = x.first.first == static_cast<size_t>(anchor);
+                                 const bool anchorY = y.first.first == static_cast<size_t>(anchor);
+                                 return anchorX != anchorY
+                                            ? anchorX
+                                            : distanceToAnchor(x.second) < distanceToAnchor(y.second);
+                             });
+            for (auto& [key, group] : ordered)
+            {
+                const auto [i, j] = key;
+                const bool doorWall = onDoorWall(i);
+                const float registrationScale = doorWall ? ratio : layoutRatio;
+                const auto& reference = b[doorWall ? exteriorAnchor : layoutAnchor];
+                auto target = b[j];
+                std::erase_if(target.openings, [&](size_t k) { return reserved[k]; });
+                if (target.openings.empty())
+                {
+                    continue;
+                }
+                const auto sequence = AlignWindowRow(group, target, raw, report.exteriorOpenings);
+                const Vec3 targetRight{-target.normal.y, target.normal.x, 0};
+                for (size_t k = 0; k < group.openings.size(); ++k)
+                {
+                    const auto index = group.openings[k];
+                    const auto& original = report.interiorOpenings[index].surface;
+                    const auto& source = raw[index].surface;
+                    WindowSurface destination;
+                    int counterpart = -1;
+                    const bool matched = sequence.matches[k] >= 0;
+                    float portalScale = scale * registrationScale;
+                    if (matched)
+                    {
+                        const auto otherIndex = target.openings[sequence.matches[k]];
+                        reserved[otherIndex] = true;
+                        const auto& other = report.exteriorOpenings[otherIndex];
+                        destination = other.surface;
+                        counterpart = static_cast<int>(other.pieces.front());
+                        portalScale = WindowOpeningScale(original, destination);
+                    }
+                    else
+                    {
+                        const auto delta = source.center - sourceAnchor.center;
+                        const auto expected =
+                            reference.center + Vec3{delta.x / registrationScale, delta.y / registrationScale,
+                                                    delta.z / registrationScale};
+                        const float t = WindowDot(expected, targetRight);
+                        const float plane = WindowDot(target.center, target.normal);
+                        destination.center = {targetRight.x * t + target.normal.x * plane,
+                                              targetRight.y * t + target.normal.y * plane, expected.z};
+                        destination.normal = target.normal;
+                    }
+                    const auto portal = UprightWindowPortal(original.center, destination.center,
+                                                            {-original.normal.x, -original.normal.y, 0},
+                                                            destination.normal, portalScale);
+                    localized[index] = true;
+                    report.entranceFit->openings.push_back(index);
+                    for (const auto piece : report.interiorOpenings[index].pieces)
+                    {
+                        auto& p = placements[piece];
+                        p.portal = portal;
+                        p.exterior = counterpart;
+                        p.valid = true;
+                        p.matched = matched;
+                        p.estimated = !matched;
+                        p.interiorRow = static_cast<int>(i);
+                        p.exteriorRow = static_cast<int>(j);
+                        p.interiorFloor = a[i].floor;
+                        p.exteriorFloor = target.floor;
+                        p.cost = sequence.cost;
+                    }
+                }
+            }
+            for (size_t i = 0; i < n; ++i)
+            {
+                std::erase_if(a[i].openings, [&](size_t k) { return localized[k]; });
+                if (!a[i].openings.empty())
+                {
+                    const float low = a[i].low, high = a[i].high;
+                    SummarizeWindowRow(a[i], raw);
+                    a[i].low = low;
+                    a[i].high = high;
+                }
+            }
+            for (size_t j = 0; j < m; ++j)
+            {
+                std::erase_if(b[j].openings, [&](size_t k) { return reserved[k]; });
+            }
+            for (size_t i = 0; i < n; ++i)
+            {
+                for (size_t j = 0; j < m; ++j)
+                {
+                    auto& cost = costs[i * columns + j];
+                    if (a[i].openings.empty() || b[j].openings.empty())
+                    {
+                        cost = 1e6f;
+                    }
+                    else if (cost < unmatched)
+                    {
+                        const auto before =
+                            layoutA.Position(report.interiorRows[i].center) - layoutB.Position(b[j].center);
+                        const auto after = layoutA.Position(a[i].center) - layoutB.Position(b[j].center);
+                        cost += AlignWindowRow(a[i], b[j], raw, report.exteriorOpenings).cost -
+                                AlignWindowRow(report.interiorRows[i], report.exteriorRows[j], raw,
+                                               report.exteriorOpenings)
+                                    .cost +
+                                4 * (WindowDot(after, after) - WindowDot(before, before));
+                    }
+                }
+            }
+        }
+    }
+}
+inline std::vector<WindowPlacement>
+AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurface> outside,
+             const Mat4& doorPortal, const HostVolume& host = {}, std::optional<Vec3> entrance = {},
+             WindowMatchReport* output = nullptr, std::span<const FramedWindowCircle> framedCircles = {})
 {
     std::vector<WindowPlacement> placements(inside.size());
     Mat4 inverse{};
@@ -553,10 +1021,59 @@ inline std::vector<WindowPlacement> AlignWindows(std::span<const WindowSurface> 
     const float entranceZ = entrance ? entrance->z : 0;
     report.interiorLevels = WindowLevels(raw, entranceZ, entrance.has_value());
     report.exteriorLevels = WindowLevels(report.exteriorOpenings, entranceZ, entrance.has_value());
-    report.interiorRows = WindowRows(raw, report.interiorLevels, true);
     report.exteriorRows = WindowRows(report.exteriorOpenings, report.exteriorLevels, false);
-    const auto& a = report.interiorRows;
-    const auto& b = report.exteriorRows;
+    std::vector<WindowSurface> outward;
+    for (const auto& o : raw)
+    {
+        auto s = o.surface;
+        s.normal = {-s.normal.x, -s.normal.y, 0};
+        outward.push_back(s);
+    }
+    const auto circles = framedCircles.empty() ? std::vector<WindowCircle>{} : CircularWindowFacades(outward);
+    const WindowLayout layoutA(raw, host), layoutB(report.exteriorOpenings, host);
+    auto structuralOpenings = report.exteriorOpenings;
+    for (const auto& framed : framedCircles)
+    {
+        for (const auto i : framed.circle.openings)
+        {
+            structuralOpenings.push_back({framed.surfaces[i], {}});
+        }
+    }
+    const WindowLayout structuralLayout(structuralOpenings, host);
+    std::vector<float> circleCosts(circles.size() * (circles.size() + framedCircles.size()), 5);
+    for (size_t i = 0; i < circles.size(); ++i)
+    {
+        for (size_t j = 0; j < framedCircles.size(); ++j)
+        {
+            const auto delta = layoutA.Position(circles[i].center, true) -
+                               structuralLayout.Position(framedCircles[j].circle.center, true);
+            circleCosts[i * (circles.size() + framedCircles.size()) + j] = 4 * WindowDot(delta, delta);
+        }
+    }
+    const auto circlePairs = AssignWindowCosts(circleCosts, circles.size(), framedCircles.size(), 5);
+    // A drum is one architectural unit. Do not let a few almost-cardinal
+    // panes consume unrelated roof windows while the rest fall back to a box.
+    std::vector<bool> structural(raw.size());
+    for (size_t c = 0; c < circles.size(); ++c)
+    {
+        if (circlePairs[c] >= 0)
+        {
+            for (const auto i : circles[c].openings)
+            {
+                structural[i] = true;
+            }
+        }
+    }
+    auto rowLevels = report.interiorLevels;
+    for (auto& level : rowLevels)
+    {
+        std::erase_if(level.openings, [&](size_t i) { return structural[i]; });
+    }
+    report.interiorRows = WindowRows(raw, rowLevels, true);
+    // Keep descriptor geometry stable while a local entrance fit can remove
+    // a few openings from the global assignment below.
+    auto a = report.interiorRows;
+    auto b = report.exteriorRows;
     const size_t n = a.size(), m = b.size(), columns = n + m;
     constexpr float unmatched = 5;
     std::vector<float> costs(n * columns, unmatched);
@@ -609,9 +1126,46 @@ inline std::vector<WindowPlacement> AlignWindows(std::span<const WindowSurface> 
                 location =
                     std::min(2.f, std::hypot(x.x / radiusA - y.x / radiusB, x.y / radiusA - y.y / radiusB));
             }
-            costs[i * columns + j] = 2 * shape + sequence.cost + .25f * location;
+            const auto delta = layoutA.Position(a[i].center) - layoutB.Position(b[j].center);
+            costs[i * columns + j] = shape + sequence.cost + 4 * WindowDot(delta, delta) + .1f * location;
         }
     }
+    const auto baseCosts = costs;
+    for (size_t i = 0; i < n; ++i)
+    {
+        for (size_t j = 0; j < m; ++j)
+        {
+            if (costs[i * columns + j] >= unmatched)
+            {
+                continue;
+            }
+            float evidence = 0;
+            for (size_t p = 0; p < n; ++p)
+            {
+                if (a[p].floor == a[i].floor || a[p].openings.size() <= a[i].openings.size() ||
+                    WindowDot(a[p].normal, a[i].normal) < .996f ||
+                    std::abs(WindowDot(a[p].center - a[i].center, a[i].normal)) >= 16)
+                {
+                    continue;
+                }
+                float any = unmatched, same = unmatched;
+                for (size_t q = 0; q < m; ++q)
+                {
+                    any = std::min(any, baseCosts[p * columns + q]);
+                    if (WindowDot(b[q].normal, b[j].normal) > .996f &&
+                        std::abs(WindowDot(b[q].center - b[j].center, b[j].normal)) < 16)
+                    {
+                        same = std::min(same, baseCosts[p * columns + q]);
+                    }
+                }
+                // A fuller storey identifies the facade of its partial room
+                // row even when the interior exposes only one building wing.
+                evidence = std::max(evidence, same - any);
+            }
+            costs[i * columns + j] += evidence;
+        }
+    }
+    RefineEntranceWindows(raw, a, b, costs, placements, report, layoutA, layoutB, scale, entrance);
     report.rowMatches = AssignWindowCosts(costs, n, m, unmatched);
     report.rowCosts.resize(n, unmatched);
     for (size_t i = 0; i < n; ++i)
@@ -639,7 +1193,8 @@ inline std::vector<WindowPlacement> AlignWindows(std::span<const WindowSurface> 
         sequence.matches.assign(a[i].openings.size(), -1);
         if (target && pairedRow)
         {
-            sequence = AlignWindowRow(a[i], *target, raw, report.exteriorOpenings);
+            sequence = AlignWindowRow(a[i], *target, raw, report.exteriorOpenings,
+                                      EnclosingWindowWalls(a[i], *target, a, b, report.rowMatches));
         }
         const Vec3 right{-a[i].normal.y, a[i].normal.x, 0};
         const Vec3 targetRight = target ? Vec3{-target->normal.y, target->normal.x, 0} : right;
@@ -790,8 +1345,62 @@ inline std::vector<WindowPlacement> AlignWindows(std::span<const WindowSurface> 
             }
         }
     }
+    for (size_t c = 0; c < circles.size(); ++c)
+    {
+        if (circlePairs[c] < 0)
+        {
+            continue;
+        }
+        const auto& circle = circles[c];
+        const auto& target = framedCircles[circlePairs[c]];
+        const size_t n = circle.openings.size(), m = target.circle.openings.size();
+        std::vector<float> angularCosts(n * (n + m), 5);
+        for (size_t i = 0; i < n; ++i)
+        {
+            auto radial = outward[circle.openings[i]].center - circle.center;
+            radial = WindowUnit({radial.x, radial.y, 0});
+            for (size_t j = 0; j < m; ++j)
+            {
+                auto other = target.surfaces[target.circle.openings[j]].center - target.circle.center;
+                other = WindowUnit({other.x, other.y, 0});
+                angularCosts[i * (n + m) + j] = 100 * Distance2(radial, other);
+            }
+        }
+        const auto pairs = AssignWindowCosts(angularCosts, n, m, 5);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto openingIndex = circle.openings[i];
+            const auto& opening = report.interiorOpenings[openingIndex];
+            const auto& original = opening.surface;
+            WindowSurface destination;
+            if (pairs[i] >= 0)
+            {
+                destination = target.surfaces[target.circle.openings[pairs[i]]];
+            }
+            else
+            {
+                auto radial = outward[openingIndex].center - circle.center;
+                radial = WindowUnit({radial.x, radial.y, 0});
+                destination.center = target.circle.center + Vec3{radial.x * target.circle.radius,
+                                                                 radial.y * target.circle.radius, 0};
+                destination.normal = radial;
+                destination.width = original.width * target.circle.radius / (circle.radius * scale);
+                destination.height = target.circle.height;
+            }
+            const auto portal = UprightWindowPortal(
+                original.center, destination.center, {-original.normal.x, -original.normal.y, 0},
+                destination.normal, WindowOpeningScale(original, destination));
+            for (const auto piece : opening.pieces)
+            {
+                placements[piece] = {};
+                placements[piece].portal = portal;
+                placements[piece].valid = placements[piece].estimated = true;
+            }
+        }
+    }
     if (output)
     {
+        report.framedCircles.assign(framedCircles.begin(), framedCircles.end());
         *output = std::move(report);
     }
     return placements;
