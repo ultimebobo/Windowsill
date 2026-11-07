@@ -56,109 +56,159 @@ std::uint64_t TextureBytes(ID3D11Resource* resource)
     }
     return size * descriptor.ArraySize * descriptor.SampleDesc.Count;
 }
-struct ResourceCharge
+struct Budget
 {
-    std::uint64_t bytes{};
-    std::unordered_set<ID3D11Resource*> resources;
-};
-ResourceCharge EstimateCharge(const Draw& draw, const std::unordered_set<ID3D11Resource*>& resources)
-{
-    ResourceCharge charge;
-    ComPtr<ID3D11Resource> texture, normal, environment, palette, noise;
-    draw.diffuse->GetResource(&texture);
-    if (draw.normal)
-    {
-        draw.normal->GetResource(&normal);
-    }
-    if (draw.environment)
-    {
-        draw.environment->GetResource(&environment);
-    }
-    if (draw.palette)
-    {
-        draw.palette->GetResource(&palette);
-    }
-    if (draw.terrainNoise)
-    {
-        draw.terrainNoise->GetResource(&noise);
-    }
-    ID3D11Resource* inputs[]{draw.vertices.Get(), draw.indices.Get(), texture.Get(), normal.Get(),
-                             environment.Get(),   palette.Get(),      noise.Get()};
-    charge.bytes = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
-                   draw.animation.size() * sizeof(EffectCurve) + draw.billboards.size() * sizeof(BillboardStep);
-    for (const auto& curve : draw.animation)
-    {
-        charge.bytes += curve.samples.size() * sizeof(float);
-    }
+    std::unordered_set<ID3D11Resource*> retained;
+    std::unordered_map<ID3D11Resource*, std::uint64_t> sizes;
 
-    for (unsigned i = 0; i < std::size(inputs); ++i)
+    std::uint64_t Cost(ID3D11Resource* resource)
     {
-        if (inputs[i] && !resources.contains(inputs[i]) && charge.resources.insert(inputs[i]).second)
+        if (!resource || retained.contains(resource))
         {
-            if (i < 2)
+            return 0;
+        }
+        const auto [entry, inserted] = sizes.try_emplace(resource, 0);
+        if (inserted)
+        {
+            D3D11_RESOURCE_DIMENSION type{};
+            resource->GetType(&type);
+            if (type == D3D11_RESOURCE_DIMENSION_BUFFER)
             {
                 D3D11_BUFFER_DESC buffer{};
-                static_cast<ID3D11Buffer*>(inputs[i])->GetDesc(&buffer);
-                charge.bytes += buffer.ByteWidth;
+                static_cast<ID3D11Buffer*>(resource)->GetDesc(&buffer);
+                entry->second = buffer.ByteWidth;
             }
             else
             {
-                charge.bytes += TextureBytes(inputs[i]);
+                entry->second = TextureBytes(resource);
             }
         }
+        return entry->second;
     }
-    return charge;
+};
+
+ComPtr<ID3D11Resource> Resource(ID3D11ShaderResourceView* view)
+{
+    ComPtr<ID3D11Resource> resource;
+    if (view)
+    {
+        view->GetResource(&resource);
+    }
+    return resource;
+}
+
+bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint64_t limit)
+{
+    const auto diffuse = Resource(draw.diffuse.Get());
+    const auto environment = Resource(draw.environment.Get());
+    const auto palette = Resource(draw.palette.Get());
+    const auto noise = Resource(draw.terrainNoise.Get());
+    const auto normal = Resource(draw.windowCandidate ? draw.normal.Get() : nullptr);
+    const std::array<ID3D11Resource*, 7> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
+                                               environment.Get(), palette.Get(), noise.Get(), normal.Get()};
+    std::uint64_t cost = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
+                         draw.animation.size() * sizeof(EffectCurve) + draw.billboards.size() * sizeof(BillboardStep);
+    for (const auto& curve : draw.animation)
+    {
+        cost += curve.samples.size() * sizeof(float);
+    }
+    for (auto it = inputs.begin(); it != inputs.end(); ++it)
+    {
+        if (std::find(inputs.begin(), it, *it) == it)
+        {
+            cost += budget.Cost(*it);
+        }
+    }
+    if (snapshot.retainedBytes + cost > limit)
+    {
+        return false;
+    }
+    snapshot.retainedBytes += cost;
+    for (auto* input : inputs)
+    {
+        if (input)
+        {
+            budget.retained.insert(input);
+        }
+    }
+    return true;
 }
 } // namespace
+
 void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
 {
     std::vector<Draw> retained;
-    std::unordered_set<ID3D11Resource*> resources;
-    const auto budget = static_cast<std::uint64_t>(settings.maxRetainedMiB) * 1024 * 1024;
+    Budget budget;
+    const auto limit = static_cast<std::uint64_t>(settings.maxRetainedMiB) * 1024 * 1024;
     const auto candidates = snapshot.geometry.size();
+    retained.reserve(std::min<std::size_t>(candidates, settings.maxDraws));
     std::vector<bool> selected(candidates);
-    // Reserve a bounded share for the skyline, then capture nearest detailed
-    // scenery. Spending the entire budget on LOD can erase a city at the window.
-    // The final pass uses any spare capacity for remaining distant geometry.
-    struct RetentionPass
+    std::unordered_set<RE::FormID> supported, covered;
+    for (const auto& draw : snapshot.geometry)
     {
-        bool distant;
-        unsigned maxDraws;
-        std::uint64_t maxBytes;
-    };
-    const RetentionPass passes[]{
-        {true, settings.maxDraws / 4, budget / 4}, // Reserve at most a quarter for the skyline.
-        {false, settings.maxDraws, budget},        // Prioritize nearby detailed scenery.
-        {true, settings.maxDraws, budget}          // Fill remaining capacity with distant scenery.
-    };
-    for (const auto& pass : passes)
+        if (draw.structure)
+        {
+            supported.insert(draw.owner);
+        }
+    }
+    const auto retainPass = [&](auto matches, unsigned maxDraws, std::uint64_t maxBytes)
     {
         for (size_t index = 0; index < candidates; ++index)
         {
-            auto& draw = snapshot.geometry[index];
-            if (selected[index] || draw.distant != pass.distant)
-            {
-                continue;
-            }
-            if (retained.size() >= pass.maxDraws)
+            if (retained.size() >= maxDraws)
             {
                 break;
             }
-            auto charge = EstimateCharge(draw, resources);
-            if (snapshot.retainedBytes + charge.bytes > pass.maxBytes)
+            auto& draw = snapshot.geometry[index];
+            if (!selected[index] && matches(draw) && RetainDraw(draw, budget, snapshot, maxBytes))
+            {
+                selected[index] = true;
+                if (draw.structure)
+                {
+                    covered.insert(draw.owner);
+                }
+                retained.push_back(std::move(draw));
+            }
+        }
+    };
+    const auto distant = [](const Draw& draw) { return draw.distant; };
+    retainPass(distant, settings.maxDraws / 4, limit / 4);
+    retainPass([](const Draw& draw) { return !draw.distant && (draw.windowCandidate || draw.landscape); },
+               settings.maxDraws, limit);
+    // A building's first broad opaque surface gets a chance before other
+    // references can spend the budget on all of their material groups.
+    retainPass([&](const Draw& draw) { return draw.structure && !covered.contains(draw.owner); },
+               settings.maxDraws, limit);
+    retainPass([](const Draw& draw) { return !draw.distant; }, settings.maxDraws, limit);
+    retainPass(distant, settings.maxDraws, limit);
+    snapshot.supportedStructures = supported.size();
+    snapshot.retainedStructures = covered.size();
+    std::erase_if(snapshot.missingStructures, [&](const auto& entry) { return covered.contains(entry.owner); });
+    for (auto& entry : snapshot.missingStructures)
+    {
+        entry.hadCandidate = supported.contains(entry.owner);
+    }
+    // Preserve diffuse scenery first. Normal maps on exterior glass have
+    // already been charged above because aperture analysis uses them.
+    for (bool isDistant : {false, true})
+    {
+        for (auto& draw : retained)
+        {
+            if (draw.distant != isDistant || draw.windowCandidate || !draw.normal)
             {
                 continue;
             }
-            selected[index] = true;
-            snapshot.retainedBytes += charge.bytes;
-            for (auto* input : charge.resources)
+            const auto normal = Resource(draw.normal.Get());
+            const auto cost = budget.Cost(normal.Get());
+            if (snapshot.retainedBytes + cost <= limit)
             {
-                if (input)
-                {
-                    resources.insert(input);
-                }
+                snapshot.retainedBytes += cost;
+                budget.retained.insert(normal.Get());
+                continue;
             }
-            retained.push_back(std::move(draw));
+            draw.normal.Reset();
+            draw.normalOwner.reset();
+            ++snapshot.omittedNormalMaps;
         }
     }
     snapshot.geometry = std::move(retained);

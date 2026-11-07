@@ -9,7 +9,7 @@ struct RenderDevice
 {
     bool Initialize(IDXGISwapChain* swap, const Config& settings);
     bool Initialize(ID3D11Device* device, const Config& settings);
-    bool Resize(IDXGISwapChain* swap);
+    bool Resize(IDXGISwapChain* swap, unsigned sampleScale);
 
   private:
     bool CreateShaders();

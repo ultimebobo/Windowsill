@@ -95,6 +95,7 @@ void Config::Load()
     legacyTextureMask = read(L"LegacyTextureMask", 0, 0, 1) > 0;
     autoApertures = static_cast<unsigned>(read(L"AutoApertures", 1, 0, 2));
     anisotropy = static_cast<unsigned>(read(L"Anisotropy", 16, 1, 16));
+    exteriorSampleScale = static_cast<unsigned>(read(L"ExteriorSampleScale", 0, 0, 2));
     debugView = static_cast<unsigned>(read(L"DebugView", 0, 0, 3));
     glassOpacity = read(L"GlassOpacity", glassOpacity, 0, 1);
     glassTransmission = read(L"GlassTransmission", glassTransmission, 0.5f, 1);

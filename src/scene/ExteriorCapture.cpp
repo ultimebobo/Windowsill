@@ -35,56 +35,123 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
                                     return RE::BSContainer::ForEachResult::kContinue;
                                 });
     std::unordered_set<RE::BSGeometry*> seen;
+    std::unordered_set<RE::FormID> structureRefs;
     auto& selection = result.selection;
-    bool distant = false;
-    auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner)
+    auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure)
     {
         if (fresh->geometry.size() >= settings.maxDraws * 4 || seen.contains(geometry))
         {
             return;
         }
-        const auto distance = std::sqrt(Distance2(ToVector(geometry->worldBound.center), fresh->origin));
-        if (!distant && distance > settings.captureRadius + geometry->worldBound.radius)
+        const float range = settings.captureRadius + geometry->worldBound.radius;
+        if (!distant && Distance2(ToVector(geometry->worldBound.center), fresh->origin) > range * range)
         {
             return;
         }
         seen.insert(geometry);
-        if (auto draw = CaptureGeometry(geometry, owner, &selection))
+        if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, &selection))
         {
             draw->distant |= distant;
+            draw->structure = structure && !draw->distant && !draw->alphaBlend && !draw->decal &&
+                              !draw->objectLODProxy && draw->effect.x == 0 && draw->radius >= 48;
             fresh->geometry.push_back(std::move(*draw));
         }
     };
     // Loaded landscape LOD forms the mountain skyline. Collect it before local
     // clutter can exhaust either the candidate limit or the retention budget.
-    distant = true;
-    VisitGeometry(tes.lodLandRoot, 0, collect);
-    VisitGeometry(tes.objLODWaterRoot, 0, collect);
-    distant = false;
+    const auto collectLOD = [&](RE::BSGeometry* geometry, RE::FormID owner)
+    { collect(geometry, owner, true, false); };
+    VisitGeometry(tes.lodLandRoot, 0, collectLOD);
+    VisitGeometry(tes.objLODWaterRoot, 0, collectLOD);
     // Visit known references first. Root-only walks can retain static geometry
     // without a reference owner, making the host-shell exclusion ineffective.
+    std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, RE::FormID>> detailRefs;
     tes.ForEachReferenceInRange(&player, settings.captureRadius,
                                 [&](RE::TESObjectREFR* ref)
                                 {
-                                    VisitGeometry(ref->Get3D(), ref->GetFormID(), collect);
+                                    auto* root = ref->Get3D();
+                                    auto* base = ref->GetBaseObject();
+                                    if (!root || !base || ref->IsDisabled() || ref->IsDeleted())
+                                    {
+                                        return RE::BSContainer::ForEachResult::kContinue;
+                                    }
+                                    const auto owner = ref->GetFormID();
+                                    const auto radius = root->worldBound.radius;
+                                    if (radius >= 256 && base->Is(RE::FormType::Static, RE::FormType::MovableStatic) &&
+                                        IsExteriorStructure(ModelName(base), radius))
+                                    {
+                                        if (structureRefs.insert(owner).second)
+                                        {
+                                            VisitGeometry(root, owner,
+                                                          [&](RE::BSGeometry* geometry, RE::FormID id)
+                                                          { collect(geometry, id, false, true); },
+                                                          GeometryVisibility::IncludeStructureBounds);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        detailRefs.emplace_back(root, owner);
+                                    }
                                     return RE::BSContainer::ForEachResult::kContinue;
                                 });
+    const auto collectDetail = [&](RE::BSGeometry* geometry, RE::FormID owner)
+    { collect(geometry, owner, false, false); };
+    for (const auto& [root, owner] : detailRefs)
+    {
+        VisitGeometry(root.get(), owner, collectDetail);
+    }
     // Add terrain and other unreferenced scene geometry without duplicating it.
-    VisitGeometry(tes.objRoot, 0, collect);
-    VisitGeometry(tes.lodLandRoot, 0, collect);
+    VisitGeometry(tes.objRoot, 0, collectDetail);
+    VisitGeometry(tes.lodLandRoot, 0, collectDetail);
     DiscoverShells(*fresh, player, tes, settings);
+    for (auto& draw : fresh->geometry)
+    {
+        // A window mesh alone does not represent the building's silhouette.
+        draw.structure &= !draw.windowCandidate;
+    }
+    const auto footprint = [&](const Draw& draw)
+    {
+        const float radius = SafeFloat(draw.radius, 0, 0, 1e6f);
+        return radius * radius / std::max(1.f, Distance2(draw.center, fresh->origin));
+    };
     std::sort(fresh->geometry.begin(), fresh->geometry.end(),
               [&](const Draw& a, const Draw& buffer)
               {
-                  if (!a.distant && !buffer.distant && a.windowCandidate != buffer.windowCandidate)
+                  if (!a.distant && !buffer.distant)
                   {
-                      return a.windowCandidate;
+                      if (a.windowCandidate != buffer.windowCandidate)
+                      {
+                          return a.windowCandidate;
+                      }
+                      if (a.landscape != buffer.landscape)
+                      {
+                          return a.landscape;
+                      }
+                      if (a.structure != buffer.structure)
+                      {
+                          return a.structure;
+                      }
+                      if (a.structure)
+                      {
+                          return footprint(a) > footprint(buffer);
+                      }
                   }
                   return CaptureBefore(a.distant, Distance2(a.center, fresh->origin), buffer.distant,
                                        Distance2(buffer.center, fresh->origin));
               });
 
-    result.candidates = fresh->geometry.size();
+    fresh->candidateDraws = fresh->geometry.size();
+    fresh->structureReferences = structureRefs.size();
+    if (settings.diagnostics)
+    {
+        fresh->missingStructures.reserve(structureRefs.size());
+        for (auto owner : structureRefs)
+        {
+            fresh->missingStructures.push_back({owner});
+        }
+        std::sort(fresh->missingStructures.begin(), fresh->missingStructures.end(),
+                  [](const auto& a, const auto& b) { return a.owner < b.owner; });
+    }
     RetainWithinBudget(*fresh, settings);
     result.snapshot = std::move(fresh);
     return result;

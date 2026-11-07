@@ -4,9 +4,17 @@
 
 namespace ws
 {
-// Render four spatial samples per display pixel every frame. No temporal
-// history, convergence delay, or previous-camera image is involved.
-inline constexpr unsigned exteriorSampleScale = 2;
+inline unsigned ExteriorSampleScale(unsigned width, unsigned height, unsigned requested)
+{
+    // A 2x target in each dimension quadruples color and depth storage.
+    constexpr unsigned maxDoubleDimension = 8192;
+    constexpr unsigned autoPixelLimit = 1920 * 1080;
+    if (requested == 1 || width > maxDoubleDimension || height > maxDoubleDimension)
+    {
+        return 1;
+    }
+    return requested == 2 || static_cast<unsigned long long>(width) * height <= autoPixelLimit ? 2 : 1;
+}
 inline Mat4 ShiftProjection(Mat4 matrix, float x, float y)
 {
     for (unsigned i = 0; i < 4; ++i)

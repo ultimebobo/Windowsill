@@ -108,7 +108,7 @@ void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawB
     const auto started = std::chrono::steady_clock::now();
     const Mat4 cameraView = params.view;
     params.view = pendingShadowView;
-    const Mat4 casterClip = pendingShadowView * pendingShadowFrame->portal;
+    const SphereFrustum casterFrustum(pendingShadowView * pendingShadowFrame->portal);
     D3D11_VIEWPORT shadowViewport{0, 0, float(shadowResolution), float(shadowResolution), 0, 1};
     gpu.context->RSSetViewports(1, &shadowViewport);
     gpu.context->OMSetRenderTargets(0, nullptr, pendingShadowDSV.Get());
@@ -120,7 +120,7 @@ void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawB
         [&](const Draw& draw)
         {
             if (draw.alphaBlend || draw.decal || !draw.billboards.empty() ||
-                !SphereVisible(casterClip, draw.center, draw.radius))
+                !casterFrustum.Visible(draw.center, draw.radius))
             {
                 return false;
             }

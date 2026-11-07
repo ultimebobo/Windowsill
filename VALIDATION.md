@@ -2,6 +2,22 @@
 
 Windowsill is experimental. Automated checks exercise isolated geometry and rendering behavior; they do not establish in-game visual quality or runtime compatibility.
 
+## 0.2.45 landmark coverage under capture pressure
+
+The Portable 0.2.44 run hit the 1,536 MiB retention limit in both city worldspaces. The first Windhelm snapshot retained 2,737 of 5,408 supported draws. The first Whiterun snapshot retained 2,430 of 8,243. The log did not identify which references survived in the final snapshot for either room.
+
+Vanilla exterior records put the two front sections of the Palace of the Kings about 5,500 units from Candlehearth's entrance. The Bannered Mare and Temple of Kynareth are about 3,800 units from Jorrvaskr's entrance. These are within the 30,000-unit capture radius. The installed Icy Windhelm replacement for `whpalace1.nif` uses a multi-bound node and ordinary static triangle shapes. Capture now traverses enabled structural references before detail, including culled root and multi-bound branches. Hidden meshes and inactive switch children stay excluded. The budget gives each structure a chance to retain a broad opaque surface before selecting additional detail.
+
+The Release build and all 13 native suites pass. A WARP resource-budget fixture retains two separate buildings and the terrain while a nearer building's additional draw and clutter exceed the remaining budget. The new `Exterior coverage` entry reports the exact snapshot used indoors. Live verification still needs the palace and Whiterun views after a fresh outdoor capture.
+
+## 0.2.44 dense exterior capture and SDR highlights
+
+The Portable MO2 run with the upscaler disabled reached Candlehearth Hall at 3440×1440. The first outdoor snapshot retained 1,111 of 5,408 supported draws at the 1,536 MiB limit. The first Candlehearth composite recorded 3,408 exterior draw groups across 44 pane draws and used a 6880×2880 exterior target. The user reported missing textures and a washed-out exterior with ENB active.
+
+Retention now prioritizes diffuse geometry and keeps normal maps for window aperture analysis. Scenery normal maps use the remaining budget, with geometric normals as the fallback. The renderer keeps the same culling planes and reuses them for each pane's scenery list. Automatic sampling at 3440×1440 now uses 3440×1440 targets, reducing the exterior color and depth allocation by about 170 MiB. An SDR shoulder preserves highlight detail for high-gain weather and image-space values.
+
+The Release build and all 13 native suites pass. The resource test checks that an oversized scenery normal map cannot crowd out diffuse-textured geometry. It also checks that a window's normal evidence is required and retained when it fits. The production shader test distinguishes two overbright neutral values that previously both clipped to white. Live comparison in Portable still needs matched shots and frame times with ENB active and the upscaler disabled.
+
 ## 0.2.43 tinted glass and broad dark framing
 
 The reported College session (`0001380E`) uses the shared Winterhold window textures: blue glass falls between the old neutral and saturated selectors, while some neutral dark framing passes them. The shader reproduced this locally. Warm grain rejection also incorrectly treats frosted yellow glass as wood. Automatic detection now accepts smooth near-planar panes continuously across saturation. Warm grain can qualify as frosting when its normal covariance shows small variations in both tangent directions over a nine-texel footprint. This footprint avoids mistaking an individual compressed normal block for a material-wide direction. Flattened wood and effectively one-directional bevels remain opaque.

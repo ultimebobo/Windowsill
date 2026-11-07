@@ -133,33 +133,50 @@ inline Mat4 ExteriorDepthProjection(Mat4 view, float nearPlane)
     view.m[2][3] = nearPlane;
     return view;
 }
-inline bool SphereVisible(const Mat4& clip, Vec3 p, float radius)
+class SphereFrustum
 {
-    for (int plane = 0; plane < 6; ++plane)
+  public:
+    explicit SphereFrustum(const Mat4& clip)
     {
-        float v[4]{};
-        for (int i = 0; i < 4; ++i)
+        for (unsigned plane = 0; plane < planes.size(); ++plane)
         {
-            if (plane < 4)
+            auto& v = planes[plane];
+            for (unsigned i = 0; i < 4; ++i)
             {
-                v[i] = clip.m[3][i] + ((plane & 1) ? -1.0f : 1.0f) * clip.m[plane / 2][i];
+                if (plane < 4)
+                {
+                    v[i] = clip.m[3][i] + ((plane & 1) ? -1.0f : 1.0f) * clip.m[plane / 2][i];
+                }
+                else if (plane == 4)
+                {
+                    v[i] = clip.m[2][i];
+                }
+                else
+                {
+                    v[i] = clip.m[3][i] - clip.m[2][i];
+                }
             }
-            else if (plane == 4)
-            {
-                v[i] = clip.m[2][i];
-            }
-            else
-            {
-                v[i] = clip.m[3][i] - clip.m[2][i];
-            }
-        }
-        const float length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        if (v[0] * p.x + v[1] * p.y + v[2] * p.z + v[3] < -radius * length)
-        {
-            return false;
+            v[4] = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         }
     }
-    return true;
+    bool Visible(Vec3 p, float radius) const
+    {
+        for (const auto& v : planes)
+        {
+            if (v[0] * p.x + v[1] * p.y + v[2] * p.z + v[3] < -radius * v[4])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+  private:
+    std::array<std::array<float, 5>, 6> planes{};
+};
+inline bool SphereVisible(const Mat4& clip, Vec3 p, float radius)
+{
+    return SphereFrustum(clip).Visible(p, radius);
 }
 // Skyrim door Z angles rotate clockwise about Z. Opposing door faces need a half turn.
 // This maps outdoor geometry into the interior coordinate system.

@@ -256,7 +256,7 @@ bool RenderDevice::CreatePipelineStates()
     }
     return true;
 }
-bool RenderDevice::Resize(IDXGISwapChain* swap)
+bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
 {
     ComPtr<ID3D11Texture2D> back;
     if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&back))))
@@ -284,8 +284,9 @@ bool RenderDevice::Resize(IDXGISwapChain* swap)
     depthTexture.Reset();
     width = desc.Width;
     height = desc.Height;
-    sceneWidth = width * exteriorSampleScale;
-    sceneHeight = height * exteriorSampleScale;
+    const unsigned scale = ExteriorSampleScale(width, height, sampleScale);
+    sceneWidth = width * scale;
+    sceneHeight = height * scale;
     desc.Width = sceneWidth;
     desc.Height = sceneHeight;
     desc.MipLevels = 1;
@@ -342,9 +343,8 @@ bool RenderDevice::Resize(IDXGISwapChain* swap)
     {
         return false;
     }
-    spdlog::info("Window presentation: {} x {}; exterior: {} x {} (four spatial samples per pixel; no "
-                 "temporal history)",
-                 width, height, sceneWidth, sceneHeight);
+    spdlog::info("Window presentation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)",
+                 width, height, sceneWidth, sceneHeight, scale * scale);
     return true;
 }
 } // namespace ws

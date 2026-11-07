@@ -43,6 +43,15 @@ void ShaderFixture::CheckLighting()
     params.ambient = {.01f, .01f, .01f, 0};
     auto nightScene = DrawLitScene();
     Require(nightScene[0] <= 3, "Night lighting retained a daylight floor");
+
+    params.ambient = {.45f, .45f, .45f, 0};
+    params.imageSpace.w = 3;
+    const auto bright = DrawLitScene();
+    params.ambient = {.75f, .75f, .75f, 0};
+    const auto brighter = DrawLitScene();
+    Require(bright[0] > 220 && brighter[0] < 255 && brighter[0] > bright[0] + 6 &&
+                bright[0] == bright[1] && bright[1] == bright[2],
+            "high exposure clipped distinct neutral texture values to the same white");
 }
 
 void ShaderFixture::CheckShadowFiltering()

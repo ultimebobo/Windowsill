@@ -275,6 +275,12 @@ void CheckCaptureOrder()
     Require(!(!candidates[0].distant || !candidates[1].distant || candidates[0].distance != 50000 ||
               candidates[2].distance != 1),
             "Loaded skyline lost priority under a capped draw budget");
+    Require(ws::IsExteriorStructure("architecture/example/house.nif", 400) &&
+                ws::IsExteriorStructure("meshes/dungeons/example/tower.nif", 600) &&
+                ws::IsExteriorStructure("custom/large-mod-asset.nif", 1000) &&
+                !ws::IsExteriorStructure("meshes/lod/city-proxy.nif", 2000) &&
+                !ws::IsExteriorStructure("architecture/example/bench.nif", 80),
+            "structural coverage did not distinguish buildings, custom landmarks and small clutter");
 }
 
 void CheckGeometryTypes()

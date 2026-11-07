@@ -1,5 +1,6 @@
 #pragma once
 #include "core/AssetPath.h"
+#include <string_view>
 
 namespace ws
 {
@@ -33,6 +34,21 @@ inline bool IsObjectLODProxy(bool objectLOD, bool landscape, std::string texture
 inline bool CaptureBefore(bool distantA, float distanceA, bool distantB, float distanceB)
 {
     return distantA != distantB ? distantA : distanceA < distanceB;
+}
+// Called for static references. Large custom statics can form landmarks even
+// when the mod installs their models outside the standard architecture folders.
+inline bool IsExteriorStructure(std::string_view model, float radius)
+{
+    if (model.starts_with("meshes/"))
+    {
+        model.remove_prefix(7);
+    }
+    if (model.starts_with("lod/") || model.find("/lod/") != std::string_view::npos)
+    {
+        return false;
+    }
+    return radius >= 768 ||
+           (radius >= 256 && (model.starts_with("architecture/") || model.starts_with("dungeons/")));
 }
 // BSGeometry::Type is an ordinal discriminator, even though CommonLib exposes
 // it through EnumSet. Bit tests confuse static kTriShape (3) with instanced (10).

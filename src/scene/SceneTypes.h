@@ -13,6 +13,7 @@ struct Draw
     // Keep engine texture owners alive as well as our independent D3D views.
     // Declared first so views are released before the last NiSourceTexture owner.
     std::vector<RE::NiPointer<RE::NiSourceTexture>> textureOwners;
+    RE::NiPointer<RE::NiSourceTexture> normalOwner;
     ComPtr<ID3D11Buffer> vertices, indices;
     ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise;
     std::vector<IndexRange> ranges;
@@ -22,7 +23,7 @@ struct Draw
     std::uint64_t descriptor{};
     unsigned stride{}, uvOffset{}, colorOffset{}, normalOffset{}, count{}, aperture{UINT_MAX}, clampMode{3};
     bool fullPrecision{}, hasUV{}, hasColor{}, hasVertexNormal{}, diffuseSRGB{}, distant{}, objectLODProxy{},
-        landscape{}, alphaBlend{}, decal{}, autoAperture{}, windowCandidate{};
+        landscape{}, alphaBlend{}, decal{}, autoAperture{}, windowCandidate{}, structure{};
     Float4 uvTransform{1, 1, 0, 0};
     Float4 surface{-1, 4, 1, 0};
     Float4 effect{}; // effect shader, palette color, palette alpha, color scale
@@ -60,6 +61,14 @@ struct Snapshot
     float hour{12};
     Environment environment;
     std::uint64_t retainedBytes{};
+    unsigned omittedNormalMaps{};
+    size_t candidateDraws{}, structureReferences{}, supportedStructures{}, retainedStructures{};
+    struct MissingStructure
+    {
+        RE::FormID owner{};
+        bool hadCandidate{};
+    };
+    std::vector<MissingStructure> missingStructures;
     double animationTime{};
 };
 struct Frame

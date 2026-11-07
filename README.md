@@ -2,6 +2,10 @@
 
 Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
 
+Version 0.2.45 gives loaded buildings and other large statics a chance to retain their main surfaces before nearby detail fills the capture budget. Restart Skyrim and capture outdoors again after installing. The `Exterior coverage` line describes the snapshot actually used for the room.
+
+Version 0.2.44 prioritizes diffuse-textured scenery under memory pressure, preserves highlight detail with high-gain weather settings, and defaults to native-resolution exterior targets above 1080p. Restart Skyrim and capture outdoors again after installing.
+
 Version 0.2.43 improves automatic apertures for muted tinted glass, frosted warm glass and broad dark framing. Detection uses loaded diffuse and normal textures without location or asset-name exceptions. Existing general profiles still take precedence in mode 1: use `AutoApertures=2` to detect additional atlas regions used by custom meshes, including Birna's front windows in The Great City of Winterhold. Restart Skyrim and recapture outdoors after installing; in-game visual confirmation remains pending.
 
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
@@ -16,7 +20,7 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 - Palette-colored fire/effect surfaces with captured UV, opacity and intensity animation curves, camera-facing flame cards, authored alpha/additive blending, and exclusion of heat-distortion and unsupported fade-dependent surfaces from color rendering.
 - Landscape LOD normal decoding and available terrain noise detail.
 - An independent reversed floating-point exterior depth range, preserving closely spaced distant surfaces and scenery beyond the room camera's far plane.
-- Stable presentation projection, jitter-corrected room-depth sampling, and four-sample spatial antialiasing from the first frame, including during camera motion.
+- Stable presentation projection, jitter-corrected room-depth sampling, and optional four-sample spatial antialiasing during camera motion.
 - Light-space receiver-plane shadow filtering and source-flagged decal layering, avoiding camera-dependent shadow-bias dropouts and coplanar overlay depth conflicts.
 - Configurable capture budgets, material filters, and diagnostic views.
 
@@ -55,6 +59,7 @@ Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim. The [shipped configuratio
 | `GlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass |
 | `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
 | `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |
+| `ExteriorSampleScale` | `0`: automatic by output size (default); `1`: native; `2`: double each dimension when supported |
 | `IncludeTextures`, `ExcludeTextures` | Filter candidate window materials |
 | `AutoApertures` | `1`: detect unprofiled windows; `2`: also regenerate general profiles from textures; `0`: profiles only |
 | `YawCorrectionDegrees`, `InteriorScale` | Calibrate entrance orientation and fallback scale; paired apertures set their own scale |
@@ -81,7 +86,7 @@ Version 0.2.18 adds the shared Solitude `SWindow03` glass layout used in the Blu
 
 `GlassTint=0.65` additionally filters the exterior with the source texture's color. Its range is `0` (no filter) to `1` (full source-color filtering). `GlassTransmission` controls transmitted brightness independently of the retained glass layer. Texture alpha remains a material mask; detected or profiled apertures define where glass can transmit.
 
-`MaxRetainedMiB` controls the amount of retained scenery, not texture resolution. Capture preserves the visible sections of segmented object LOD and the selected mesh LOD range, so hidden low-detail surfaces do not cover detailed scenery. The high-detail defaults retain up to 1,536 MiB and 12,000 draws within 30,000 units for local geometry. Capture reserves up to a quarter of the memory/draw budget for the loaded skyline, then keeps nearby detailed scenery, then fills spare capacity with remaining LOD. The log reports supported candidates, retained/dropped draws, resource use, and hidden triangles omitted from capture. Distant scenery still uses the detail Skyrim has loaded; increasing the retention budget cannot add detail to those source assets.
+`MaxRetainedMiB` limits the retained scenery resources. Capture preserves visible object LOD segments and the selected mesh LOD range. The defaults retain up to 1,536 MiB and 12,000 draws within 30,000 units for local geometry. After the skyline reservation, window correspondence and local terrain take priority. Capture then gives each supported large static reference a chance to retain a broad opaque surface before filling in more structural surfaces and clutter. It preserves diffuse textures and keeps scenery normal maps when they fit, using geometric normals for the remaining draws. `Diagnostics=1` logs enabled structure references whose main surfaces are absent from the snapshot used for the room. Distant scenery uses the detail Skyrim has loaded.
 
 To inspect a saved snapshot from a source checkout, run `node tools/window-mapping-report.mjs <path-to-JSON>`. The report lists floor crossings, facing errors and the chosen sources. Snapshots contain numeric geometry summaries, not game meshes or texture pixels.
 
@@ -138,7 +143,7 @@ Manual profiles assume their authored UV layout; texture-based masks follow the 
 
 - The exterior is retained static geometry, not a continuously loaded outdoor scene. Actors, animated water, grass, moving-object shadows, full terrain blending, and unloaded scenery are not reproduced. Retained static scenery does cast time-varying directional shadows.
 - Sky, nocturnal light direction, weather effects, and reflections are approximations. Frozen in-progress weather blends can finish locally; subsequent random weather selection still depends on the engine. Live exterior/interior comparisons remain unverified.
-- Composition runs at presentation time, outside Skyrim's normal temporal antialiasing and postprocessing pipeline. The exterior uses four spatial samples per display pixel and a stable camera projection, with no temporal history or settling period. This adds GPU work and about 170 MiB of target memory at 3440×1440. Exposure matching, renderer-specific scaling, and overlays need further work.
+- Composition runs at presentation time, outside Skyrim's temporal antialiasing and postprocessing. It uses a stable projection. Automatic sampling uses four spatial samples per pixel at up to 2,073,600 output pixels and native resolution for larger outputs. At 3440×1440, doubling the exterior dimensions adds about 170 MiB to the color and depth targets. Exposure matching and renderer-specific composition still need live validation.
 - Window-centered matching compensates for floorplan offsets, but correspondence and host identification remain heuristic; some layouts can still pair incorrectly or retain the original glass. Retained scenery remains two-sided. Building-bound proxy clipping and localized aperture reveals remove identified shell backing; inaccurate bounds or other captured obstructions can still affect the view.
 - Supported fire/effect meshes retain their textures and geometry. Rotate-about-up and face-center billboards follow the current mapped camera; other billboard modes retain their captured pose. Supported material float controllers animate UVs, alpha and intensity; other controllers, particle emitters, mesh deformation and effect lighting are not reproduced. Heat-haze distortion volumes and effect materials with angle-falloff or soft-effect flags are omitted. This also removes affected smoke and glow layers until their fades can be reproduced. Camera-facing surfaces do not cast retained-scenery shadows.
 - Special glass shaders and complex PBR materials are unsupported. Captured resource quality and configured budgets limit visible detail.

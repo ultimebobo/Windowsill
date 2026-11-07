@@ -27,7 +27,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     {
         return;
     }
-    if (!gpu.Resize(swap))
+    if (!gpu.Resize(swap, settings.exteriorSampleScale))
     {
         return;
     }
@@ -59,10 +59,11 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
         return;
     }
     const auto baseline = state.params;
+    const SphereFrustum roomFrustum(baseline.view);
     state.visiblePanes.clear();
     for (const auto& window : windows)
     {
-        if (!SphereVisible(baseline.view, window.pane.center, window.pane.radius))
+        if (!roomFrustum.Visible(window.pane.center, window.pane.radius))
         {
             continue;
         }
@@ -341,14 +342,6 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
     gpu.context->PSSetShaderResources(2, 1, &gameDepth);
     auto renderDraw = [&](const Draw& draw)
     {
-        if (!draw.owner)
-        {
-            ++state.unowned;
-        }
-        if (!SphereVisible(state.exteriorClip, draw.center, draw.radius))
-        {
-            return;
-        }
         gpu.context->RSSetState(draw.decal ? gpu.decalWindowRaster.Get() : gpu.windowRaster.Get());
         state.params.hostClipping.x =
             ClipHostProxy(draw.objectLODProxy, frame.hostVolume.valid) ? 1.0f : 0.0f;
@@ -378,15 +371,20 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
             state.decalDraws += draw.decal;
         }
     };
-    std::vector<const Draw*> transparent, decals;
+    const SphereFrustum frustum(state.exteriorClip);
+    const Vec3 eye{state.params.camera.x, state.params.camera.y, state.params.camera.z};
+    std::vector<std::pair<float, const Draw*>> transparent;
+    std::vector<const Draw*> decals;
     for (const auto& draw : frame.exterior->geometry)
     {
+        if (!frustum.Visible(draw.center, draw.radius))
+        {
+            continue;
+        }
+        state.unowned += draw.owner == 0;
         if (draw.alphaBlend)
         {
-            if (SphereVisible(state.exteriorClip, draw.center, draw.radius))
-            {
-                transparent.push_back(&draw);
-            }
+            transparent.emplace_back(Distance2(Transform(state.portal, draw.center), eye), &draw);
         }
         else if (draw.decal)
         {
@@ -404,16 +402,11 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
     {
         renderDraw(*draw);
     }
-    const Vec3 eye{state.params.camera.x, state.params.camera.y, state.params.camera.z};
     std::stable_sort(transparent.begin(), transparent.end(),
-                     [&](const Draw* a, const Draw* b)
-                     {
-                         return Distance2(Transform(state.portal, a->center), eye) >
-                                Distance2(Transform(state.portal, b->center), eye);
-                     });
-    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
-    for (const auto* draw : transparent)
+                     [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& visible : transparent)
     {
+        const auto* draw = visible.second;
         if (!bindings.BlendSurface(*draw))
         {
             continue;

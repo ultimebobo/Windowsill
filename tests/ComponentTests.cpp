@@ -122,6 +122,58 @@ void CheckRetention(ID3D11Device& device)
     spare.geometry = {draw, draw, draw};
     RetainWithinBudget(spare, settings);
     Require(spare.geometry.size() == 3, "spare capacity was not filled with remaining skyline");
+
+    D3D11_TEXTURE2D_DESC normalDesc{};
+    normalDesc.Width = normalDesc.Height = 512;
+    normalDesc.MipLevels = normalDesc.ArraySize = normalDesc.SampleDesc.Count = 1;
+    normalDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    normalDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> normal;
+    RequireD3D(device.CreateTexture2D(&normalDesc, nullptr, &normal));
+    RequireD3D(device.CreateShaderResourceView(normal.Get(), nullptr, draw.normal.ReleaseAndGetAddressOf()));
+    draw.distant = false;
+    Snapshot crowded;
+    crowded.geometry = {draw, MakeDraw(device)};
+    RetainWithinBudget(crowded, settings);
+    Require(crowded.geometry.size() == 2 && crowded.omittedNormalMaps == 1 &&
+                !crowded.geometry.front().normal && crowded.geometry.front().diffuse,
+            "normal-map memory displaced diffuse scenery");
+
+    draw.windowCandidate = true;
+    Snapshot glass;
+    glass.geometry = {draw};
+    RetainWithinBudget(glass, settings);
+    Require(glass.geometry.empty(), "exterior glass was captured without its required aperture inputs");
+    settings.maxRetainedMiB = 2;
+    Snapshot roomy;
+    roomy.geometry = {draw};
+    RetainWithinBudget(roomy, settings);
+    Require(roomy.geometry.size() == 1 && roomy.geometry.front().normal,
+            "normal evidence was lost even when it fit the budget");
+
+    settings.maxRetainedMiB = 1;
+    settings.maxDraws = 8;
+    auto nearby = MakeDraw(device);
+    nearby.owner = 20;
+    nearby.structure = true;
+    nearby.vertices = MakeBuffer(device, 400 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto extraNearby = nearby;
+    extraNearby.vertices = MakeBuffer(device, 400 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto landmark = MakeDraw(device);
+    landmark.owner = 21;
+    landmark.structure = true;
+    landmark.vertices = MakeBuffer(device, 400 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto terrain = MakeDraw(device);
+    terrain.landscape = true;
+    terrain.vertices = MakeBuffer(device, 128 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto clutter = MakeDraw(device);
+    clutter.vertices = MakeBuffer(device, 128 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    Snapshot city;
+    city.geometry = {clutter, terrain, nearby, extraNearby, landmark};
+    RetainWithinBudget(city, settings);
+    Require(city.geometry.size() == 3 && city.geometry[0].landscape && city.geometry[1].owner == 20 &&
+                city.geometry[2].owner == 21 && city.supportedStructures == 2 && city.retainedStructures == 2,
+            "one nearby building and its clutter starved another landmark of coverage");
 }
 void CheckBindings(RenderDevice& gpu, const Config& settings)
 {

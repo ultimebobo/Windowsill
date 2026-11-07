@@ -106,11 +106,20 @@ void CheckStableProjection()
               StablePresentationProjection(Mat4{}, -1, 1, -1, 1, ignored)),
             "Invalid camera/frustum was accepted");
 }
+void CheckExteriorSampleScale()
+{
+    Require(ExteriorSampleScale(1920, 1080, 0) == 2 && ExteriorSampleScale(3440, 1440, 0) == 1,
+            "automatic sampling exceeded the 1080p supersampling budget");
+    Require(ExteriorSampleScale(1920, 1080, 1) == 1 && ExteriorSampleScale(3440, 1440, 2) == 2 &&
+                ExteriorSampleScale(9000, 1440, 2) == 1,
+            "sampling overrides ignored user choice or the maximum texture dimensions");
+}
 } // namespace
 int main()
 {
     return test::Run({{"portal mapping", CheckPortalMapping},
                       {"frustum clipping", CheckFrustum},
                       {"independent exterior depth", CheckExteriorDepth},
-                      {"stable projection", CheckStableProjection}});
+                      {"stable projection", CheckStableProjection},
+                      {"exterior sample scale", CheckExteriorSampleScale}});
 }

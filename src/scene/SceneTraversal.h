@@ -1,6 +1,7 @@
 #pragma once
 #include "scene/SceneTypes.h"
 #include "core/AssetPath.h"
+#include <RE/N/NiSwitchNode.h>
 
 namespace ws
 {
@@ -65,15 +66,21 @@ inline std::string TextureName(RE::BSGeometry* geometry)
 enum class GeometryVisibility
 {
     RespectCulling,
+    IncludeStructureBounds,
     IncludeCulled
 };
 namespace detail
 {
 template <class F>
 void VisitGeometryAtDepth(RE::NiAVObject* object, RE::FormID owner, F&& visitor, unsigned depth,
-                          bool includeCulled)
+                          GeometryVisibility visibility)
 {
-    if (!object || depth > 80 || (!includeCulled && object->GetAppCulled()))
+    if (!object || depth > 80)
+    {
+        return;
+    }
+    if (object->GetAppCulled() && visibility != GeometryVisibility::IncludeCulled &&
+        !(visibility == GeometryVisibility::IncludeStructureBounds && (depth == 0 || object->AsMultiBoundNode())))
     {
         return;
     }
@@ -96,9 +103,21 @@ void VisitGeometryAtDepth(RE::NiAVObject* object, RE::FormID owner, F&& visitor,
     }
     if (auto* node = object->AsNode())
     {
-        for (auto& child : node->GetChildren())
+        auto& children = node->GetChildren();
+        if (visibility == GeometryVisibility::IncludeStructureBounds)
         {
-            VisitGeometryAtDepth(child.get(), owner, visitor, depth + 1, includeCulled);
+            if (const auto* selection = object->AsSwitchNode())
+            {
+                if (selection->index >= 0 && static_cast<unsigned>(selection->index) < children.capacity())
+                {
+                    VisitGeometryAtDepth(children[selection->index].get(), owner, visitor, depth + 1, visibility);
+                }
+                return;
+            }
+        }
+        for (auto& child : children)
+        {
+            VisitGeometryAtDepth(child.get(), owner, visitor, depth + 1, visibility);
         }
     }
 }
@@ -107,6 +126,6 @@ template <class Visitor>
 void VisitGeometry(RE::NiAVObject* object, RE::FormID owner, Visitor&& visitor,
                    GeometryVisibility visibility = GeometryVisibility::RespectCulling)
 {
-    detail::VisitGeometryAtDepth(object, owner, visitor, 0, visibility == GeometryVisibility::IncludeCulled);
+    detail::VisitGeometryAtDepth(object, owner, visitor, 0, visibility);
 }
 } // namespace ws

@@ -111,7 +111,7 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
         Status("exterior worldspace unavailable");
         return;
     }
-    if (!captured.candidates)
+    if (!fresh->candidateDraws)
     {
         Status(fmt::format("exterior {:08X}: no supported GPU geometry ({} entrances)", cell.GetFormID(),
                            fresh->doors.size()));
@@ -126,17 +126,17 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
     {
         LogTextureDiagnostics(*fresh);
     }
-    const auto candidates = captured.candidates;
+    const auto candidates = fresh->candidateDraws;
     const auto& selection = captured.selection;
-    if (!snapshot || settings.diagnostics)
+    if (!snapshot || snapshot->worldspace != fresh->worldspace || settings.diagnostics)
     {
         spdlog::info("Exterior snapshot: {} of {} supported draws ({} distant LOD), {} entrances, {:.1f}/{} "
-                     "MiB retained; {} draws dropped by resource/draw budgets",
+                     "MiB retained; {} draws dropped by resource/draw budgets; {} draws use geometric normals",
                      fresh->geometry.size(), candidates,
                      std::count_if(fresh->geometry.begin(), fresh->geometry.end(),
                                    [](const Draw& d) { return d.distant; }),
                      fresh->doors.size(), fresh->retainedBytes / (1024.0 * 1024.0), settings.maxRetainedMiB,
-                     candidates - fresh->geometry.size());
+                     candidates - fresh->geometry.size(), fresh->omittedNormalMaps);
         spdlog::info(
             "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
             selection.segmented, selection.meshLOD, selection.hiddenTriangles);
@@ -199,6 +199,18 @@ void Scene::RefreshPanes(RE::PlayerCharacter& player, RE::TESObjectCELL& cell, c
     {
         spdlog::info("Interior {:08X}: {} qualifying panes; exterior entrance {:08X}, shell {:08X}",
                      currentCell, panes.size(), link.exterior, link.host);
+        spdlog::info("Exterior coverage for {:08X}: {} of {} draws, {} of {} supported structures retained "
+                     "({} enabled structure references with loaded roots)",
+                     currentCell, snapshot->geometry.size(), snapshot->candidateDraws,
+                     snapshot->retainedStructures, snapshot->supportedStructures, snapshot->structureReferences);
+        for (const auto& structure : snapshot->missingStructures)
+        {
+            auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(structure.owner);
+            auto* base = reference ? reference->GetBaseObject() : nullptr;
+            spdlog::info("Exterior structure absent: {:08X} {} ({})", structure.owner,
+                         base ? ModelName(base) : "",
+                         structure.hadCandidate ? "capture budget" : "no eligible broad opaque draw");
+        }
     }
     Status(fmt::format("interior {:08X}: {} panes, {} window textures, {} unsupported shapes, {} without "
                        "usable aperture inputs",

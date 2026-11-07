@@ -97,7 +97,7 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                         }
                         else if (snapshot.geometry.size() < settings.maxDraws * 4)
                         {
-                            if (auto draw = CaptureGeometry(geometry, ref->GetFormID()))
+                            if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior))
                             {
                                 draw->windowCandidate = true;
                                 draw->model = model;
@@ -246,7 +246,7 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, RE::PlayerCharacter& player
                     if (selected.candidate)
                     {
                         ++windowTextures;
-                        if (auto draw = CaptureGeometry(geometry, owner))
+                        if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass))
                         {
                             draw->model = model;
                             draw->aperture = selected.aperture;

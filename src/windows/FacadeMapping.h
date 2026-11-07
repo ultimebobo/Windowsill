@@ -3,6 +3,7 @@
 #include "windows/WindowCircles.h"
 #include "geometry/HostGeometry.h"
 #include <optional>
+#include <set>
 
 namespace ws
 {
@@ -714,6 +715,111 @@ inline bool FirstDoorwayFacade(const WindowRow& row, const std::vector<WindowRow
     }
     return true;
 }
+// A row flanking the door can identify its courtyard plane from a single
+// exterior opening, even when that opening is offset from the doorway ray.
+inline int SparseCourtyardWall(const WindowRow& source, const WindowRow& assigned,
+                              const std::vector<WindowRow>& outside, Vec3 entrance)
+{
+    const Vec3 right{-source.normal.y, source.normal.x, 0};
+    const float door = WindowDot(entrance, right);
+    if (source.openings.size() < 2 || door < source.low || door > source.high ||
+        std::abs(WindowDot(source.center - entrance, source.normal)) > source.height ||
+        std::abs(source.center.z - entrance.z) > source.height)
+    {
+        return -1;
+    }
+    int wall = -1;
+    float nearest = WindowDot(assigned.center - entrance, source.normal) - .1f * source.height;
+    for (size_t j = 0; j < outside.size(); ++j)
+    {
+        const auto& target = outside[j];
+        if (target.floor != source.floor || target.openings.size() != 1 ||
+            WindowDot(source.normal, target.normal) < .996f)
+        {
+            continue;
+        }
+        const float depth = WindowDot(target.center - entrance, source.normal);
+        const float position = WindowDot(target.center, right);
+        const float halfWidth = (target.high - target.low) * .5f;
+        if (depth >= -.1f * target.height && depth <= 2 * target.height && depth < nearest &&
+            position + halfWidth >= source.low && position - halfWidth <= source.high)
+        {
+            wall = static_cast<int>(j);
+            nearest = depth;
+        }
+    }
+    return wall;
+}
+// Recover an isolated chamfered pane when doorway alignment puts it entirely
+// beyond a nearby exterior plane. Keep the tighter facing rule for row matches.
+inline void RefineAngledEntranceOpenings(const std::vector<WindowOpening>& raw,
+                                        const WindowMatchReport& report, Vec3 entrance,
+                                        std::vector<WindowPlacement>& placements)
+{
+    std::set<int> used;
+    for (const auto& placement : placements)
+    {
+        if (placement.matched)
+        {
+            used.insert(placement.exterior);
+        }
+    }
+    for (size_t i = 0; i < report.interiorRows.size(); ++i)
+    {
+        const auto& row = report.interiorRows[i];
+        if (row.openings.size() != 1 || Distance2(row.center, entrance) > 9 * row.height * row.height)
+        {
+            continue;
+        }
+        const auto index = row.openings.front();
+        const auto& opening = report.interiorOpenings[index];
+        if (placements[opening.pieces.front()].exteriorRow >= 0)
+        {
+            continue;
+        }
+        const auto& source = raw[index].surface;
+        const Vec3 right{-row.normal.y, row.normal.x, 0};
+        int targetRow = -1;
+        float nearest = source.height * source.height;
+        for (size_t j = 0; j < report.exteriorRows.size(); ++j)
+        {
+            const auto& target = report.exteriorRows[j];
+            const float facing = WindowDot(row.normal, target.normal);
+            if (target.floor != row.floor || target.openings.size() != 1 || facing < .866f ||
+                facing >= .985f || Distance2(target.center, entrance) > 9 * target.height * target.height)
+            {
+                continue;
+            }
+            const auto& other = report.exteriorOpenings[target.openings.front()];
+            const auto delta = source.center - other.surface.center;
+            const float distance = WindowDot(delta, delta);
+            const float halfDepth = .5f * source.width * std::abs(WindowDot(right, target.normal));
+            if (distance < nearest && WindowDot(delta, target.normal) > halfDepth &&
+                !used.contains(static_cast<int>(other.pieces.front())))
+            {
+                nearest = distance;
+                targetRow = static_cast<int>(j);
+            }
+        }
+        if (targetRow >= 0)
+        {
+            const auto& target = report.exteriorRows[targetRow];
+            const auto& other = report.exteriorOpenings[target.openings.front()];
+            const int counterpart = static_cast<int>(other.pieces.front());
+            used.insert(counterpart);
+            const auto& original = opening.surface;
+            const auto& destination = other.surface;
+            const auto portal = UprightWindowPortal(
+                original.center, destination.center, {-original.normal.x, -original.normal.y, 0},
+                destination.normal, WindowOpeningScale(original, destination));
+            for (const auto piece : opening.pieces)
+            {
+                placements[piece] = {portal, counterpart, true, true, false, static_cast<int>(i),
+                                     targetRow, row.floor, target.floor, nearest / (source.height * source.height)};
+            }
+        }
+    }
+}
 // Doorway-local evidence is resolved before the global layout competes for
 // those openings. Working rows retain their original descriptors and spans.
 inline void RefineEntranceWindows(const std::vector<WindowOpening>& raw, std::vector<WindowRow>& a,
@@ -1184,10 +1290,37 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
                 }
             }
         }
+        const int courtyardRow = entrance && targetRow >= 0
+                                     ? SparseCourtyardWall(a[i], b[targetRow], report.exteriorRows, *entrance)
+                                     : -1;
         const WindowRow* target = targetRow >= 0 ? &b[targetRow] : nullptr;
         if (target)
         {
             report.rowCosts[i] = costs[i * columns + targetRow];
+        }
+        if (courtyardRow >= 0)
+        {
+            const auto& wall = report.exteriorRows[courtyardRow];
+            // The measured opening supplies a plane and height. Keep each
+            // estimated view at its own lateral position on that plane.
+            for (const auto index : a[i].openings)
+            {
+                const auto& opening = report.interiorOpenings[index];
+                const auto& original = opening.surface;
+                const auto center = raw[index].surface.center;
+                const float depth = WindowDot(wall.center - center, wall.normal);
+                const Vec3 destination{center.x + depth * wall.normal.x, center.y + depth * wall.normal.y,
+                                       wall.center.z};
+                const auto portal = UprightWindowPortal(original.center, destination,
+                                                        {-original.normal.x, -original.normal.y, 0},
+                                                        wall.normal, original.height / wall.height);
+                for (const auto piece : opening.pieces)
+                {
+                    placements[piece] = {portal, -1, true, false, true, static_cast<int>(i),
+                                         courtyardRow, a[i].floor, wall.floor, costs[i * columns + courtyardRow]};
+                }
+            }
+            continue;
         }
         WindowSequenceMatch sequence;
         sequence.matches.assign(a[i].openings.size(), -1);
@@ -1344,6 +1477,10 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
                 p.cost = report.rowCosts[i];
             }
         }
+    }
+    if (entrance)
+    {
+        RefineAngledEntranceOpenings(raw, report, *entrance, placements);
     }
     for (size_t c = 0; c < circles.size(); ++c)
     {

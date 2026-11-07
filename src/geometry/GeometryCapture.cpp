@@ -173,7 +173,7 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
     }
     return curves;
 }
-bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, SelectionStats* selection)
+bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, SelectionStats* selection)
 {
     auto& data = geometry->GetGeometryRuntimeData();
     auto* property = data.shaderProperty.get();
@@ -249,9 +249,14 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, SelectionStats* selec
     }
     if (lightingMaterial)
     {
-        draw.normal = TextureView(lightingMaterial->normalTexture.get(), draw);
+        draw.normal = TextureView(lightingMaterial->normalTexture.get());
+        if (draw.normal)
+        {
+            draw.normalOwner = lightingMaterial->normalTexture;
+        }
     }
-    if (lightingMaterial && lightingMaterial->GetFeature() == RE::BSShaderMaterial::Feature::kEnvironmentMap)
+    if (use == GeometryUse::InteriorGlass && lightingMaterial &&
+        lightingMaterial->GetFeature() == RE::BSShaderMaterial::Feature::kEnvironmentMap)
     {
         draw.environment =
             TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(), draw,
@@ -270,7 +275,10 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, SelectionStats* selec
         SafeFloat(lightingMaterial ? lightingMaterial->materialAlpha : effect->baseColor.alpha, 1, 0, 1);
     if (effect)
     {
-        draw.palette = TextureView(effect->greyscaleTexture.get(), draw);
+        if (property->flags.any(Flag::kGrayscaleToPaletteColor, Flag::kGrayscaleToPaletteAlpha))
+        {
+            draw.palette = TextureView(effect->greyscaleTexture.get(), draw);
+        }
         draw.effect = {1, property->flags.any(Flag::kGrayscaleToPaletteColor) && draw.palette ? 1.f : 0.f,
                        property->flags.any(Flag::kGrayscaleToPaletteAlpha) && draw.palette ? 1.f : 0.f,
                        SafeFloat(effect->baseColorScale, 1, 0, 100)};
@@ -425,7 +433,8 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
 }
 } // namespace
 
-std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, SelectionStats* selection)
+std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, GeometryUse use,
+                                    SelectionStats* selection)
 {
     using VertexAttribute = RE::BSGraphics::Vertex;
     auto& data = geometry->GetGeometryRuntimeData();
@@ -449,7 +458,7 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     Draw draw;
     draw.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
     draw.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
-    if (!CaptureMaterial(geometry, draw, selection) || !CaptureVertexLayout(triangles, descriptor, draw) ||
+    if (!CaptureMaterial(geometry, draw, use, selection) || !CaptureVertexLayout(triangles, descriptor, draw) ||
         !CaptureIndexRanges(geometry, triangles, draw, selection))
     {
         return {};

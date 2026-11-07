@@ -16,7 +16,7 @@ struct Config
     bool mappingDiagnostics{true};
     std::filesystem::path mappingLogDirectory;
     unsigned autoApertures{1};
-    unsigned anisotropy{16}, debugView{};
+    unsigned anisotropy{16}, debugView{}, exteriorSampleScale{};
     float glassOpacity{0.35f}, glassTransmission{0.96f}, glassReflection{0.25f}, glassRoughness{0.18f},
         glassDistortion{0.4f}, glassNormalStrength{0.15f};
     std::vector<ApertureProfile> apertures;

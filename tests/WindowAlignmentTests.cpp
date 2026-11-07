@@ -592,6 +592,62 @@ void CheckRecessedCourtyardEntrance()
     std::reverse(outside.begin(), outside.end());
     verify(inside, outside, interiorPose * undo, Transform(exteriorPose, {}), undo);
 }
+void CheckSparseCourtyardEntrance()
+{
+    const auto pane = [](Vec3 center, float facing)
+    { return WindowSurface{center, {facing, 0, 0}, 66, 100, 0, {}}; };
+    const std::vector<WindowSurface> inside{
+        pane({80, -288, -32}, 1), pane({80, 288, -32}, 1), pane({690, -304, -32}, 1)};
+    const std::vector<WindowSurface> outside{
+        pane({-164, -304, 12}, -1), pane({-2640, -900, 35}, -1), pane({-2640, 900, 35}, -1)};
+    const auto placements = AlignWindows(inside, outside, Mat4::Identity(), {}, Vec3{});
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const auto& p = placements[i];
+        Mat4 inverse{};
+        Require(p.valid && p.estimated && !p.matched && p.exterior == -1 && Inverse(p.portal, inverse),
+                "entrance panes should estimate distinct views on the sparse courtyard wall");
+        Equal(Transform(inverse, inside[i].center), {-164, inside[i].center.y, 12});
+        Equal(WindowUnit(TransformDirection(inverse, {-1, 0, 0})), {-1, 0, 0});
+    }
+    Require(placements[2].matched && placements[2].exterior == 0,
+            "the sparse courtyard fit took the side room's real opening");
+}
+void CheckAngledEntranceOpening()
+{
+    const std::vector<WindowSurface> inside{
+        {{430, 67, 72}, WindowUnit({-.766f, .643f, 0}), 54, 180, 0, {}},
+        {{-173, 67, 72}, WindowUnit({.766f, .643f, 0}), 54, 180, 0, {}},
+        {{200, 700, 72}, {0, -1, 0}, 54, 180, 0, {}}};
+    const std::vector<WindowSurface> outside{
+        {{299, 42, 37}, WindowUnit({.354f, -.935f, 0}), 41, 134, 0, {}},
+        {{-156, 42, 37}, WindowUnit({-.354f, -.935f, 0}), 41, 134, 0, {}},
+        {{200, 700, 37}, {0, 1, 0}, 41, 134, 0, {}}};
+    const auto host = MakeHostVolume(Mat4::Identity(), {-1000, 0, 0}, {1000, 800, 450}, 0);
+    const auto verify = [&](const std::vector<WindowSurface>& a, const std::vector<WindowSurface>& b,
+                            const Mat4& door, const HostVolume& volume, Vec3 entrance, size_t adjacent)
+    {
+        const auto placements = AlignWindows(a, b, door, volume, entrance);
+        Mat4 inverse{};
+        Require(placements[0].matched && placements[0].exterior == static_cast<int>(adjacent) &&
+                    Inverse(placements[0].portal, inverse),
+                "angled entrance pane used the building bounds instead of the adjacent opening");
+        Equal(Transform(inverse, a[0].center), b[adjacent].center);
+        Equal(WindowUnit(TransformDirection(inverse, {-a[0].normal.x, -a[0].normal.y, 0})),
+              WindowUnit(b[adjacent].normal));
+        const auto baseline = AlignWindows(a, b, door, volume);
+        for (size_t i = 1; i < a.size(); ++i)
+        {
+            Require(placements[i].exterior == baseline[i].exterior &&
+                        std::memcmp(&placements[i].portal, &baseline[i].portal, sizeof(Mat4)) == 0,
+                    "fixing the angled pane changed another window's view");
+        }
+    };
+    verify(inside, outside, Mat4::Identity(), host, {}, 0);
+    auto shuffled = outside;
+    std::reverse(shuffled.begin(), shuffled.end());
+    verify(inside, shuffled, Mat4::Identity(), host, {}, 2);
+}
 void CheckCircularFraming()
 {
     std::vector<WindowSurface> inside, frames;
@@ -743,6 +799,8 @@ int main()
          {"partial room rows preserve courtyard, front and wing identity", CheckPartialWingCorrespondence},
          {"entrance and distant coplanar facade identity", CheckEntranceAndDistantCoplanarRows},
          {"recessed entrance uses the back of its courtyard", CheckRecessedCourtyardEntrance},
+         {"sparse courtyard wall anchors both entrance views", CheckSparseCourtyardEntrance},
+         {"angled entrance pane uses its nearby exterior opening", CheckAngledEntranceOpening},
          {"arch caps share their body's opening and portal", CheckArchCapsShareOneOpening},
          {"circular framing preserves every drum opening", CheckCircularFraming},
          {"window frustum culling", CheckWindowCulling}});

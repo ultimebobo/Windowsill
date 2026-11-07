@@ -110,6 +110,21 @@ float3 Encode(float3 c)
 
 float3 Display(float3 c)
 {
+    // Some weather and image-space presets expect a later exposure pass.
+    // Reserve highlight range for their amplified values on the SDR target.
+    if (ImageGrade.z > 1 || ImageSpace.x > 1 || ImageSpace.y > 0 ||
+        ImageSpace.w > 1 || Settings.x > 1)
+    {
+        float3 encoded = Encode(c);
+        float peak = max(encoded.r, max(encoded.g, encoded.b));
+        const float knee = 0.75;
+        if (peak > knee)
+        {
+            float over = peak - knee;
+            encoded *= (knee + (1 - knee) * over / (1 - knee + over)) / peak;
+        }
+        return Quality.w > 0 ? Linear(encoded) : encoded;
+    }
     return Quality.w > 0 ? max(c, 0) : Encode(c);
 }
 
