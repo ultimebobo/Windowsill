@@ -1,3 +1,4 @@
+// Verify the project utilities against small local fixtures.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,9 +70,11 @@ test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', (
 });
 test('companion ESP retains its three-record shape',
      () => { assert.deepEqual(records(makeESP()).map(record => record.type), [ 'TES4', 'GRUP', 'GLOB' ]); });
-test('aperture generator reproduces all shipped profiles byte for byte', () => {
-  assert.equal(generateApertures(),
-               fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8'));
+test('legacy farmhouse and Riften polygons are preserved in the shipped profiles', () => {
+  const shipped = fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8');
+  const retained = text => text.slice(text.indexOf('[textures/architecture/farmhouse/'),
+                                      text.indexOf('[textures/architecture/windhelm/'));
+  assert.equal(retained(shipped), retained(generateApertures()));
 });
 test('Address Library flat and delta encodings retain offsets and scaling', () => {
   assert.deepEqual(readAddressOffset(addressLibrary(5), 1),

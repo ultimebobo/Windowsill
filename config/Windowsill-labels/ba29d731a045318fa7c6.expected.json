@@ -1,0 +1,13 @@
+{
+  "texture": "textures/clutter/dbwindow01.dds",
+  "width": 1024,
+  "height": 1024,
+  "rows": [],
+  "model": "",
+  "shape": "",
+  "schema": 1,
+  "diffuseSHA256": "8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e",
+  "normalSHA256": "d0efeffec28852db848f176008f40c1e89f94bd769d8e646667b553ac8aca3aa",
+  "detector": "src/windows/TextureAperture.h",
+  "detectorSHA256": "9e7e7ccce8fcaf6f66bfae46a1fa78b4e42628a96e6b06ed45c1c1b8b16560d2"
+}

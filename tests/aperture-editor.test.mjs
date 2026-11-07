@@ -1,0 +1,248 @@
+// Exercise the standalone editor model, local API, and native DDS helper.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {once} from 'node:events';
+import http from 'node:http';
+import {projectRoot} from '../tools/lib/project.mjs';
+import {temporaryWorkspace, writeFixture, singleAssetBsa} from './support/tool-fixtures.mjs';
+import {
+  assetPath,
+  encodeRows,
+  decodeRows,
+  serializeMask,
+  mergeMask,
+  readMask,
+  compareMasks,
+  MaskHistory,
+  sections
+} from '../tools/aperture-editor/model.mjs';
+import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
+import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
+import {createEditorServer} from '../tools/aperture-editor.mjs';
+const workspace = temporaryWorkspace(projectRoot);
+function dds(width = 16, height = 8) {
+  const body = Buffer.alloc(128 + width * height * 4);
+  body.write('DDS ');
+  body.writeUInt32LE(124, 4);
+  body.writeUInt32LE(0x100f, 8);
+  body.writeUInt32LE(height, 12);
+  body.writeUInt32LE(width, 16);
+  body.writeUInt32LE(width * 4, 20);
+  body.writeUInt32LE(32, 76);
+  body.writeUInt32LE(0x41, 80);
+  body.writeUInt32LE(32, 88);
+  [0xff, 0xff00, 0xff0000, 0xff000000].forEach((mask, i) => body.writeUInt32LE(mask, 92 + i * 4));
+  body.writeUInt32LE(0x1000, 108);
+  for (let i = 128; i < body.length; i += 4) {
+    body[i] = 90;
+    body[i + 1] = 170;
+    body[i + 2] = 210;
+    body[i + 3] = 255;
+  }
+  return body;
+}
+test('pixel masks preserve single pixels, holes, empty masks, non-square images and fragmented rows', () => {
+  for (const [w, h] of [[ 16, 8 ], [ 8192, 1 ], [ 1, 16 ]]) {
+    const mask = new Uint8Array(w * h);
+    for (let i = 0; i < mask.length; i++)
+      mask[i] = i % 2;
+    const rows = encodeRows(mask, w, h);
+    assert.deepEqual(decodeRows(rows, w, h), mask);
+    const text = serializeMask({texture : 'textures/custom/glass.dds', width : w, height : h, rows});
+    assert.ok(text.split('\n').every(line => line.length < 16384));
+    assert.deepEqual(readMask(text, 'textures/custom/glass.dds', w, h), mask);
+  }
+  assert.deepEqual(decodeRows([], 3, 2), new Uint8Array(6));
+  assert.throws(() => decodeRows([ [ 0, 2, 1 ] ], 3, 2), /Invalid/);
+  assert.throws(() => decodeRows([ [ 2, 0, 1 ] ], 3, 2), /Invalid/);
+  assert.throws(() => assetPath('textures/../escape.dds'), /game-relative/);
+});
+test('saving updates only the matching scope and preserves specific precedence and unrelated profiles', () => {
+  const old =
+      '; Header\n[textures/custom/glass.dds]\nModel=meshes/a.nif\nSize=16\nPolygon=0,0 16,0 16,16\n\n[textures/custom/glass.dds]\nSize=16\nGlassOnly=1\n\n[textures/other.dds]\nGlassOnly=1\n';
+  const profile = {texture : 'textures/custom/glass.dds', width : 16, height : 8, rows : [ [ 0, 0, 1 ] ]};
+  const text = mergeMask(old, profile), parsed = sections(text);
+  assert.equal(parsed.length, 3);
+  assert.match(parsed[0].text, /Model=meshes\/a.nif/);
+  assert.match(parsed[1].text, /MaskSize=16,8/);
+  assert.match(text, /\[textures\/other.dds\]\nGlassOnly=1/);
+  const scoped = mergeMask(text, {...profile, model : 'meshes/a.nif'});
+  assert.match(sections(scoped)[0].text, /Model=meshes\/a.nif/);
+  assert.equal(sections(mergeMask(scoped, profile)).length, 3);
+});
+test('editor import accepts runtime whitespace, inline comments and space-separated polygon coordinates', () => {
+  const text =
+      ' ; header\n [ Textures/Custom/Glass.dds ] ; material\n Size = 16 ; UV size\n Polygon = 0, 0  8, 0  8, 16  0, 16 ; left half\n';
+  const mask = readMask(text, 'textures/custom/glass.dds', 16, 8);
+  assert.equal(mask.reduce((a, b) => a + b), 64);
+  const merged = mergeMask(text, {texture : 'textures/custom/glass.dds', width : 16, height : 8, rows : []});
+  assert.equal(sections(merged).length, 1);
+  assert.deepEqual(readMask(merged, 'textures/custom/glass.dds', 16, 8), new Uint8Array(128));
+});
+test('brush strokes interpolate skipped events; erase, undo, redo and redo invalidation retain pixel values',
+     () => {
+       const history = new MaskHistory(16, 8);
+       history.begin();
+       history.line({x : 0, y : 0}, {x : 15, y : 7}, 1);
+       history.end();
+       const painted = history.pixels.slice();
+       assert.equal(painted.reduce((a, b) => a + b), 16);
+       history.undo();
+       assert.ok(history.pixels.every(p => !p));
+       history.redo();
+       assert.deepEqual(history.pixels, painted);
+       history.begin();
+       history.paint(0, 0, 0);
+       history.end();
+       assert.equal(history.pixels[0], 0);
+       history.undo();
+       assert.equal(history.pixels[0], 1);
+       history.begin();
+       history.paint(15, 0, 1, 1);
+       history.end();
+       assert.equal(history.redoStack.length, 0);
+       history.replace(new Uint8Array(128));
+       history.undo();
+       assert.equal(history.pixels[15], 1);
+       history.rectangle({x : -10, y : -10}, {x : 1, y : 1}, 1);
+       assert.equal(history.pixels[16], 1);
+       history.undo();
+       assert.equal(history.pixels[16], 0);
+     });
+test('area copies preserve glass and frame, clip at atlas edges, and undo as one edit', () => {
+  const source = new MaskHistory(4, 3, Uint8Array.from([ 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 ]));
+  const copied = source.copyArea({left : 1, top : 0, right : 3, bottom : 2});
+  assert.equal(copied.width, 2);
+  assert.equal(copied.height, 2);
+  source.rectangle({x : 1, y : 0}, {x : 2, y : 1}, 0);
+  assert.deepEqual([...copied.pixels ], [ 1, 0, 0, 1 ]);
+
+  const destination = new MaskHistory(3, 3, new Uint8Array(9).fill(1));
+  const original = destination.pixels.slice();
+  assert.equal(destination.pasteArea({x : 2, y : 1}, copied), true);
+  assert.deepEqual([...destination.pixels ], [ 1, 1, 1, 1, 1, 1, 1, 1, 0 ]);
+  assert.equal(destination.pasteArea({x : 2, y : 1}, copied), false);
+  assert.equal(destination.undoStack.length, 1);
+  destination.undo();
+  assert.deepEqual(destination.pixels, original);
+  destination.redo();
+  assert.equal(destination.pixels[8], 0);
+
+  assert.equal(destination.pasteArea({x : -1, y : -1}, copied), false);
+  assert.equal(destination.pasteArea({x : -1, y : 0}, copied), true);
+  assert.deepEqual([...destination.pixels ], [ 0, 1, 1, 1, 1, 1, 1, 1, 0 ]);
+});
+
+test('comparison counts false glass and missed glass with detector-resolution sampling', () => {
+  const result = compareMasks(Uint8Array.from([ 1, 0, 1, 0 ]), 4, 1, Uint8Array.from([ 1, 0 ]), 2, 1);
+  assert.equal(result.iou, 1 / 3);
+  assert.equal(result.precision, .5);
+  assert.equal(result.recall, .5);
+  assert.equal(result.falseGlass, 1);
+  assert.equal(result.missedGlass, 1);
+});
+test('discovery lists compressed BSA and loose variants without requiring extraction or hiding duplicates',
+     () => {
+       const root = path.join(workspace, 'discovery');
+       const fixture = singleAssetBsa({version : 105, compressed : true, body : dds()});
+       writeFixture(root, 'textures.bsa', fixture.archive);
+       writeFixture(root, 'textures/windows/window.dds', dds());
+       writeFixture(root, 'textures/windows/window_n.dds', dds());
+       writeFixture(root, 'textures/custom/odd.dds', dds());
+       const found = discoverTextures([ root ], [ 'textures/custom/odd.dds' ]);
+       assert.equal(found.entries.length, 3);
+       assert.equal(found.warnings.length, 0);
+       assert.ok(found.entries.every(e => e.candidate));
+       assert.deepEqual(readAsset(found.entries.find(e => e.archive)), fixture.body);
+       assert.equal(found.entries.filter(e => e.texture === 'textures/windows/window.dds').length, 2);
+     });
+test('local API requires a session token and rejects cross-origin writes and DNS rebinding', async () => {
+  const service = new EditorService({sources : [], output : path.join(workspace, 'http-output')});
+  const {server, token} = createEditorServer(service);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const missing = await fetch(url + '/api/state', {method : 'POST'});
+    assert.equal(missing.status, 403);
+    assert.match((await missing.json()).error, /session.*missing/i);
+    assert.equal((await fetch(url + '/api/state', {
+                   method : 'POST',
+                   headers : {'X-Editor-Token' : token, Origin : 'https://example.org'}
+                 })).status,
+                 403);
+    const rebound = await new Promise((resolve, reject) => {
+      const request = http.request(
+          url + '/api/state',
+          {method : 'POST', headers : {'X-Editor-Token' : token, Host : 'attacker.example'}}, response => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode));
+          });
+      request.on('error', reject);
+      request.end();
+    });
+    assert.equal(rebound, 403);
+    const result = await fetch(url + '/api/state', {method : 'POST', headers : {'X-Editor-Token' : token}});
+    assert.equal(result.status, 200);
+    assert.deepEqual((await result.json()).entries, []);
+    const page = await fetch(url + '/');
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.ok(html.includes('Preview automatic apertures'));
+    for (const retiredControl
+             of ['edge-threshold', 'edge-expand', 'edge-smoothing', 'id="generator"', 'detector-worker.mjs'])
+      assert.ok(!html.includes(retiredControl), `Unexpected editor filter control: ${retiredControl}`);
+    const freshToken = html.match(/name="windowsill-editor-token" content="([a-f0-9]{48})"/)?.[1];
+    assert.equal(freshToken, token);
+    assert.ok(!html.includes('__WINDOWSILL_EDITOR_TOKEN__'));
+    // No fragment, cookie or sessionStorage from the original browser is needed.
+    const freshBrowser =
+        await fetch(url + '/api/state', {method : 'POST', headers : {'X-Editor-Token' : freshToken}});
+    assert.equal(freshBrowser.status, 200);
+    assert.deepEqual((await freshBrowser.json()).sources, []);
+    const stale =
+        await fetch(url + '/api/state', {method : 'POST', headers : {'X-Editor-Token' : 'expired'}});
+    assert.equal(stale.status, 403);
+    assert.match((await stale.json()).error, /Reload/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('real DDS helper, production parser, save/reopen, backup, labels and detector preview work together',
+     {skip : !fs.existsSync(defaultHelper)}, async () => {
+       const root = path.join(workspace, 'integration'), output = path.join(workspace, 'output');
+       const diffuse = dds();
+       writeFixture(root, 'textures/custom/window.dds', diffuse);
+       const service = new EditorService({sources : [ root ], output});
+       service.scan();
+       const id = service.entries[0].id, opened = await service.texture(id);
+       assert.equal(opened.width, 16);
+       assert.equal(opened.height, 8);
+       assert.deepEqual(Buffer.from(opened.rgba, 'base64').subarray(0, 4),
+                        Buffer.from([ 90, 170, 210, 255 ]));
+       const auto = await service.automatic(id);
+       assert.equal(auto.width, 16);
+       assert.equal(auto.height, 8);
+       const profile = {
+         id,
+         width : 16,
+         height : 8,
+         rows : [ [ 0, 0, 1 ], [ 7, 15, 16 ] ],
+         expectedRevision : opened.revision
+       };
+       const saved = await service.save(profile);
+       assert.ok(fs.existsSync(saved.file));
+       assert.ok(fs.existsSync(saved.label));
+       const reopened = await service.texture(id);
+       assert.deepEqual(reopened.rows, profile.rows);
+       await assert.rejects(service.save(profile), /changed on disk/);
+       const second = await service.save({...profile, expectedRevision : reopened.revision, rows : []});
+       assert.ok(fs.readFileSync(second.file + '.bak', 'utf8').includes('MaskRow=0 0,1'));
+       assert.deepEqual((await service.texture(id)).rows, []);
+       const label = JSON.parse(fs.readFileSync(saved.label, 'utf8'));
+       assert.equal(label.texture, 'textures/custom/window.dds');
+       assert.deepEqual(label.rows, []);
+     });

@@ -1,3 +1,4 @@
+// Parse authored aperture profiles and sample their glass coverage in UV space.
 #pragma once
 #include "core/AssetPath.h"
 #include <algorithm>
@@ -23,6 +24,9 @@ struct ApertureProfile
     unsigned size{1024};
     bool glassOnly{};
     std::vector<std::vector<UVPoint>> polygons;
+    unsigned maskWidth{}, maskHeight{};
+    std::vector<std::uint8_t> mask;
+    bool maskHasGlass{};
     static bool InsidePolygon(const std::vector<UVPoint>& poly, float u, float v)
     {
         bool inside = false;
@@ -38,6 +42,12 @@ struct ApertureProfile
     }
     bool Contains(float u, float v) const
     {
+        if (!mask.empty())
+        {
+            return u >= 0 && u < 1 && v >= 0 && v < 1 &&
+                   mask[static_cast<size_t>(v * maskHeight) * maskWidth +
+                        static_cast<unsigned>(u * maskWidth)] != 0;
+        }
         if (glassOnly)
         {
             return true;
@@ -62,7 +72,37 @@ struct ApertureProfile
         {
             throw std::runtime_error("Invalid aperture resolution");
         }
+        if (maskWidth == resolution && maskHeight == resolution)
+        {
+            return mask;
+        }
         std::vector<std::uint8_t> pixels(static_cast<size_t>(resolution) * resolution);
+        if (!mask.empty())
+        {
+            // Two subpixel samples per axis. Compute indices once, outside the pixel loop.
+            auto samples = [resolution](unsigned edge)
+            {
+                std::vector<unsigned> indices(2 * resolution);
+                for (unsigned i = 0; i < indices.size(); ++i)
+                {
+                    indices[i] = (2 * i + 1) * edge / (4 * resolution);
+                }
+                return indices;
+            };
+            const auto columns = samples(maskWidth), rows = samples(maskHeight);
+            for (unsigned y = 0; y < resolution; ++y)
+            {
+                const auto* upper = mask.data() + static_cast<size_t>(rows[2 * y]) * maskWidth;
+                const auto* lower = mask.data() + static_cast<size_t>(rows[2 * y + 1]) * maskWidth;
+                for (unsigned x = 0; x < resolution; ++x)
+                {
+                    const auto left = columns[2 * x], right = columns[2 * x + 1];
+                    pixels[static_cast<size_t>(y) * resolution + x] =
+                        (upper[left] + upper[right] + lower[left] + lower[right]) / 4;
+                }
+            }
+            return pixels;
+        }
         if (glassOnly)
         {
             std::fill(pixels.begin(), pixels.end(), 255);
@@ -113,6 +153,7 @@ inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
     std::vector<ApertureProfile> result;
     std::string line;
     unsigned lines = 0;
+    size_t maskBytes = 0;
     auto trim = [](std::string s)
     {
         auto first = s.find_first_not_of(" \t\r");
@@ -128,7 +169,7 @@ inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
         {
             line.erase(0, 3);
         }
-        if (++lines > 10000 || line.size() > 16384)
+        if (++lines > 100000 || line.size() > 16384)
         {
             throw std::runtime_error("Aperture profile limit exceeded");
         }
@@ -215,6 +256,49 @@ inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
             }
             p.polygons.push_back(std::move(poly));
         }
+        else if (key == "MaskSize")
+        {
+            std::istringstream numbers(value);
+            unsigned width, height;
+            char comma, extra;
+            if (!p.mask.empty() || !(numbers >> width >> comma >> height) || comma != ',' ||
+                numbers >> extra || width == 0 || width > 8192 || height == 0 || height > 8192)
+            {
+                throw std::runtime_error("Invalid aperture MaskSize");
+            }
+            const size_t bytes = static_cast<size_t>(width) * height;
+            maskBytes += bytes;
+            if (maskBytes > 128 * 1024 * 1024)
+            {
+                throw std::runtime_error("Aperture mask memory limit exceeded");
+            }
+            p.maskWidth = width;
+            p.maskHeight = height;
+            p.mask.resize(bytes);
+        }
+        else if (key == "MaskRow")
+        {
+            std::istringstream numbers(value);
+            unsigned y;
+            if (!(numbers >> y) || y >= p.maskHeight)
+            {
+                throw std::runtime_error("Invalid aperture MaskRow");
+            }
+            auto row = p.mask.begin() + static_cast<size_t>(y) * p.maskWidth;
+            do
+            {
+                unsigned left, right;
+                char comma;
+                if (!(numbers >> left >> comma >> right) || comma != ',' || left >= right ||
+                    right > p.maskWidth)
+                {
+                    throw std::runtime_error("Invalid aperture mask run");
+                }
+                std::fill(row + left, row + right, 255);
+                p.maskHasGlass = true;
+                numbers >> std::ws;
+            } while (!numbers.eof());
+        }
         else
         {
             throw std::runtime_error("Unknown aperture key: " + key);
@@ -222,7 +306,11 @@ inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
     }
     for (const auto& p : result)
     {
-        if (!p.glassOnly && p.polygons.empty())
+        if (!p.mask.empty() && (p.glassOnly || !p.polygons.empty()))
+        {
+            throw std::runtime_error("Pixel masks cannot be combined with polygons or GlassOnly");
+        }
+        if (!p.glassOnly && p.polygons.empty() && p.mask.empty())
         {
             throw std::runtime_error("Aperture profile has no glass regions");
         }

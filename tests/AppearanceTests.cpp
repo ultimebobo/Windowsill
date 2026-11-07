@@ -1,3 +1,4 @@
+// Exercise environment behavior, authored window masks, and aperture selection.
 #include "TestSupport.h"
 #include "config/Aperture.h"
 #include "windows/WindowPolicy.h"
@@ -281,7 +282,7 @@ void CheckShippedProfiles(const char* profilePath)
     std::ifstream file(profilePath);
     Require(bool(file), "Missing shipped aperture profiles");
     auto shipped = ReadApertures(file);
-    Require(shipped.size() == 4, "Missing supported architecture profiles");
+    Require(shipped.size() >= 27, "Missing supported vanilla profiles");
     const auto& solitude = shipped.at(3);
     Require(SelectWindow(shipped, "Textures\\Architecture\\Solitude\\SWindow03.dds",
                          "architecture/solitude/interiors/slgcwalwin01.nif", "SLgCWalWin01:18", {"window"},
@@ -352,21 +353,45 @@ void CheckShippedProfiles(const char* profilePath)
             }
         }
     }
-    // Jorrvaskr uses the lower-left WRWindows01 islands omitted by the old
-    // shared manual profile. Both sides must reach automatic mask generation.
+    // Jorrvaskr uses the lower-left WRWindows01 lattice. Both sides use the
+    // authored profile by default and can opt into detection for a replacer.
     for (const auto model : {"architecture/whiterun/wrinteriors/wrjorvaskr/wrintchstr01.nif",
-                              "architecture/whiterun/wrbuildings/wrjorvaskr01.nif"})
+                             "architecture/whiterun/wrbuildings/wrjorvaskr01.nif"})
     {
         const auto selected = SelectWindow(shipped, "Textures\\Architecture\\Whiterun\\WRWindows01.dds",
-                                            model, "glass", {"window"}, {"banner", "decal", "fxwindow"});
-        Require(selected.candidate && UseTextureAperture(shipped, selected.aperture, 1),
-                "Jorrvaskr shared material did not receive automatic apertures by default");
+                                           model, "glass", {"window"}, {"banner", "decal", "fxwindow"});
+        Require(selected.candidate && selected.aperture < shipped.size() &&
+                    !UseTextureAperture(shipped, selected.aperture, 1) &&
+                    UseTextureAperture(shipped, selected.aperture, 2),
+                "Jorrvaskr did not prefer the authored aperture in mode 1");
+        const auto& whiterun = shipped[selected.aperture];
+        Require(whiterun.Contains(42.f / 256, 169.f / 256) && !whiterun.Contains(42.f / 256, 160.f / 256),
+                "Jorrvaskr lattice lost a pane or its opaque leading");
         Require(!UseTextureAperture(shipped, selected.aperture, 0),
                 "Whiterun material bypassed profile-only mode");
-        Require(!SelectWindow(shipped, "textures/architecture/whiterun/wrwindows01.dds", model,
-                              "glass", {"window"}, {"wrwindows"}).candidate,
-                "Whiterun automatic detection bypassed user exclusion");
+        Require(!SelectWindow(shipped, "textures/architecture/whiterun/wrwindows01.dds", model, "glass",
+                              {"window"}, {"wrwindows"})
+                     .candidate,
+                "Whiterun authored profile bypassed user exclusion");
     }
+}
+
+void CheckPixelMasks()
+{
+    std::istringstream text("[textures/window.dds]\nSize=16\nMaskSize=16,8\n"
+                            "MaskRow=0 0,1\nMaskRow=0 15,16\n"
+                            "[textures/fakewindow.dds]\nMaskSize=1,1\n");
+    const auto profiles = ReadApertures(text);
+    const auto& profile = profiles.front();
+    Require(profile.Contains(0, 0) && profile.Contains(.99f, .01f) && !profile.Contains(.5f, 0) &&
+                !profile.Contains(0, .2f),
+            "Non-square mask lost coverage or filled opaque pixels");
+    const auto pixels = profile.Rasterize(16);
+    Require(pixels[0] == 255 && pixels[15] == 255 && pixels[16] == 255 && pixels[32] == 0,
+            "Rasterization misplaced authored spans");
+    const auto fake = SelectWindow(profiles, "textures/fakewindow.dds", "", "", {"window"}, {});
+    Require(!fake.candidate && !UseTextureAperture(profiles, fake.aperture, 2),
+            "An empty authored mask left a fake window eligible for capture");
 }
 } // namespace
 int main(int argc, char** argv)
@@ -378,6 +403,7 @@ int main(int argc, char** argv)
                       {"shadow projection", CheckShadowProjection},
                       {"bounded shadow batches", CheckShadowBatches},
                       {"aperture selection", CheckAperturePolicies},
+                      {"authored pixel masks", CheckPixelMasks},
                       {"portal inverse", CheckPortalInverse},
                       {"shipped window profiles", [&]
                        {

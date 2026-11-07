@@ -1,3 +1,4 @@
+// Match authored profiles and decide when a window needs texture detection.
 #pragma once
 #include "config/Aperture.h"
 #include <limits>
@@ -21,7 +22,9 @@ inline bool UseTextureAperture(const std::vector<ApertureProfile>& profiles, uns
     {
         return true;
     }
-    return mode >= 2 && profiles[aperture].model.empty() && profiles[aperture].shape.empty();
+    const auto& profile = profiles[aperture];
+    return mode >= 2 && profile.model.empty() && profile.shape.empty() &&
+           (profile.mask.empty() || profile.maskHasGlass);
 }
 // An explicit material/mesh profile is sufficient evidence of a candidate,
 // even for assets with no "window" in their name. Exclusions always win.
@@ -44,9 +47,11 @@ inline WindowSelection SelectWindow(const std::vector<ApertureProfile>& profiles
     }
     for (unsigned i = 0; i < profiles.size(); ++i)
     {
-        if (profiles[i].Matches(name, model, shape))
+        const auto& profile = profiles[i];
+        if (profile.texture == name && profile.Matches(name, model, shape))
         {
-            result.candidate = true;
+            // An empty authored mask suppresses discovery and avoids geometry capture.
+            result.candidate = profile.mask.empty() || profile.maskHasGlass;
             result.aperture = i;
             return result;
         }

@@ -1,0 +1,138 @@
+<!doctype html>
+<!-- Layout for the standalone texture library, paint canvas, and save controls. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="windowsill-editor-token" content="__WINDOWSILL_EDITOR_TOKEN__">
+  <title>Windowsill · Aperture Editor</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="mark">▦</span>
+      <div><strong>WINDOWSILL</strong><span>Aperture Editor</span></div>
+    </div>
+    <button id="save" class="primary" disabled>Save aperture <kbd>Ctrl S</kbd></button>
+  </header>
+  <div class="layout">
+    <aside>
+      <div class="aside-heading">
+        <h1>Texture library</h1>
+        <span id="count" class="badge">0</span>
+      </div>
+      <label for="sources">Game Data or mod folders</label>
+      <textarea id="sources" rows="3" placeholder="One folder per line"></textarea>
+      <div class="row">
+        <button id="browse">Browse…</button>
+        <button id="scan">Scan textures</button>
+      </div>
+      <p class="hint">The editor reads BSA archives and loose DDS files. Add a texture replacer’s folder to edit its version.</p>
+      <input id="search" type="search" aria-label="Filter textures" placeholder="Search textures or source…">
+      <label class="check"><input id="all" type="checkbox"> Show all diffuse textures</label>
+      <div id="library" role="region" aria-label="Textures">
+        <p class="empty">Add a Data or mod folder, then scan to find window textures.</p>
+      </div>
+      <p class="hint">The default list shows likely window textures. Choose the source active in your mod manager.</p>
+    </aside>
+    <main>
+      <div class="document">
+        <div>
+          <h2 id="texture-name">Choose a window texture</h2>
+          <p id="texture-source">Open a texture from the library to begin.</p>
+        </div>
+        <span id="dimensions" class="badge">—</span>
+      </div>
+      <div class="toolbar">
+        <div class="segmented" aria-label="Paint mode">
+          <button id="add" class="active" title="Add glass (B)">＋ Glass</button>
+          <button id="erase" title="Remove glass (E)">− Frame</button>
+        </div>
+        <label id="brush-control" title="Scroll over this control to change brush size">
+          Brush
+          <input id="brush" type="range" min="0" max="4" value="0" aria-valuetext="1 pixel">
+          <output id="brush-size" for="brush">1 px</output>
+        </label>
+        <label class="check"><input id="rectangle" type="checkbox"> Rectangle</label>
+        <div class="segmented" aria-label="Copy and paste aperture regions">
+          <button id="select-area" aria-pressed="false" disabled>Select area</button>
+          <button id="copy-area" title="Copy selected area (Ctrl+C)" disabled>Copy</button>
+          <button id="paste-area" title="Place copied area (Ctrl+V)" aria-pressed="false" disabled>Paste</button>
+        </div>
+        <div class="divider"></div>
+        <button id="undo" disabled title="Undo (Ctrl Z)">↶ Undo</button>
+        <button id="redo" disabled title="Redo (Ctrl Shift Z)">↷ Redo</button>
+        <div class="spacer"></div>
+        <button id="fit">Fit</button>
+        <button id="minus" aria-label="Zoom out">−</button>
+        <span id="zoom">100%</span>
+        <button id="plus" aria-label="Zoom in">＋</button>
+      </div>
+      <div class="viewbar">
+        <label>
+          View
+          <select id="view">
+            <option value="edit">Authored aperture</option>
+            <option value="auto">Automatic apertures</option>
+            <option value="difference">Difference</option>
+            <option value="texture">Texture only</option>
+          </select>
+        </label>
+        <label class="check"><input id="grid" type="checkbox" checked> Pixel grid</label>
+        <label class="check"><input id="overlay" type="checkbox" checked> Glass tint</label>
+        <span class="legend">
+          <i></i> Glass contour
+          <span class="bad">■</span> Additional automatic
+          <span class="missed">■</span> Missed authored
+        </span>
+      </div>
+      <div class="preview-bar">
+        <button id="detect" disabled>Preview automatic apertures</button>
+        <button id="use-auto" disabled>Use detection as starting point</button>
+        <label class="check"><input id="live-preview" type="checkbox"> Preview on open</label>
+      </div>
+      <div id="viewport">
+        <canvas id="canvas" tabindex="0" aria-label="Texture pixel editor. Drag to paint or erase. Right drag, middle drag, or Space and drag to pan."></canvas>
+        <div id="welcome">
+          <span>▦</span>
+          <h3>Choose a texture to edit</h3>
+          <p>Outline the areas that should let the outside through.</p>
+        </div>
+      </div>
+      <footer>
+        <span id="pixel">No texture selected</span>
+        <span id="coverage"></span>
+        <span>Drag to paint · Right drag to pan · Wheel to zoom</span>
+      </footer>
+      <section class="bottom">
+        <div class="detector">
+          <div class="section-title">
+            Automatic aperture preview
+            <button id="clear" disabled>Clear authored mask</button>
+          </div>
+          <p id="detection-status" role="status">Open a texture to preview the mod's automatic apertures.</p>
+          <p id="metrics">Use Difference to compare the authored mask and automatic preview.</p>
+        </div>
+        <div class="output">
+          <div class="section-title">Save to a mod folder</div>
+          <label for="output">Output mod directory</label>
+          <div class="row">
+            <input id="output" type="text">
+            <button id="output-browse">Browse…</button>
+          </div>
+          <p class="hint">Save writes the selected aperture and an expected-mask label, and backs up the previous profile file.</p>
+          <details>
+            <summary>Limit to a model or shape</summary>
+            <input id="model" aria-label="Model path" placeholder="Model path (optional)">
+            <input id="shape" aria-label="Shape name" placeholder="Shape name (optional)">
+            <button id="scope">Load this scope</button>
+          </details>
+        </div>
+      </section>
+      <div id="status" role="status" aria-live="polite">Ready. Add your game Data folder or a mod folder to get started.</div>
+    </main>
+  </div>
+  <script type="module" src="/app.mjs"></script>
+</body>
+</html>

@@ -137,7 +137,9 @@ Polygon=544,32 992,32 992,992 544,992
 
 Coordinates use the declared square reference UV space. Declare `Size` before polygons; multiple `Polygon` entries combine their glass regions. Use `GlassOnly=1` only for verified geometry containing glass alone. Invalid profiles are rejected and logged.
 
-Manual profiles assume their authored UV layout; texture-based masks follow the replacement pixels instead. Profiles describe shared material UV layouts rather than building or cell IDs. Run `node tools/make-apertures.mjs` to regenerate the optional shipped profiles without reading game assets.
+Manual profiles assume their authored UV layout. With `AutoApertures=1`, Windowsill uses the shipped vanilla profiles and detects windows without a profile. Use `AutoApertures=2` to detect a replacer with a different UV layout. Model- and shape-specific profiles and explicit empty masks retain precedence.
+
+The [offline Aperture Editor](tools/aperture-editor/README.md) opens the shipped profiles on your local game textures and saves hand-painted corrections. Build `WindowsillTextureTool`, then run `tools/Start-ApertureEditor.cmd` from the source checkout. The editor runs separately from Skyrim.
 
 ## Limitations
 
