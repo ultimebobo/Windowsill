@@ -1,3 +1,4 @@
+// Exercise window correspondence, facade estimates, and their render transforms.
 #include "TestSupport.h"
 #include "windows/FacadeMapping.h"
 #include <set>
@@ -301,6 +302,37 @@ void CheckExposedFacadeAndFallback()
     Require(!AlignWindows(invalid, outside, identity, host)[0].valid,
             "invalid surface created a render portal");
     Require(!AlignWindows(inside, {}, identity)[0].valid, "missing facade data invented an exterior");
+}
+void CheckEntranceFallbackSill()
+{
+    const auto identity = Mat4::Identity();
+    const auto host = MakeHostVolume(identity, {-1400, -900, 600}, {1400, 900, 3300}, 0);
+    const Vec3 entrance{0, 900, 1000};
+    std::vector<WindowSurface> inside{
+        Surface({-400, 600, 1332}, {0, -1, 0}), Surface({400, 600, 1332}, {0, -1, 0}),
+        Surface({1300, 600, 1332}, {0, -1, 0}), Surface({400, 600, 2300}, {0, -1, 0})};
+    for (size_t i = 0; i < 3; ++i)
+    {
+        inside[i].height = 600;
+    }
+    const auto baseline = AlignWindows(inside, {}, identity, host);
+    const auto placements = AlignWindows(inside, {}, identity, host, entrance);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 previous{}, anchored{};
+        Require(placements[i].estimated && Inverse(baseline[i].portal, previous) &&
+                    Inverse(placements[i].portal, anchored),
+                "shell fallback did not provide a usable estimate");
+        const Vec3 sill = inside[i].center - Vec3{0, 0, inside[i].height * .5f};
+        auto expected = Transform(previous, sill);
+        if (i < 2)
+        {
+            Require(expected.z < entrance.z, "fixture does not reproduce a buried sill");
+            expected.z = sill.z;
+        }
+        Equal(Transform(anchored, sill), expected);
+        Equal(TransformDirection(anchored, {0, 0, 1}), TransformDirection(previous, {0, 0, 1}));
+    }
 }
 void CheckOpeningPiecesAndConnectedShells()
 {
@@ -794,6 +826,7 @@ int main()
          {"courtyard walls and signed facing", CheckCourtyardNormals},
          {"storey constraints with extra tower levels", CheckStoreysAndExtraTowerLevels},
          {"exposed facades and complete fallback coverage", CheckExposedFacadeAndFallback},
+         {"shell fallback keeps nearby sills above the entrance", CheckEntranceFallbackSill},
          {"physical openings and multipart shells", CheckOpeningPiecesAndConnectedShells},
          {"glass versus atlas trim", CheckGlassSelection},
          {"partial room rows preserve courtyard, front and wing identity", CheckPartialWingCorrespondence},

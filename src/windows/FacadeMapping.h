@@ -1,3 +1,4 @@
+// Match interior window openings to measured exterior facades or estimated placements.
 #pragma once
 #include "windows/WindowAlignment.h"
 #include "windows/WindowCircles.h"
@@ -641,8 +642,9 @@ struct WindowLayout
                 height && high.z - low.z > 1e-6f ? (p.z - low.z) / (high.z - low.z) : .5f};
     }
 };
-inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, Vec3 source, const HostVolume& host,
-                                 Vec3 face, const WindowSurface& original, float& portalScale)
+inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, const WindowSurface& source,
+                                 const HostVolume& host, Vec3 face, const WindowSurface& original,
+                                 float& portalScale, std::optional<Vec3> entrance)
 {
     Mat4 boxToWorld{};
     Inverse(host.worldToBox, boxToWorld);
@@ -653,7 +655,7 @@ inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, Vec3 sou
         low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
         high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
     }
-    auto box = Transform(host.worldToBox, source);
+    auto box = Transform(host.worldToBox, source.center);
     const auto fit = [](float p, float a, float b)
     { return b - a > 1e-5f ? 2 * (p - a) / (b - a) - 1 : 0.f; };
     box = {fit(box.x, low.x, high.x), fit(box.y, low.y, high.y), fit(box.z, low.z, high.z)};
@@ -674,6 +676,18 @@ inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, Vec3 sou
     const float x = std::abs(tangent.x) * original.width / (2 * portalScale),
                 y = std::abs(tangent.y) * original.width / (2 * portalScale),
                 z = std::abs(up.z) * original.height / (2 * portalScale);
+    // Shell bounds can extend below grade. Near the doorway, use its threshold
+    // as a lower bound for an estimated sill that sits above it indoors.
+    if (entrance)
+    {
+        const auto offset = source.center - *entrance;
+        const float sillOffset = offset.z - source.height * .5f;
+        if (sillOffset >= 0 && std::hypot(offset.x, offset.y) <= 2 * source.height)
+        {
+            const float sill = Transform(host.worldToBox, *entrance).z + sillOffset * up.z;
+            box.z = std::max(box.z, sill + z);
+        }
+    }
     box = {std::clamp(box.x, -1 + x, 1 - x), std::clamp(box.y, -1 + y, 1 - y),
            std::clamp(box.z, -1 + z, 1 - z)};
     return Transform(boxToWorld, box);
@@ -1456,8 +1470,8 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
                         face = axis;
                     }
                 }
-                destination.center =
-                    FitWindowBoxFallback(raw, source.center, host, face, original, portalScale);
+                destination.center = FitWindowBoxFallback(raw, source, host, face, original, portalScale,
+                                                          a[i].floor == 0 ? entrance : std::nullopt);
             }
             const Vec3 insideOut{-original.normal.x, -original.normal.y, 0};
             const auto portal = UprightWindowPortal(original.center, destination.center, insideOut,
