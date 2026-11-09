@@ -1,3 +1,4 @@
+// Exercise aperture coverage, room occlusion, and glass shading through the production shaders.
 #include "ShaderFixture.h"
 namespace shader_test
 {
@@ -202,9 +203,8 @@ void ShaderFixture::CheckGlassOcclusion()
 
 void ShaderFixture::CheckProfileMasks()
 {
-    // A repeated atlas can minify the glass/leading mask to a fractional value
-    // everywhere. Alpha blending then leaves the original frosted window over
-    // otherwise sharp scenery, even at the center of a glass cutout.
+    // Project the repeating mask at eight texels per pixel. Glass and leading
+    // each occupy one pixel when aligned, but share coverage as the edge moves.
     D3D11_TEXTURE2D_DESC latticeDesc{};
     latticeDesc.Width = 256;
     latticeDesc.Height = 1;
@@ -224,7 +224,7 @@ void ShaderFixture::CheckProfileMasks()
                 mip ? static_cast<unsigned char>(
                           (unsigned(latticePixels[mip - 1][x * 2]) + latticePixels[mip - 1][x * 2 + 1] + 1) /
                           2)
-                    : (x % 8 < 4 ? 255 : 0);
+                    : (x % 16 < 8 ? 255 : 0);
         }
         latticeData[mip] = {latticePixels[mip].data(), w, 0};
     }
@@ -239,7 +239,7 @@ void ShaderFixture::CheckProfileMasks()
     CheckD3D(device->CreateSamplerState(&apertureDesc, &repeatedApertureSampler));
     auto* repeatedSampling = repeatedApertureSampler.Get();
     context->PSSetSamplers(3, 1, &repeatedSampling);
-    params.uvTransform = {2, 2, -2.f / 256, -1};
+    params.uvTransform = {2, 2, 0, -1};
     UploadParameters();
     Composite(tinted.srv.Get(), depthMatch.srv.Get());
     auto clearGlass = ReadPixel(10);
@@ -247,14 +247,21 @@ void ShaderFixture::CheckProfileMasks()
             "Minified aperture blended frosted glass over the exterior at a glass center");
     Require(ReadPixel(42)[1] > 200 && ReadPixel(42)[2] < 10,
             "Repeated aperture UVs lost clear exterior transmission");
-    params.uvTransform.z += 4.f / 256;
+    params.uvTransform.z = 8.f / 256;
     UploadParameters();
     Composite(tinted.srv.Get(), depthMatch.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Sharp aperture sampling overwrote the lattice");
-    params.uvTransform.z -= 4.f / 256;
-    UploadParameters();
+    for (unsigned texelShift : {2u, 4u, 6u})
+    {
+        params.uvTransform.z = texelShift / 256.f;
+        UploadParameters();
+        Composite(tinted.srv.Get(), depthMatch.srv.Get());
+        const int originalCoverage = ReadPixel(10)[2];
+        Require(std::abs(originalCoverage - int(texelShift * 32)) <= 2,
+                "A moving aperture edge did not blend glass and leading by subpixel coverage");
+    }
     Composite(tinted.srv.Get(), depthFront.srv.Get());
-    Require(ReadPixel(10)[2] > 250, "Sharp aperture sampling overwrote foreground depth");
+    Require(ReadPixel(10)[2] > 250, "Antialiased aperture edge overwrote foreground depth");
     // Exercise the shipped shared Windhelm atlas through the production glass
     // shader, including the small arch and UVs outside the first texture tile.
     std::ifstream profilesFile(profilePath);
@@ -264,8 +271,11 @@ void ShaderFixture::CheckProfileMasks()
         std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
                      { return p.texture == "textures/architecture/windhelm/whwindowmaps.dds"; });
     Require(windhelm != profiles.end(), "Missing Windhelm atlas profile");
-    const auto windhelmPixels = windhelm->Rasterize(2048);
-    auto windhelmMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 2048, 2048, windhelmPixels.data(), 2048);
+    // Use the same upload resolution as DrawBindings, including downsampled pixel masks.
+    const unsigned windhelmSize = std::min(windhelm->size, 2048u);
+    const auto windhelmPixels = windhelm->Rasterize(windhelmSize);
+    auto windhelmMask =
+        MakeTexture(DXGI_FORMAT_R8_UNORM, windhelmSize, windhelmSize, windhelmPixels.data(), windhelmSize);
     auto* windhelmView = windhelmMask.srv.Get();
     context->PSSetShaderResources(3, 1, &windhelmView);
     for (const auto uv : windhelmGlass)
@@ -362,8 +372,7 @@ void ShaderFixture::CheckProfileMasks()
         Composite(tinted.srv.Get(), depthMatch.srv.Get());
         Require(ReadPixel(10)[2] > 250, "Generated mask transmitted scenery through wood or a shallow bevel");
     }
-    // EntryPS shares the generated mask; sample glass then leading at the center.
-    auto autoEntry = [&](float u)
+    auto readEntryAt = [&](unsigned x)
     {
         context->PSSetShaderResources(7, 1, &nullView);
         target = entries.rtv.Get();
@@ -374,7 +383,6 @@ void ShaderFixture::CheckProfileMasks()
         context->PSSetShader(entryPS.Get(), nullptr, 0);
         auto* d = depthMatch.srv.Get();
         context->PSSetShaderResources(2, 1, &d);
-        params.uvTransform = {0, 0, u, .5f};
         UploadParameters();
         context->Draw(6, 0);
         D3D11_TEXTURE2D_DESC desc{};
@@ -388,9 +396,15 @@ void ShaderFixture::CheckProfileMasks()
         D3D11_MAPPED_SUBRESOURCE m{};
         CheckD3D(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &m));
         std::array<float, 4> entry{};
-        std::memcpy(entry.data(), static_cast<char*>(m.pData) + 32 * m.RowPitch + 32 * 16, 16);
+        std::memcpy(entry.data(), static_cast<char*>(m.pData) + 32 * m.RowPitch + x * 16, 16);
         context->Unmap(readback.Get(), 0);
         return entry;
+    };
+    // EntryPS shares the generated mask; sample glass then leading at the center.
+    auto autoEntry = [&](float u)
+    {
+        params.uvTransform = {0, 0, u, .5f};
+        return readEntryAt(32);
     };
     Require(std::abs(autoEntry(.25f)[2]) > .9f && autoEntry(.75f)[2] == 0 && autoEntry(.125f)[2] == 0 &&
                 autoEntry(.625f)[2] == 0 && autoEntry(.9375f)[2] == 0,
@@ -434,8 +448,10 @@ void ShaderFixture::CheckProfileMasks()
         std::find_if(profiles.begin(), profiles.end(), [](const auto& p)
                      { return p.texture == "textures/architecture/solitude/swindow03.dds"; });
     Require(solitude != profiles.end(), "Missing Blue Palace shared atlas profile");
-    const auto solitudePixels = solitude->Rasterize(2048);
-    auto solitudeMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 2048, 2048, solitudePixels.data(), 2048);
+    const unsigned solitudeSize = std::min(solitude->size, 2048u);
+    const auto solitudePixels = solitude->Rasterize(solitudeSize);
+    auto solitudeMask =
+        MakeTexture(DXGI_FORMAT_R8_UNORM, solitudeSize, solitudeSize, solitudePixels.data(), solitudeSize);
     auto* solitudeView = solitudeMask.srv.Get();
     context->PSSetShaderResources(3, 1, &solitudeView);
     for (const auto uv : solitudeGlass)
@@ -457,9 +473,26 @@ void ShaderFixture::CheckProfileMasks()
     Composite(tinted.srv.Get(), depthFront.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Solitude glass overwrote foreground");
     params.uvTransform = {1, 1, 0, 0};
-    UploadParameters();
-    context->PSSetShaderResources(3, 1, &apertureView);
+    // Magnify one mask texel to eight display pixels. The glass should fade
+    // into the leading, and the matching exterior cut must include that fade.
+    const unsigned char edgePixels[]{255, 255, 255, 255, 0, 0, 0, 0};
+    auto closeMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 8, 1, edgePixels, 8);
+    auto* closeView = closeMask.srv.Get();
+    context->PSSetShaderResources(3, 1, &closeView);
     context->PSSetSamplers(3, 1, &apertureSampling);
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(25)[2] == 0 && ReadPixel(38)[2] == 255,
+            "Close-up feather spilled into solid glass or leading");
+    Require(ReadPixel(27)[2] > 10 && ReadPixel(36)[2] < 245,
+            "Close-up aperture still followed the narrow mask texel edge");
+    Require(std::abs(readEntryAt(36)[2]) > .9f && readEntryAt(38)[2] == 0,
+            "The exterior glass cut did not follow the feathered aperture");
+    params.exteriorDepth.w = 1;
+    Require(readEntryAt(36)[0] == 1 && readEntryAt(38)[0] == 0,
+            "The shell reveal omitted the visible aperture edge");
+    params.exteriorDepth.w = 0;
+    context->PSSetShaderResources(3, 1, &apertureView);
 }
 
 void ShaderFixture::CheckGlassReflections()

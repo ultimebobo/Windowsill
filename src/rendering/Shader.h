@@ -1,3 +1,4 @@
+// Define the shaders for exterior rendering, aperture masking, and glass composition.
 #pragma once
 namespace ws
 {
@@ -354,22 +355,76 @@ float Aperture(float2 uv, float3 diffuse)
     {
         return 1;
     }
-    // This is a replacement selector over an already rendered opaque window.
-    // Averaged mips blend the original frosted glass back into every small pane.
-    // Keep the authored glass/leading boundaries, including on repeated UVs.
     if (Material.z > 0.5)
     {
         return ApertureMask.SampleLevel(ApertureSampler, uv, 0);
     }
     return smoothstep(Glass.w, Glass.w + 0.12, dot(diffuse, float3(0.2126, 0.7152, 0.0722)));
 }
+
+float MagnifiedAperture(float2 uv, float2 maskSize)
+{
+    float2 texel = uv * maskSize - 0.5;
+    float2 base = floor(texel);
+    float2 fraction = texel - base;
+    float2 inverse = 1 - fraction;
+    // Pair the four cubic B-spline weights on each axis so bilinear filtering
+    // reconstructs the soft contour with four fetches, including wrapped UVs.
+    float2 lowerOuter = inverse * inverse * inverse / 6;
+    float2 upperOuter = fraction * fraction * fraction / 6;
+    float2 lowerWeight = lowerOuter + (4 + fraction * fraction * (3 * fraction - 6)) / 6;
+    float2 upperWeight = 1 - lowerWeight;
+    float2 lowerUV = (base + 0.5 - lowerOuter / lowerWeight) / maskSize;
+    float2 upperUV = (base + 1.5 + upperOuter / upperWeight) / maskSize;
+    float top = lerp(ApertureMask.SampleLevel(ApertureSampler, lowerUV, 0),
+                     ApertureMask.SampleLevel(ApertureSampler, float2(upperUV.x, lowerUV.y), 0),
+                     upperWeight.x);
+    float bottom = lerp(ApertureMask.SampleLevel(ApertureSampler, float2(lowerUV.x, upperUV.y), 0),
+                        ApertureMask.SampleLevel(ApertureSampler, upperUV, 0), upperWeight.x);
+    // Remove faint filter tails so narrow trim and clear pane centers stay solid.
+    const float tail = 3.0 / 32.0;
+    return saturate((lerp(top, bottom, upperWeight.y) - tail) / (1 - 2 * tail));
+}
+
+float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse)
+{
+    if (Material.z <= 0.5 || Material.z > 1.5)
+    {
+        return Aperture(uv, diffuse);
+    }
+    uint width, height;
+    ApertureMask.GetDimensions(width, height);
+    float2 maskSize = max(float2(width, height), 1);
+    float footprint = max(length(uvDx * maskSize), length(uvDy * maskSize));
+    float magnified = 0;
+    if (footprint < 1)
+    {
+        magnified = MagnifiedAperture(uv, maskSize);
+        if (footprint <= 0.5)
+        {
+            return magnified;
+        }
+    }
+    // Sample the projected display pixel as the mask approaches native size
+    // and beyond. Sampling mip zero keeps resolved panes and bars distinct.
+    float2 first = (3 * uvDx + uvDy) * 0.125;
+    float2 second = (uvDx - 3 * uvDy) * 0.125;
+    float spatial = 0.25 * (ApertureMask.SampleLevel(ApertureSampler, uv + first, 0) +
+                            ApertureMask.SampleLevel(ApertureSampler, uv - first, 0) +
+                            ApertureMask.SampleLevel(ApertureSampler, uv + second, 0) +
+                            ApertureMask.SampleLevel(ApertureSampler, uv - second, 0));
+    return lerp(magnified, spatial, smoothstep(0.5, 1, footprint));
+}
+
+static const float apertureCutoff = 0.001;
 // Geometric openings are independent of room occlusion. Only final composition
 // tests room visibility; a frame-edge depth sample must not close a shell reveal.
 // Zero normal means no opening.
 float4 EntryPS(Varying input) : SV_TARGET
 {
     clip(Material.z - 0.5); // Never use the legacy brightness mask for geometry removal.
-    clip(Aperture(input.uv, 0) - 0.99);
+    // Clear backing behind the entire feather, including partially covered pixels.
+    clip(ApertureCoverage(input.uv, ddx(input.uv), ddy(input.uv), 0) - apertureCutoff);
     if (ExteriorDepthParams.w > 0)
     {
         return 1; // fixed pane-space coverage, stored in the R8 reveal atlas
@@ -649,12 +704,15 @@ float4 ParticlePS(Varying input) : SV_TARGET
 float4 GlassPS(Varying input) : SV_TARGET
 {
     float2 uv = input.pos.xy * Viewport.xy;
+    float2 uvDx = ddx(input.uv);
+    float2 uvDy = ddy(input.uv);
     float2 depthSlope = float2(ddx(input.pos.z), ddy(input.pos.z));
     float visibility = PaneVisibility(input.pos, depthSlope, 0);
     clip(visibility - 0.001);
     float4 diffuse = Diffuse.Sample(SurfaceSampler, input.uv);
-    float aperture = Aperture(input.uv, diffuse.rgb) * visibility;
-    clip(aperture - 0.001);
+    float coverage = ApertureCoverage(input.uv, uvDx, uvDy, diffuse.rgb);
+    float aperture = coverage * visibility;
+    clip(aperture - apertureCutoff);
     if (Quality.x == 1)
     {
         return float4(float3(0, aperture, 0), aperture);
@@ -671,12 +729,13 @@ float4 GlassPS(Varying input) : SV_TARGET
         return float4(Display(GradeExterior(view)), aperture);
     }
     float2 warped = uv + n.xy * Settings.w * Viewport.xy;
-    float2 paneUV = input.uv + ddx(input.uv) * (warped.x - uv.x) / Viewport.x +
-                    ddy(input.uv) * (warped.y - uv.y) / Viewport.y;
-    if (Aperture(paneUV, diffuse.rgb) > 0.99 &&
-        PaneVisibility(input.pos, depthSlope, (warped - uv) / Viewport.xy) > 0.99)
+    float2 warpOffset = (warped - uv) / Viewport.xy;
+    float2 paneUV = input.uv + uvDx * warpOffset.x + uvDy * warpOffset.y;
+    // Fade refraction into the unwarped view as the glass meets the trim.
+    float distortion = smoothstep(0.5, 1, min(coverage, Aperture(paneUV, diffuse.rgb)));
+    if (distortion > 0 && PaneVisibility(input.pos, depthSlope, warpOffset) > 0.99)
     {
-        view = Exterior.SampleLevel(ScreenSampler, saturate(warped), 0).rgb;
+        view = lerp(view, Exterior.SampleLevel(ScreenSampler, saturate(warped), 0).rgb, distortion);
     }
     view = GradeExterior(view);
     // Preserve the original glass's hue and local surface variation. Normalize

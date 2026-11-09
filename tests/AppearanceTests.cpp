@@ -302,11 +302,26 @@ void CheckShippedProfiles(const char* profilePath)
                     solitudeMask[unsigned(uv.y) * 2048 + unsigned(uv.x)] == 0,
                 "Solitude stone or leading selected as glass");
     }
-    auto& farm = shipped.at(0);
-    Require(farm.polygons.size() == 24, "Farmhouse panes missing");
-    Require(farm.Contains(90.f / 1024, 100.f / 1024) && !farm.Contains(178.f / 1024, 100.f / 1024) &&
-                !farm.Contains(.5f, .5f),
-            "Farmhouse mask removed painted bars");
+    const auto& farm = shipped.at(0);
+    const float paneColumns[]{90, 255, 415, 615, 770, 940};
+    for (const float y : {100.f, 310.f, 550.f, 750.f})
+    {
+        for (const float x : paneColumns)
+        {
+            Require(farm.Contains(x / 1024, y / 1024), "Farmhouse pane missing");
+        }
+        for (const float x : {175.f, 340.f, 515.f, 690.f, 855.f})
+        {
+            Require(!farm.Contains(x / 1024, y / 1024), "Farmhouse mask removed vertical bars");
+        }
+    }
+    for (const float y : {215.f, 435.f, 657.f, 900.f})
+    {
+        for (const float x : paneColumns)
+        {
+            Require(!farm.Contains(x / 1024, y / 1024), "Farmhouse mask removed horizontal bars or frame");
+        }
+    }
     const auto& windhelm = shipped.at(2);
     Require(windhelm.Contains(202.f / 2048, 125.f / 2048) && !windhelm.Contains(202.f / 2048, 200.f / 2048),
             "Windhelm diamond lattice intersection selected as glass");

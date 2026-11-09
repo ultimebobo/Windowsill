@@ -15,7 +15,7 @@ import {BsaArchive} from '../tools/lib/bsa.mjs';
 import {decodeLz4} from '../tools/lib/lz4.mjs';
 import {summarizeBsa} from '../tools/list-bsa.mjs';
 import {inspectBsa} from '../tools/inspect-bsa.mjs';
-import {generateApertures} from '../tools/make-apertures.mjs';
+import {decodeRows, readMask} from '../tools/aperture-editor/model.mjs';
 import {inspectWindowMapping} from '../tools/window-mapping-report.mjs';
 import {unzip, records} from './support/package-inspection.mjs';
 import {
@@ -70,11 +70,17 @@ test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', (
 });
 test('companion ESP retains its three-record shape',
      () => { assert.deepEqual(records(makeESP()).map(record => record.type), [ 'TES4', 'GRUP', 'GLOB' ]); });
-test('legacy farmhouse and Riften polygons are preserved in the shipped profiles', () => {
+test('shipped Farmhouse and Riften masks match their authored labels', () => {
   const shipped = fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8');
-  const retained = text => text.slice(text.indexOf('[textures/architecture/farmhouse/'),
-                                      text.indexOf('[textures/architecture/windhelm/'));
-  assert.equal(retained(shipped), retained(generateApertures()));
+  const labelDirectory = path.join(projectRoot, 'config/Windowsill-labels');
+  const labelNames = ['bc4503ff590a2e66f4b6.expected.json', '6253134a53105135e88c.expected.json'];
+  for (const labelName of labelNames) {
+    const label = fs.readFileSync(path.join(labelDirectory, labelName), 'utf8');
+    const {texture, width, height, rows} = JSON.parse(label);
+    const expected = decodeRows(rows, width, height);
+    const actual = readMask(shipped, texture, width, height);
+    assert.equal(Buffer.compare(actual, expected), 0, `Shipped aperture pixels differ for ${texture}`);
+  }
 });
 test('Address Library flat and delta encodings retain offsets and scaling', () => {
   assert.deepEqual(readAddressOffset(addressLibrary(5), 1),

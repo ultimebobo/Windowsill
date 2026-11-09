@@ -1,3 +1,4 @@
+// Reference glass and trim coordinates in the Solitude and Windhelm texture atlases.
 #pragma once
 #include "config/Aperture.h"
 #include <array>
@@ -6,18 +7,18 @@ inline constexpr std::array solitudeGlass{
     ws::UVPoint{570, 830},   ws::UVPoint{660, 830},   ws::UVPoint{750, 830},   ws::UVPoint{840, 830},
     ws::UVPoint{570, 1630},  ws::UVPoint{660, 1630},  ws::UVPoint{750, 1630},  ws::UVPoint{840, 1630},
     ws::UVPoint{580, 750},   ws::UVPoint{840, 750},   ws::UVPoint{580, 1550},  ws::UVPoint{840, 1550},
-    ws::UVPoint{680, 930},   ws::UVPoint{740, 1030},  ws::UVPoint{680, 1730},  ws::UVPoint{740, 1830},
+    ws::UVPoint{680, 930},   ws::UVPoint{760, 1047},  ws::UVPoint{680, 1730},  ws::UVPoint{760, 1847},
     ws::UVPoint{1020, 330},  ws::UVPoint{1280, 630},  ws::UVPoint{1140, 140},  ws::UVPoint{1230, 1400},
     ws::UVPoint{1310, 1620}, ws::UVPoint{1420, 1400}, ws::UVPoint{1500, 1620}, ws::UVPoint{1660, 1400},
-    ws::UVPoint{1740, 1620}, ws::UVPoint{1850, 1400}, ws::UVPoint{1930, 1620}, ws::UVPoint{1230, 1220},
-    ws::UVPoint{1930, 1220}, ws::UVPoint{1269, 1083}, ws::UVPoint{1893, 1083}, ws::UVPoint{1365, 943},
+    ws::UVPoint{1740, 1620}, ws::UVPoint{1850, 1400}, ws::UVPoint{1930, 1620}, ws::UVPoint{1252, 1218},
+    ws::UVPoint{1908, 1220}, ws::UVPoint{1268, 1088}, ws::UVPoint{1892, 1090}, ws::UVPoint{1365, 943},
     ws::UVPoint{1797, 943},  ws::UVPoint{1530, 745},  ws::UVPoint{1630, 745}};
 inline constexpr std::array solitudeOpaque{
     ws::UVPoint{300, 800},   ws::UVPoint{400, 1600},  ws::UVPoint{950, 1200},  ws::UVPoint{1000, 900},
     ws::UVPoint{620, 830},   ws::UVPoint{708, 830},   ws::UVPoint{796, 830},   ws::UVPoint{708, 1770},
-    ws::UVPoint{570, 880},   ws::UVPoint{570, 1680},  ws::UVPoint{708, 970},   ws::UVPoint{708, 1770},
-    ws::UVPoint{1180, 1400}, ws::UVPoint{1269, 1400}, ws::UVPoint{1365, 1400}, ws::UVPoint{1580, 1400},
-    ws::UVPoint{1230, 1487}, ws::UVPoint{1850, 1487}, ws::UVPoint{1581, 715},  ws::UVPoint{1581, 777},
+    ws::UVPoint{570, 880},   ws::UVPoint{570, 1682},  ws::UVPoint{708, 970},   ws::UVPoint{708, 1770},
+    ws::UVPoint{1180, 1400}, ws::UVPoint{1270, 1400}, ws::UVPoint{1365, 1400}, ws::UVPoint{1580, 1400},
+    ws::UVPoint{1230, 1484}, ws::UVPoint{1850, 1487}, ws::UVPoint{1581, 718},  ws::UVPoint{1581, 772},
     ws::UVPoint{1581, 900},  ws::UVPoint{1269, 1040}, ws::UVPoint{1365, 1080}, ws::UVPoint{1797, 1080}};
 
 // Independent atlas acceptance points, including the previously omitted
