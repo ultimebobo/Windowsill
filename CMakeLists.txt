@@ -99,8 +99,8 @@ add_library(Windowsill SHARED
   src/rendering/DrawBindings.cpp
   src/rendering/DrawBindings.h
   src/rendering/PipelineStateGuard.h
-  src/rendering/PresentationHooks.cpp
-  src/rendering/PresentationHooks.h
+  src/rendering/SceneRenderHook.cpp
+  src/rendering/SceneRenderHook.h
   src/rendering/ProjectionPolicy.h
   src/rendering/RenderDevice.cpp
   src/rendering/RenderDevice.h

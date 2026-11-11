@@ -2,6 +2,7 @@
 #include "ShaderFixture.h"
 namespace shader_test
 {
+// Verify fractional pane visibility when the room depth and pane use different sample grids.
 void ShaderFixture::CheckJitteredPaneDepth()
 {
     const auto saved = params;
@@ -75,6 +76,61 @@ void ShaderFixture::CheckJitteredPaneDepth()
     UploadParameters();
 }
 
+// Verify that the composite uses the rendered depth rectangle and retains scene highlights.
+void ShaderFixture::CheckSceneComposition()
+{
+    const auto saved = params;
+    params.view = params.model = Mat4::Identity();
+    params.settings = {1.5f, 0, 0, 0};
+    params.material.z = 2;
+    params.reflection.w = 0;
+    params.quality = {0, 0, 1, 1};
+    params.exteriorDepth.w = 1;
+    params.depthJitter = {0, 0, 32, 40};
+    std::array<float, 64 * 64> depthPixels;
+    depthPixels.fill(.25f);
+    for (unsigned y = 0; y < 40; ++y)
+    {
+        for (unsigned x = 16; x < 32; ++x)
+        {
+            depthPixels[y * 64 + x] = .5f;
+        }
+    }
+    auto depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, 64, 64, depthPixels.data(), 64 * sizeof(float));
+    auto sceneColor = MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 64, 64, nullptr, 0, true);
+    auto brightExterior = MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 64, nullptr, 0, true);
+    const float highlight[]{2, .5f, .25f, 1};
+    context->ClearRenderTargetView(brightExterior.rtv.Get(), highlight);
+    std::swap(output, sceneColor);
+    std::swap(exterior, brightExterior);
+    UploadParameters();
+    Composite(glass.srv.Get(), depth.srv.Get());
+
+    D3D11_TEXTURE2D_DESC desc{};
+    output.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> readback;
+    CheckD3D(device->CreateTexture2D(&desc, nullptr, &readback));
+    context->CopyResource(readback.Get(), output.texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    CheckD3D(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(mapped.pData) +
+                                                     32 * mapped.RowPitch);
+    const float occludedRed = row[12 * 4];
+    const float visibleRed = row[48 * 4];
+    context->Unmap(readback.Get(), 0);
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(output, sceneColor);
+    std::swap(exterior, brightExterior);
+    params = saved;
+    UploadParameters();
+    Require(occludedRed < .01f && visibleRed > 1.9f,
+            "scene composite sampled outside the active depth rectangle or compressed highlights");
+}
+
+// Verify fractional border coverage without carving holes into the private scenery.
 void ShaderFixture::CheckWindowBorderCoverage()
 {
     const auto saved = params;
@@ -160,6 +216,7 @@ void ShaderFixture::CheckWindowBorderCoverage()
     UploadParameters();
 }
 
+// Verify that foreground occludes glass while the visible pane transmits the exterior.
 void ShaderFixture::CheckGlassOcclusion()
 {
     // Restore the exterior fixture for glass, foreground, and weather checks.
@@ -201,6 +258,7 @@ void ShaderFixture::CheckGlassOcclusion()
     Require(ReadPixel(10)[2] > 250, "Profile mask drew through a hidden pane");
 }
 
+// Exercise authored and generated masks across the supported aperture shapes.
 void ShaderFixture::CheckProfileMasks()
 {
     // Project the repeating mask at eight texels per pixel. Glass and leading
@@ -491,6 +549,7 @@ void ShaderFixture::CheckProfileMasks()
     context->PSSetShaderResources(3, 1, &apertureView);
 }
 
+// Verify view-dependent reflection intensity and roughness.
 void ShaderFixture::CheckGlassReflections()
 {
     params.settings.z = 1;
@@ -553,6 +612,7 @@ void ShaderFixture::CheckGlassReflections()
     params.material.z = 2;
 }
 
+// Verify tint, transmission, and the retained original glass contribution.
 void ShaderFixture::CheckGlassColorAndRetention()
 {
     // Original glass colors filter the same neutral scenery per texel. Include

@@ -2,6 +2,7 @@
 #include "plugin/Windowsill.h"
 #include "core/GameTaskPump.h"
 #include "plugin/GlassTuning.h"
+#include "rendering/SceneRenderHook.h"
 
 SKSEPluginInfo(
     .Version = {0, 2, 45, 0},
@@ -15,6 +16,8 @@ SKSEPluginInfo(
 
 namespace
 {
+bool sceneHookInstalled{};
+
 // Refresh console changes and scene state on the game thread.
 void UpdateScene()
 {
@@ -35,7 +38,7 @@ void UpdateScene()
     }
 }
 
-// Schedule scene updates independently of the swap-chain hooks.
+// Schedule scene updates independently of rendering.
 void StartScenePump()
 {
     const auto* tasks = SKSE::GetTaskInterface();
@@ -57,12 +60,15 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
 {
     switch (message->type)
     {
-    case SKSE::MessagingInterface::kDataLoaded:
-        if (!ws::Renderer::Get().Install())
+    case SKSE::MessagingInterface::kPostPostLoad:
+        sceneHookInstalled = ws::InstallSceneRenderHook();
+        if (!sceneHookInstalled)
         {
             spdlog::error("Could not install D3D11 renderer; no window changes applied");
         }
-        else if (ws::RegisterGlassConsole())
+        break;
+    case SKSE::MessagingInterface::kDataLoaded:
+        if (sceneHookInstalled && ws::RegisterGlassConsole())
         {
             ws::RegisterGlassMenu();
         }
@@ -81,7 +87,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
 // Load settings and register the lifecycle listener on supported Skyrim runtimes.
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
-    SKSE::Init(skse, SKSE::InitInfo{.log = false});
+    SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
     const auto directory = SKSE::log::log_directory();
     if (directory)
     {

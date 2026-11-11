@@ -13,7 +13,7 @@ struct Config
     unsigned maxDraws{12000}, maxPanes{96};
     unsigned maxRetainedMiB{1536};
     float brightness{1.0f}, leadCutoff{0.18f}, depthTolerance{0.00015f};
-    bool diagnostics{false}, legacyTextureMask{false};
+    bool diagnostics{false}, legacyTextureMask{false}, linearSceneColor{false};
     bool mappingDiagnostics{true};
     std::filesystem::path mappingLogDirectory;
     unsigned autoApertures{1};

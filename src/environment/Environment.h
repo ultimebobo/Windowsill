@@ -240,7 +240,7 @@ struct alignas(16) RenderParams
     Float4 camera{};   // xyz, animation seconds
     Float4 upper{}, lower{}, fogColor{}, fog{}, sunlight{}, ambient{}, sunDirection{}, precipitation{};
     Float4 glass{0.96f, 0.18f, 0.15f, 0}; // transmission, roughness, normal strength, legacy cutoff
-    Float4 quality{};                     // debug view, vertex colors present, unused, output is sRGB
+    Float4 quality{};     // debug view, vertex colors present, reciprocal interior scale, linear output
     Float4 reflection{0.04f, 0.04f, 0.04f, 0.35f}; // interior ambient fallback RGB, original glass opacity
     Float4 surface{-1, 4, 1, 0};    // alpha-test threshold (-1 disables), comparison, material alpha
     std::array<Float4, 4> clouds{}; // opacity, UV speed x/y, enabled
@@ -258,9 +258,9 @@ struct alignas(16) RenderParams
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
     Mat4 previousShadowView{Mat4::Identity()};
     Float4 shadowTransition{1, 0, 0, 0}; // completed-map interpolation, remaining slots unused
-    Float4 exteriorDepth{}; // near plane, reversed exterior projection, independent exterior view, reserved
+    Float4 exteriorDepth{}; // near plane, reversed projection, independent exterior view, scene output
     std::array<float, 4> exteriorClipPlane{}; // room-space plane facing out from the exterior facade
-    Float4 depthJitter{};   // stable presentation UV -> jittered game-depth UV offset
+    Float4 depthJitter{};   // depth UV offset and active depth width/height (zero uses the full texture)
     Float4 particleShape{}, particleMotion{}, particleAtlas{}, particleVolume{}, particleVelocity{},
         particleCenter{};
 };

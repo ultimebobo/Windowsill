@@ -1,5 +1,6 @@
 // Run the native WARP shader regression scenarios.
 #include "ShaderFixture.h"
+// Run the shader fixtures and report setup failures.
 int main(int argc, char** argv)
 try
 {
@@ -11,6 +12,7 @@ try
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},
+        {"CheckSceneComposition", [&] { fixture.CheckSceneComposition(); }},
         {"CheckWindowBorderCoverage", [&] { fixture.CheckWindowBorderCoverage(); }},
         {"CheckProfileMasks", [&] { fixture.CheckProfileMasks(); }},
         {"CheckGlassReflections", [&] { fixture.CheckGlassReflections(); }},

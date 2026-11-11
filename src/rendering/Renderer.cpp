@@ -1,9 +1,8 @@
-// Install the presentation hook and select the current room and glass settings for each frame.
+// Select the current room, scene targets, and glass settings for each world frame.
 #include "rendering/Renderer.h"
 #include "rendering/RenderPipeline.h"
 #include "scene/Scene.h"
 #include "environment/EnvironmentSampling.h"
-#include "rendering/PresentationHooks.h"
 #include "plugin/GlassTuning.h"
 
 namespace ws
@@ -23,25 +22,8 @@ Renderer& Renderer::Get()
     static auto* instance = new Renderer(config, Scene::Get());
     return *instance;
 }
-// Attach rendering to the game's swap chain.
-bool Renderer::Install()
-{
-    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-    if (!renderer)
-    {
-        return false;
-    }
-    auto* swap = reinterpret_cast<IDXGISwapChain*>(renderer->GetRuntimeData().renderWindows[0].swapChain);
-    if (!swap)
-    {
-        return false;
-    }
-    return InstallPresentationHooks(
-        swap, [](void* receiver, IDXGISwapChain* chain) { static_cast<Renderer*>(receiver)->Render(chain); },
-        this);
-}
 // Validate the current scene and pass a consistent glass preview to the pipeline.
-void Renderer::Render(IDXGISwapChain* swap)
+void Renderer::Render()
 {
     if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
     {
@@ -68,18 +50,30 @@ void Renderer::Render(IDXGISwapChain* swap)
     }
     auto* camera = RE::Main::WorldRootCamera();
     auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
-    if (!camera || !renderer)
+    const auto* graphics = RE::BSGraphics::State::GetSingleton();
+    if (!camera || !renderer || !graphics)
     {
         return;
     }
     auto* gameDepth = reinterpret_cast<ID3D11ShaderResourceView*>(
         renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kMAIN].depthSRV);
-    if (!gameDepth)
+    auto* gameColor = reinterpret_cast<ID3D11RenderTargetView*>(
+        renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMAIN].RTV);
+    if (!gameColor || !gameDepth)
     {
         return;
     }
     const auto preview = ReadGlassPreview();
     const auto glass = preview && !preview->compareWithIni ? std::optional{preview->values} : std::nullopt;
-    pipeline->Render(swap, packet, *camera, gameDepth, animationTime, glass);
+    const auto& resolution = graphics->GetRuntimeData();
+    const SceneView scene{gameColor,
+                          gameDepth,
+                          graphics->screenWidth,
+                          graphics->screenHeight,
+                          resolution.dynamicResolutionWidthRatio,
+                          resolution.dynamicResolutionHeightRatio,
+                          graphics->projectionPosScaleX,
+                          graphics->projectionPosScaleY};
+    pipeline->Render(scene, packet, *camera, animationTime, glass);
 }
 } // namespace ws

@@ -1,3 +1,4 @@
+// Verify portal mapping, exterior depth, and scene viewport math.
 #include "TestSupport.h"
 #include "core/PortalMath.h"
 #include "rendering/ProjectionPolicy.h"
@@ -5,6 +6,7 @@ using namespace ws;
 using test::Require;
 namespace
 {
+// Compare two coordinates using the fixture's world-space tolerance.
 void Equal(float a, float b)
 {
     if (std::abs(a - b) > 0.02f)
@@ -13,12 +15,14 @@ void Equal(float a, float b)
         throw std::runtime_error("coordinate mismatch");
     }
 }
+// Compare each coordinate of the transformed point.
 void Equal(Vec3 a, Vec3 b)
 {
     Equal(a.x, b.x);
     Equal(a.y, b.y);
     Equal(a.z, b.z);
 }
+// Build a representative perspective projection for the room.
 Mat4 RoomProjection()
 {
     Mat4 room{};
@@ -28,6 +32,7 @@ Mat4 RoomProjection()
     room.m[3][2] = 1;
     return room;
 }
+// Verify that the portal aligns entrances and preserves distinct view rays.
 void CheckPortalMapping()
 {
     const Vec3 inside{123, -456, 70}, outside{50000, -72000, 2300};
@@ -44,6 +49,7 @@ void CheckPortalMapping()
     auto right = Transform(portal, outside + Vec3{50, 0, 50});
     Equal(std::sqrt(Distance2(left, right)), 100);
 }
+// Check the room frustum's culling boundaries.
 void CheckFrustum()
 {
     auto clip = Mat4::Identity();
@@ -52,6 +58,7 @@ void CheckFrustum()
               !SphereVisible(clip, {1.05f, 0, .5f}, .1f)),
             "Frustum culling failed");
 }
+// Check exterior clipping with an independent far plane.
 void CheckExteriorDepth()
 {
     const auto room = RoomProjection();
@@ -68,6 +75,7 @@ void CheckExteriorDepth()
         }
     }
 }
+// Verify recovery of the authored lens across jitter phases.
 void CheckStableProjection()
 {
     // Remove jitter once, with either an already stable or shifted camera,
@@ -106,6 +114,7 @@ void CheckStableProjection()
               StablePresentationProjection(Mat4{}, -1, 1, -1, 1, ignored)),
             "Invalid camera/frustum was accepted");
 }
+// Check supersampling limits and explicit overrides.
 void CheckExteriorSampleScale()
 {
     Require(ExteriorSampleScale(1920, 1080, 0) == 2 && ExteriorSampleScale(3440, 1440, 0) == 1,
@@ -114,12 +123,26 @@ void CheckExteriorSampleScale()
                 ExteriorSampleScale(9000, 1440, 2) == 1,
             "sampling overrides ignored user choice or the maximum texture dimensions");
 }
+// Resolve both a reduced viewport and an already resized target.
+void CheckSceneViewport()
+{
+    Require(SceneViewportExtent(3440, 3440, .5f) == 1720 &&
+                SceneViewportExtent(1720, 3440, .5f) == 1720 &&
+                SceneViewportExtent(1720, 1720, 1.f) == 1720,
+            "scene scaling either ignored the render subrect or scaled a resized target twice");
+    Require(SceneViewportExtent(1440, 1440, .75f) == 1080 &&
+                SceneViewportExtent(720, 1440, 1.f) == 720 &&
+                SceneViewportExtent(720, 0, 0.f) == 720,
+            "scene viewport exceeded its target or lost a valid fallback extent");
+}
 } // namespace
+// Run the standalone projection and mapping checks.
 int main()
 {
     return test::Run({{"portal mapping", CheckPortalMapping},
                       {"frustum clipping", CheckFrustum},
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
-                      {"exterior sample scale", CheckExteriorSampleScale}});
+                      {"exterior sample scale", CheckExteriorSampleScale},
+                      {"scene viewport", CheckSceneViewport}});
 }

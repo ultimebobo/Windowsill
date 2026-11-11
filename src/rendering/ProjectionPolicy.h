@@ -1,9 +1,26 @@
+// Size the window passes and reconstruct Skyrim's perspective projection.
 #pragma once
 #include "core/PortalMath.h"
 #include <algorithm>
 
 namespace ws
 {
+// Resolve the top-left scene viewport for both resized textures and subrect rendering.
+inline unsigned SceneViewportExtent(unsigned textureExtent, unsigned screenExtent, float resolutionRatio)
+{
+    if (!textureExtent)
+    {
+        return 0;
+    }
+    const unsigned nominal = screenExtent ? screenExtent : textureExtent;
+    const float ratio = std::isfinite(resolutionRatio) && resolutionRatio > 0
+                            ? std::min(resolutionRatio, 1.f)
+                            : 1.f;
+    const auto pixels = static_cast<unsigned>(std::round(nominal * double(ratio)));
+    return std::clamp(pixels, 1u, textureExtent);
+}
+
+// Select the spatial sampling rate for Windowsill's private targets.
 inline unsigned ExteriorSampleScale(unsigned width, unsigned height, unsigned requested)
 {
     // A 2x target in each dimension quadruples color and depth storage.
@@ -15,6 +32,7 @@ inline unsigned ExteriorSampleScale(unsigned width, unsigned height, unsigned re
     }
     return requested == 2 || static_cast<unsigned long long>(width) * height <= autoPixelLimit ? 2 : 1;
 }
+// Offset clip coordinates by a fraction of the projection's width and height.
 inline Mat4 ShiftProjection(Mat4 matrix, float x, float y)
 {
     for (unsigned i = 0; i < 4; ++i)

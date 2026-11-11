@@ -1,3 +1,4 @@
+// Validate the active room and pass Skyrim's scene targets to the compositor.
 #pragma once
 #include "config/Config.h"
 #include "scene/FrameSource.h"
@@ -8,11 +9,14 @@ class RenderPipeline;
 class Renderer final
 {
   public:
+    // Bind configuration and captured frames to the engine-facing renderer.
     Renderer(const Config& settings, FrameSource& frames);
+    // Release the owned compositor.
     ~Renderer();
+    // Access the renderer retained for the life of the game process.
     static Renderer& Get();
-    bool Install();
-    void Render(IDXGISwapChain* swap);
+    // Render the current window view at the scene-to-image-space handoff.
+    void Render();
 
   private:
     FrameSource& frames;

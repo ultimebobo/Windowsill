@@ -28,16 +28,6 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
     return code;
 }
 } // namespace
-// Initialize the renderer from the device that owns the game swap chain.
-bool RenderDevice::Initialize(IDXGISwapChain* swap, const Config& settings)
-{
-    if (!Check(swap->GetDevice(IID_PPV_ARGS(&device)), "Get D3D11 device"))
-    {
-        return false;
-    }
-    return Initialize(device.Get(), settings);
-}
-
 // Create device resources and the isolated pipeline state.
 bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
 {
@@ -259,29 +249,19 @@ bool RenderDevice::CreatePipelineStates()
     b.SrcBlendAlpha = D3D11_BLEND_ONE;
     b.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-    if (!Check(device->CreateBlendState(&bs, &blend), "Glass blend"))
+    if (!Check(device->CreateBlendState(&bs, &blend), "Transparent blend"))
     {
         return false;
     }
-    return true;
+    // Scene alpha belongs to the engine and may be read by later effects.
+    b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN |
+                              D3D11_COLOR_WRITE_ENABLE_BLUE;
+    return Check(device->CreateBlendState(&bs, &glassBlend), "Scene color blend");
 }
-// Recreate the window render targets for the current output dimensions.
-bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
+// Recreate private targets only when the color allocation changes.
+bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sampleScale)
 {
-    ComPtr<ID3D11Texture2D> back;
-    if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&back))))
-    {
-        return false;
-    }
-    D3D11_TEXTURE2D_DESC desc{};
-    back->GetDesc(&desc);
-    // This compositor expects SDR output. HDR needs transfer-function aware composition.
-    if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM &&
-        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
-    {
-        return false;
-    }
-    if (desc.Width == width && desc.Height == height && sceneTexture && sceneSRV && sceneRTV && depthDSV &&
+    if (colorWidth == width && colorHeight == height && sceneTexture && sceneSRV && sceneRTV && depthDSV &&
         depthSRV && entrySRV && entryRTV)
     {
         return true;
@@ -292,11 +272,12 @@ bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
     depthDSV.Reset();
     depthSRV.Reset();
     depthTexture.Reset();
-    width = desc.Width;
-    height = desc.Height;
+    width = colorWidth;
+    height = colorHeight;
     const unsigned scale = ExteriorSampleScale(width, height, sampleScale);
     sceneWidth = width * scale;
     sceneHeight = height * scale;
+    D3D11_TEXTURE2D_DESC desc{};
     desc.Width = sceneWidth;
     desc.Height = sceneHeight;
     desc.MipLevels = 1;
@@ -305,8 +286,6 @@ bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
     desc.SampleDesc = {1, 0};
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    desc.MiscFlags = 0;
     if (!Check(device->CreateTexture2D(&desc, nullptr, &sceneTexture), "Exterior texture") ||
         !Check(device->CreateRenderTargetView(sceneTexture.Get(), nullptr, &sceneRTV), "Exterior RTV") ||
         !Check(device->CreateShaderResourceView(sceneTexture.Get(), nullptr, &sceneSRV), "Exterior SRV"))
@@ -342,7 +321,7 @@ bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
     {
         return false;
     }
-    spdlog::info("Window presentation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)",
+    spdlog::info("Scene color allocation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)",
                  width, height, sceneWidth, sceneHeight, scale * scale);
     return true;
 }

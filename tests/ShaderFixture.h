@@ -52,6 +52,8 @@ class ShaderFixture final : public test::SoftwareDevice
     void CheckTwoSidedScenery();
     void CheckGlassOcclusion();
     void CheckJitteredPaneDepth();
+    // Verify scene color and occlusion when depth uses a reduced viewport.
+    void CheckSceneComposition();
     void CheckWindowBorderCoverage();
     void CheckProfileMasks();
     void CheckGlassReflections();

@@ -98,6 +98,7 @@ void Config::Load()
     autoApertures = static_cast<unsigned>(read(L"AutoApertures", 1, 0, 2));
     anisotropy = static_cast<unsigned>(read(L"Anisotropy", 16, 1, 16));
     exteriorSampleScale = static_cast<unsigned>(read(L"ExteriorSampleScale", 0, 0, 2));
+    linearSceneColor = read(L"LinearSceneColor", 0, 0, 1) > 0;
     debugView = static_cast<unsigned>(read(L"DebugView", 0, 0, 3));
     for (const auto& setting : glassSettings)
     {

@@ -6,38 +6,58 @@
 namespace ws
 {
 // Render the captured room and its mapped windows in isolated D3D state.
-void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Frame>& packet,
-                            RE::NiCamera& camera, ID3D11ShaderResourceView* gameDepth, double animationTime,
+void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+                            RE::NiCamera& camera, double animationTime,
                             const std::optional<GlassSettings>& glassPreview)
 {
     if (failed)
     {
         return;
     }
+    D3D11_RENDER_TARGET_VIEW_DESC colorView{};
+    D3D11_SHADER_RESOURCE_VIEW_DESC depthView{};
+    scene.color->GetDesc(&colorView);
+    scene.depth->GetDesc(&depthView);
+    if (colorView.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || colorView.Texture2D.MipSlice != 0 ||
+        depthView.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || depthView.Texture2D.MostDetailedMip != 0)
+    {
+        return;
+    }
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    scene.color->GetResource(&resource);
+    if (FAILED(resource.As(&texture)))
+    {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC colorTexture{};
+    texture->GetDesc(&colorTexture);
+    ComPtr<ID3D11Device> currentDevice, depthDevice;
+    scene.color->GetDevice(&currentDevice);
+    scene.depth->GetDevice(&depthDevice);
+    if (!currentDevice || depthDevice.Get() != currentDevice.Get())
+    {
+        return;
+    }
+    UINT formatSupport{};
+    if (FAILED(currentDevice->CheckFormatSupport(colorView.Format, &formatSupport)) ||
+        !(formatSupport & D3D11_FORMAT_SUPPORT_BLENDABLE))
+    {
+        return;
+    }
     if (!gpu.device)
     {
-        if (!gpu.Initialize(swap, settings) || !shadows.Initialize(gpu.device.Get()))
+        if (!gpu.Initialize(currentDevice.Get(), settings) || !shadows.Initialize(gpu.device.Get()))
         {
             failed = true;
             return;
         }
         spdlog::info("D3D11 renderer initialized: triple-buffered 4096-square shadows (192 MiB), bounded "
-                     "batches, {}x anisotropic surfaces; SDR composition at Present",
+                     "batches, {}x anisotropic surfaces; composition before post-processing",
                      settings.anisotropy);
     }
-    ComPtr<ID3D11Device> currentDevice;
-    if (FAILED(swap->GetDevice(IID_PPV_ARGS(&currentDevice))) || currentDevice.Get() != gpu.device.Get())
-    {
-        return;
-    }
-    if (!gpu.Resize(swap, settings.exteriorSampleScale))
-    {
-        return;
-    }
-    ComPtr<ID3D11Texture2D> back;
-    ComPtr<ID3D11RenderTargetView> backRTV;
-    if (FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&back))) ||
-        FAILED(gpu.device->CreateRenderTargetView(back.Get(), nullptr, &backRTV)))
+    if (currentDevice.Get() != gpu.device.Get() ||
+        !gpu.Resize(colorTexture.Width, colorTexture.Height, settings.exteriorSampleScale))
     {
         return;
     }
@@ -51,8 +71,10 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     const auto& glass = glassPreview ? *glassPreview : settings.glass;
     FrameState state;
     state.viewport = {0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
+    state.colorWidth = SceneViewportExtent(gpu.width, scene.screenWidth, scene.widthRatio);
+    state.colorHeight = SceneViewportExtent(gpu.height, scene.screenHeight, scene.heightRatio);
     BindPipeline(state);
-    if (!PrepareFrame(state, *packet, camera, *back.Get(), animationTime, glass))
+    if (!PrepareFrame(state, *packet, camera, scene, colorView.Format, animationTime, glass))
     {
         return;
     }
@@ -110,7 +132,9 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
             top = std::min(top, y);
             bottom = std::max(bottom, y);
         }
-        const float padding = std::ceil(glass.distortionPixels) + 2;
+        const float privatePixelsPerScenePixel = std::max(float(gpu.width) / state.colorWidth,
+                                                          float(gpu.height) / state.colorHeight);
+        const float padding = std::ceil((glass.distortionPixels + 2) * privatePixelsPerScenePixel);
         if (!crossesEye)
         {
             state.bounds = {LONG(std::clamp(std::floor(left) - padding, 0.f, float(gpu.width))),
@@ -141,14 +165,15 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
         }
         RenderScenery(state, *packet);
         RenderWeather(state, *packet);
-        CompositeGlass(state, gameDepth, backRTV.Get());
+        CompositeGlass(state, scene);
     }
     LogFrame(state, *packet, camera);
 }
 
 // Initialize the camera, exterior projection, and lighting constants.
 bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera,
-                                  ID3D11Texture2D& back, double animationTime, const GlassSettings& glass)
+                                  const SceneView& scene, DXGI_FORMAT colorFormat, double animationTime,
+                                  const GlassSettings& glass)
 {
     state.animationTime = animationTime;
     state.portal = frame.portal;
@@ -156,21 +181,18 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     state.animationElapsed = animationTime - frame.exterior->animationTime;
     std::memcpy(state.params.view.m, camera.GetRuntimeData().worldToCam, sizeof(state.params.view.m));
     const auto& frustum = camera.GetRuntimeData2().viewFrustum;
-    Mat4 presentation{};
+    Mat4 stableView{};
     state.stableCamera =
         !frustum.bOrtho && StablePresentationProjection(state.params.view, frustum.fLeft, frustum.fRight,
-                                                        frustum.fBottom, frustum.fTop, presentation);
+                                                        frustum.fBottom, frustum.fTop, stableView);
     if (state.stableCamera)
     {
-        state.params.view = presentation;
+        // Resolve any jitter already in NiCamera, then apply the world pass jitter once.
+        state.params.view = ShiftProjection(stableView, SafeFloat(scene.jitterX, 0, -0.01f, 0.01f),
+                                            SafeFloat(scene.jitterY, 0, -0.01f, 0.01f));
     }
-    if (auto* graphics = RE::BSGraphics::State::GetSingleton())
-    {
-        // The main depth buffer is still jittered, even though presentation is
-        // stable. Query its shifted pixel instead of moving the exterior image.
-        state.params.depthJitter = {SafeFloat(graphics->projectionPosScaleX, 0, -0.01f, 0.01f) * 0.5f,
-                                    SafeFloat(graphics->projectionPosScaleY, 0, -0.01f, 0.01f) * -0.5f, 0, 0};
-    }
+    state.params.depthJitter.z = float(state.colorWidth);
+    state.params.depthJitter.w = float(state.colorHeight);
     if (!Inverse(state.params.view, state.params.inverseView) ||
         !Inverse(frame.portal, state.params.skyBasis))
     {
@@ -190,6 +212,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
         return false;
     }
     state.params.exteriorDepth.x = SafeFloat(camera.GetNearPlane(), 5, 0.1f, 128);
+    state.params.exteriorDepth.w = 1;
     state.exteriorClip =
         ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * frame.portal;
     state.params.settings = {settings.brightness, glass.tint, glass.reflection, glass.distortionPixels};
@@ -220,13 +243,11 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     state.params.glass = {glass.transmission, glass.roughness, glass.normalStrength, settings.leadCutoff};
     state.params.reflection = frame.reflection;
     state.params.reflection.w = glass.opacity;
-    D3D11_TEXTURE2D_DESC outputDesc{};
-    back.GetDesc(&outputDesc);
+    const bool linearScene = settings.linearSceneColor || colorFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                             colorFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                             colorFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
     state.params.quality = {static_cast<float>(settings.debugView), 0, 1 / settings.interiorScale,
-                            outputDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
-                                    outputDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
-                                ? 1.0f
-                                : 0.0f};
+                            linearScene ? 1.0f : 0.0f};
     std::array<ID3D11ShaderResourceView*, 4> cloudViews{};
     for (unsigned i = 0; i < 4; ++i)
     {
@@ -430,25 +451,29 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
         }
     }
 }
-// Composite the exterior and retained glazing onto the game back buffer.
-void RenderPipeline::CompositeGlass(FrameState& state, ID3D11ShaderResourceView* gameDepth,
-                                    ID3D11RenderTargetView* backRTV)
+// Composite the window into the active rectangle of the game's scene color.
+void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
 {
     gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
     state.params.exteriorDepth.y = 0;
     gpu.context->RSSetState(gpu.windowRaster.Get());
-    // A display pixel samples the center of its 2x2 exterior footprint. Bilinear
-    // sampling averages those four samples immediately, including on camera cuts.
-    gpu.context->RSSetViewports(1, &state.viewport);
-    gpu.context->RSSetScissorRects(1, &state.bounds);
-    state.params.viewport.x = 1.f / gpu.width;
-    state.params.viewport.y = 1.f / gpu.height;
-    auto* target = backRTV;
+    // The private targets stay allocated at full size across dynamic-resolution changes.
+    const D3D11_VIEWPORT viewport{0, 0, float(state.colorWidth), float(state.colorHeight), 0, 1};
+    const D3D11_RECT bounds{
+        state.bounds.left * LONG(state.colorWidth) / LONG(gpu.width),
+        state.bounds.top * LONG(state.colorHeight) / LONG(gpu.height),
+        (state.bounds.right * LONG(state.colorWidth) + LONG(gpu.width) - 1) / LONG(gpu.width),
+        (state.bounds.bottom * LONG(state.colorHeight) + LONG(gpu.height) - 1) / LONG(gpu.height)};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetScissorRects(1, &bounds);
+    state.params.viewport.x = 1.f / state.colorWidth;
+    state.params.viewport.y = 1.f / state.colorHeight;
+    auto* target = scene.color;
     gpu.context->OMSetRenderTargets(1, &target, nullptr);
-    gpu.context->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
+    gpu.context->OMSetBlendState(gpu.glassBlend.Get(), nullptr, 0xffffffff);
     gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
     gpu.context->PSSetShader(gpu.glassPS.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* resources[]{gpu.sceneSRV.Get(), gameDepth};
+    ID3D11ShaderResourceView* resources[]{gpu.sceneSRV.Get(), scene.depth};
     gpu.context->PSSetShaderResources(1, 2, resources);
     auto* outdoorDepth = gpu.depthSRV.Get();
     gpu.context->PSSetShaderResources(6, 1, &outdoorDepth);
@@ -471,11 +496,10 @@ void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const
             "Composite {:08X}: {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
             "scenery clipped at exterior facade",
             frame.cell, state.outdoorDraws, state.distantDraws, state.paneDraws, state.unowned);
-        spdlog::info("Exterior depth: reversed D32, near={:.2f}, infinite far; room far={:.0f}; stable "
-                     "presentation projection={}; game-depth jitter=({:.3f},{:.3f}) display pixels",
+        spdlog::info("Exterior depth: reversed D32, near={:.2f}, infinite far; room far={:.0f}; "
+                     "scene viewport={}x{}; reconstructed world jitter={}",
                      state.params.exteriorDepth.x, camera.GetRuntimeData2().viewFrustum.fFar,
-                     state.stableCamera, state.params.depthJitter.x * gpu.width,
-                     state.params.depthJitter.y * gpu.height);
+                     state.colorWidth, state.colorHeight, state.stableCamera);
         spdlog::info("Exterior layers: {} source-flagged decals; {} weather-record sprite particles; {} "
                      "animated effect surfaces; {} camera-facing surfaces",
                      state.decalDraws, state.weatherParticles,

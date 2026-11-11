@@ -20,7 +20,7 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 - Palette-colored fire/effect surfaces with captured UV, opacity and intensity animation curves, camera-facing flame cards, authored alpha/additive blending, and exclusion of heat-distortion and unsupported fade-dependent surfaces from color rendering.
 - Landscape LOD normal decoding and available terrain noise detail.
 - An independent reversed floating-point exterior depth range, preserving closely spaced distant surfaces and scenery beyond the room camera's far plane.
-- Stable presentation projection, jitter-corrected room-depth sampling, and optional four-sample spatial antialiasing during camera motion.
+- Scene-aligned projection and room-depth sampling, with optional four-sample spatial antialiasing.
 - Light-space receiver-plane shadow filtering and source-flagged decal layering, avoiding camera-dependent shadow-bias dropouts and coplanar overlay depth conflicts.
 - Configurable capture budgets, material filters, and diagnostic views.
 
@@ -33,10 +33,10 @@ For component responsibilities, dependency contracts and the scene/render workfl
 ## Requirements
 
 - A supported x64 Skyrim Special Edition or Anniversary Edition runtime, with matching SKSE64 and Address Library.
-- D3D11.1 support and SDR output.
+- D3D11.1 support.
 - The Microsoft Visual C++ x64 runtime.
 
-The plugin enforces a runtime allowlist in [Plugin.cpp](src/plugin/Plugin.cpp); inclusion is not a tested compatibility guarantee. Original Skyrim and Skyrim VR are unsupported. ENB, HDR, frame generation, and Direct3D conversion layers are unsupported. The exterior lighting simulation runs independently of vanilla or Community Shaders and adds no Community Shaders dependency. Live compatibility with Community Shaders remains unverified; its custom tone mapping, linear lighting, PBR and other advanced effects are not reproduced.
+The plugin enforces the runtime allowlist in [Plugin.cpp](src/plugin/Plugin.cpp). Windowsill composites into Skyrim's main D3D11 scene buffer before image-space effects. Upscalers and post-processors that consume this scene receive the composite through the normal rendering pipeline. Individual ENB, ReShade, Community Shaders, HDR, frame generation, and Direct3D conversion-layer setups still need in-game verification.
 
 ## Installation
 
@@ -59,7 +59,8 @@ Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim to set your startup values
 | `GlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass |
 | `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
 | `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |
-| `ExteriorSampleScale` | `0`: automatic by output size (default); `1`: native; `2`: double each dimension when supported |
+| `ExteriorSampleScale` | `0` selects sampling by scene texture size, `1` uses the texture size, and `2` doubles each dimension where supported |
+| `LinearSceneColor` | Set to `1` if your lighting mod stores linear RGB in Skyrim's main scene buffer |
 | `IncludeTextures`, `ExcludeTextures` | Filter candidate window materials |
 | `AutoApertures` | `1`: detect unprofiled windows; `2`: also regenerate general profiles from textures; `0`: profiles only |
 | `YawCorrectionDegrees`, `InteriorScale` | Calibrate entrance orientation and fallback scale; paired apertures set their own scale |
@@ -163,7 +164,7 @@ The [offline Aperture Editor](tools/aperture-editor/README.md) opens the shipped
 
 - The exterior is retained static geometry, not a continuously loaded outdoor scene. Actors, animated water, grass, moving-object shadows, full terrain blending, and unloaded scenery are not reproduced. Retained static scenery does cast time-varying directional shadows.
 - Sky, nocturnal light direction, weather effects, and reflections are approximations. Frozen in-progress weather blends can finish locally; subsequent random weather selection still depends on the engine. Live exterior/interior comparisons remain unverified.
-- Composition runs at presentation time, outside Skyrim's temporal antialiasing and postprocessing. It uses a stable projection. Automatic sampling uses four spatial samples per pixel at up to 2,073,600 output pixels and native resolution for larger outputs. At 3440×1440, doubling the exterior dimensions adds about 170 MiB to the color and depth targets. Exposure matching and renderer-specific composition still need live validation.
+- The compositor follows the world pass's projection jitter and render viewport. Temporal effects use Skyrim's existing glass depth and motion vectors, so the reconstructed exterior can show temporal artifacts during movement. Automatic sampling uses four spatial samples per pixel up to a 2,073,600-pixel scene color allocation. At 3440×1440, explicitly doubling the exterior dimensions adds about 170 MiB to the color and depth targets.
 - Window-centered matching compensates for floorplan offsets. Correspondence and host identification remain heuristic, so some layouts can still pair incorrectly or retain the original glass. Inaccurate facade estimates can place the virtual eye at the wrong exterior position.
 - Supported fire/effect meshes retain their textures and geometry. Rotate-about-up and face-center billboards follow the current mapped camera; other billboard modes retain their captured pose. Supported material float controllers animate UVs, alpha and intensity; other controllers, particle emitters, mesh deformation and effect lighting are not reproduced. Heat-haze distortion volumes and effect materials with angle-falloff or soft-effect flags are omitted. This also removes affected smoke and glow layers until their fades can be reproduced. Camera-facing surfaces do not cast retained-scenery shadows.
 - Special glass shaders and complex PBR materials are unsupported. Captured resource quality and configured budgets limit visible detail.

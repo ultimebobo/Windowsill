@@ -6,6 +6,15 @@
 
 namespace ws
 {
+struct SceneView
+{
+    ID3D11RenderTargetView* color;
+    ID3D11ShaderResourceView* depth;
+    unsigned screenWidth, screenHeight;
+    float widthRatio, heightRatio;
+    float jitterX, jitterY;
+};
+
 class RenderPipeline final
 {
   public:
@@ -22,8 +31,8 @@ class RenderPipeline final
         windowMapping.Reset();
     }
     // Render the retained scenery through the room's visible glass.
-    void Render(IDXGISwapChain* swap, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
-                ID3D11ShaderResourceView* gameDepth, double animationTime,
+    void Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
+                double animationTime,
                 const std::optional<GlassSettings>& glassPreview);
 
   private:
@@ -31,6 +40,7 @@ class RenderPipeline final
     {
         RenderParams params{};
         D3D11_VIEWPORT viewport{};
+        unsigned colorWidth{}, colorHeight{};
         Mat4 exteriorClip{};
         Mat4 portal{};
         D3D11_RECT bounds{};
@@ -40,8 +50,8 @@ class RenderPipeline final
         unsigned outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{}, weatherParticles{};
     };
     // Initialize camera and shader constants using this frame's glass settings.
-    bool PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera, ID3D11Texture2D& back,
-                      double animationTime, const GlassSettings& glass);
+    bool PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera, const SceneView& scene,
+                      DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass);
     // Bind common state for subsequent passes.
     void BindPipeline(const FrameState& state);
     // Mark glass pixels used by exterior precipitation.
@@ -53,8 +63,7 @@ class RenderPipeline final
     // Draw exterior precipitation behind the glass.
     void RenderWeather(FrameState& state, const Frame& frame);
     // Blend the exterior and original glass into the game's frame.
-    void CompositeGlass(FrameState& state, ID3D11ShaderResourceView* gameDepth,
-                        ID3D11RenderTargetView* backRTV);
+    void CompositeGlass(FrameState& state, const SceneView& scene);
     // Report per-room rendering statistics.
     void LogFrame(const FrameState& state, const Frame& frame, const RE::NiCamera& camera);
     const Config& settings;

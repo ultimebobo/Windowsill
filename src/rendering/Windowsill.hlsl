@@ -107,9 +107,14 @@ float3 Encode(float3 c)
     return lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
 }
 
-// Prepare the graded color for the SDR render target.
+// Encode the composite for the target's color space.
 float3 Display(float3 c)
 {
+    if (ExteriorDepthParams.w > 0)
+    {
+        // Leave highlight range intact for the game's exposure and tone mapping.
+        return Quality.w > 0 ? max(c, 0) : Encode(c);
+    }
     // Some weather and image-space presets expect a later exposure pass.
     // Reserve highlight range for their amplified values on the SDR target.
     if (ImageGrade.z > 1 || ImageSpace.x > 1 || ImageSpace.y > 0 ||
@@ -142,24 +147,34 @@ float3 GradeExterior(float3 linearColor)
     return Linear(c);
 }
 
-// Read room depth at the jittered location of a display pixel.
+// Resolve the rendered depth region within a possibly larger texture.
+uint2 ActiveDepthSize()
+{
+    uint width;
+    uint height;
+    GameDepth.GetDimensions(width, height);
+    uint2 size = uint2(width, height);
+    if (all(DepthJitter.zw > 0))
+    {
+        size = min(size, uint2(DepthJitter.zw));
+    }
+    return size;
+}
+
+// Read room depth at the corresponding point in the rendered region.
 float VisibleSurfaceDepth(float4 position)
 {
-    uint dw;
-    uint dh;
-    GameDepth.GetDimensions(dw, dh);
+    uint2 size = ActiveDepthSize();
     float2 uv = position.xy * Viewport.xy + DepthJitter.xy;
-    return GameDepth.Load(int3(min(uint2(saturate(uv) * float2(dw, dh)), uint2(dw - 1, dh - 1)), 0));
+    return GameDepth.Load(int3(min(uint2(saturate(uv) * size), size - 1), 0));
 }
 
 // Resolve how much of the pane is visible across nearby room-depth samples.
 float PaneVisibility(float4 position, float2 slope, float2 offset)
 {
-    uint dw;
-    uint dh;
-    GameDepth.GetDimensions(dw, dh);
+    uint2 size = ActiveDepthSize();
     float2 uv = (position.xy + offset) * Viewport.xy + DepthJitter.xy;
-    float2 location = uv * float2(dw, dh) - 0.5;
+    float2 location = uv * size - 0.5;
     int2 origin = int2(floor(location));
     float2 fraction = frac(location);
     float coverage = 0;
@@ -172,8 +187,8 @@ float PaneVisibility(float4 position, float2 slope, float2 offset)
         [unroll]
         for (int x = 0; x < 2; ++x)
         {
-            int2 pixel = clamp(origin + int2(x, y), int2(0, 0), int2(dw - 1, dh - 1));
-            float2 samplePosition = ((float2(pixel) + 0.5) / float2(dw, dh) - DepthJitter.xy) / Viewport.xy;
+            int2 pixel = clamp(origin + int2(x, y), int2(0, 0), int2(size) - 1);
+            float2 samplePosition = ((float2(pixel) + 0.5) / size - DepthJitter.xy) / Viewport.xy;
             float paneDepth = position.z + dot(slope, samplePosition - position.xy);
             float match = abs(paneDepth - GameDepth.Load(int3(pixel, 0))) <= Viewport.z ? 1 : 0;
             float2 weight = lerp(1 - fraction, fraction, float2(x, y));
