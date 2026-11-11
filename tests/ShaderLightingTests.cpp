@@ -1,3 +1,4 @@
+// Exercise lighting, material effects, weather, and context isolation on WARP.
 #include "ShaderFixture.h"
 namespace shader_test
 {
@@ -443,6 +444,7 @@ void ShaderFixture::CheckEffectsAndTerrain()
     params = beforeEffects;
 }
 
+// Verify particle placement, appearance, clipping, and motion through the window.
 void ShaderFixture::CheckWeatherSprites()
 {
     // Render weather through its production instanced stages with actual sprite
@@ -462,10 +464,10 @@ void ShaderFixture::CheckWeatherSprites()
     weatherState.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
     ComPtr<ID3D11DepthStencilState> weatherRead;
     CheckD3D(device->CreateDepthStencilState(&weatherState, &weatherRead));
-    const Float4 opening{0, 0, 1, -.5f}, roomSide{0, 0, 1, -100};
+    const Float4 opening{0, 0, 1, -.5f}, closedAperture{};
     auto weatherOpening = MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, &opening, sizeof(opening));
     auto closedWeatherOpening =
-        MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, &roomSide, sizeof(roomSide));
+        MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, &closedAperture, sizeof(closedAperture));
     auto zeroGameDepth = MakeTexture(DXGI_FORMAT_R32_FLOAT, 1, 1, &front, 4);
     const unsigned weatherRed = 0xff0000ff;
     auto weatherSprite = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, &weatherRed, 4);
@@ -521,6 +523,10 @@ void ShaderFixture::CheckWeatherSprites()
     };
     const auto flakes = weatherFrame(weatherSprite.srv.Get(), weatherOpening.srv.Get());
     Require(coloredPixels(flakes) > 5, "Weather-record sprite particles were invisible");
+    params.exteriorClipPlane = WindowExteriorClipPlane(Mat4::Identity(), {0, 0, 8}, {0, 0, -1}, 1);
+    Require(coloredPixels(weatherFrame(weatherSprite.srv.Get(), weatherOpening.srv.Get())) == 0,
+            "Weather particles on the room side of the facade were visible");
+    params.exteriorClipPlane = {};
     params.particleCenter.z = 16;
     Require(coloredPixels(weatherFrame(weatherSprite.srv.Get(), weatherOpening.srv.Get())) <
                 coloredPixels(flakes),
@@ -543,7 +549,7 @@ void ShaderFixture::CheckWeatherSprites()
     Require(coloredPixels(weatherFrame(masked.srv.Get(), weatherOpening.srv.Get())) == 0,
             "Transparent snow sprite holes became white balls");
     Require(coloredPixels(weatherFrame(weatherSprite.srv.Get(), closedWeatherOpening.srv.Get())) == 0,
-            "Weather was drawn inside the room");
+            "Weather was drawn outside the glass aperture");
     Require(coloredPixels(weatherFrame(weatherSprite.srv.Get(), weatherOpening.srv.Get(), 1)) == 0,
             "Snow ignored foreground exterior depth");
     params.particleMotion = {1, 0, -1, .5f};

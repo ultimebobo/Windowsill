@@ -10,7 +10,6 @@ struct Config
 {
     bool enabled{true};
     float captureRadius{30000}, doorRadius{2500}, captureSeconds{2}, paneRange{5000};
-    float windowRevealDepth{128};
     unsigned maxDraws{12000}, maxPanes{96};
     unsigned maxRetainedMiB{1536};
     float brightness{1.0f}, leadCutoff{0.18f}, depthTolerance{0.00015f};

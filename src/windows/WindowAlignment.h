@@ -1,8 +1,10 @@
+// Extract window surfaces and map views through matched facade openings.
 #pragma once
 #include "core/PortalMath.h"
 #include "geometry/GeometryRanges.h"
 #include "config/Aperture.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -17,40 +19,25 @@ struct WindowSurface
     Vec3 center{}, normal{};
     float width{}, height{}, radius{};
     std::vector<IndexRange> ranges;
+    float frontDepth{};
 };
+// Project a vector onto an axis.
 inline float WindowDot(Vec3 a, Vec3 b)
 {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
+// Return a vector perpendicular to both inputs.
 inline Vec3 WindowCross(Vec3 a, Vec3 b)
 {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
+// Normalize a valid direction, or return zero for degenerate input.
 inline Vec3 WindowUnit(Vec3 v)
 {
     const float length = std::sqrt(WindowDot(v, v));
     return length > 1e-6f && std::isfinite(length) ? Vec3{v.x / length, v.y / length, v.z / length} : Vec3{};
 }
-// Rasterize the split pane in a fixed plane, so shell cuts cannot move with the
-// room camera's pixel grid. The radius encloses every retained pane vertex.
-inline Mat4 WindowRevealView(const WindowSurface& surface)
-{
-    const auto n = WindowUnit(surface.normal);
-    const auto right = WindowUnit(WindowCross({0, 0, 1}, n));
-    const auto up = WindowCross(n, right);
-    const float extent = std::max(surface.radius * 1.01f, 1.f);
-    auto view = Mat4::Identity();
-    const Vec3 axes[]{right, up, n};
-    for (unsigned i = 0; i < 3; ++i)
-    {
-        view.m[i][0] = axes[i].x / extent;
-        view.m[i][1] = axes[i].y / extent;
-        view.m[i][2] = axes[i].z / extent;
-        view.m[i][3] = -WindowDot(axes[i], surface.center) / extent;
-    }
-    view.m[2][3] += .5f;
-    return view;
-}
+// Crop the exterior culling projection to the current window rectangle.
 inline Mat4 CropWindowClip(const Mat4& clip, float left, float bottom, float right, float top)
 {
     if (right <= left || top <= bottom)
@@ -64,6 +51,7 @@ inline Mat4 CropWindowClip(const Mat4& clip, float left, float bottom, float rig
     crop.m[1][3] = -(top + bottom) / (top - bottom);
     return crop * clip;
 }
+// Decode a packed half-precision texture coordinate.
 inline float WindowUVHalf(std::uint16_t bits)
 {
     const unsigned exponent = (bits >> 10) & 31, fraction = bits & 1023;
@@ -75,6 +63,7 @@ inline float WindowUVHalf(std::uint16_t bits)
         std::ldexp(float(exponent ? 1024 + fraction : fraction), exponent ? int(exponent) - 25 : -24);
     return bits & 32768 ? -value : value;
 }
+// Select triangles whose UVs cover the verified glass mask.
 template <class Contains>
 std::vector<std::uint8_t> WindowGlassTriangles(std::span<const UVPoint> uv,
                                                std::span<const std::uint16_t> indices, Contains contains)
@@ -237,9 +226,10 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
         {
             for (unsigned v = 0; v < 3; ++v)
             {
-                surface.radius =
-                    std::max(surface.radius,
-                             std::sqrt(Distance2(surface.center, vertices[indices[triangles[t].first + v]])));
+                const auto vertex = vertices[indices[triangles[t].first + v]];
+                surface.radius = std::max(surface.radius, std::sqrt(Distance2(surface.center, vertex)));
+                surface.frontDepth = std::max(surface.frontDepth,
+                                              std::abs(WindowDot(vertex - surface.center, surface.normal)));
             }
         }
         result.push_back(std::move(surface));
@@ -250,6 +240,37 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
     }
     return result;
 }
+// Measure the front of the overlapping glazing and trim in the same window mesh.
+inline float WindowFrontDepth(const WindowSurface& glass, std::span<const WindowSurface> layers)
+{
+    constexpr float maximumLayerDepth = 64.f;
+    const Vec3 right{-glass.normal.y, glass.normal.x, 0};
+    float depth = glass.frontDepth;
+    for (const auto& layer : layers)
+    {
+        const auto offset = layer.center - glass.center;
+        const float front = WindowDot(offset, glass.normal) + layer.frontDepth;
+        if (front > depth && front <= maximumLayerDepth &&
+            std::abs(WindowDot(glass.normal, layer.normal)) >= .996f &&
+            std::abs(WindowDot(offset, right)) < .5f * (glass.width + layer.width) &&
+            std::abs(offset.z) < .5f * (glass.height + layer.height))
+        {
+            depth = front;
+        }
+    }
+    return depth;
+}
+
+// Build a room-space plane that keeps scenery beyond the outer window face.
+inline std::array<float, 4> WindowExteriorClipPlane(const Mat4& portal, Vec3 paneCenter, Vec3 roomNormal,
+                                                    float exteriorClearance)
+{
+    const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
+    const auto inward = WindowUnit(roomNormal);
+    return {-inward.x, -inward.y, -inward.z, WindowDot(inward, paneCenter) - scale * exteriorClearance};
+}
+
+// Align the exterior opening to the interior center, facing, and scale.
 inline Mat4 UprightWindowPortal(Vec3 inside, Vec3 outside, Vec3 insideNormal, Vec3 outsideNormal, float scale)
 {
     const float angle =

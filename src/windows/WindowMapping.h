@@ -13,8 +13,8 @@ struct MappedWindow
     Mat4 portal;
     bool inferred{};
     bool estimated{};
-    Mat4 revealView{};
-    Float4 revealPlane{};
+    Vec3 roomNormal{};
+    float exteriorClearance{};
 };
 // Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)

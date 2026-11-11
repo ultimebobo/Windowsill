@@ -474,7 +474,7 @@ void ShaderFixture::CheckProfileMasks()
     Require(ReadPixel(10)[2] > 250, "Solitude glass overwrote foreground");
     params.uvTransform = {1, 1, 0, 0};
     // Magnify one mask texel to eight display pixels. The glass should fade
-    // into the leading, and the matching exterior cut must include that fade.
+    // into the leading, and the weather aperture must include that fade.
     const unsigned char edgePixels[]{255, 255, 255, 255, 0, 0, 0, 0};
     auto closeMask = MakeTexture(DXGI_FORMAT_R8_UNORM, 8, 1, edgePixels, 8);
     auto* closeView = closeMask.srv.Get();
@@ -487,11 +487,7 @@ void ShaderFixture::CheckProfileMasks()
     Require(ReadPixel(27)[2] > 10 && ReadPixel(36)[2] < 245,
             "Close-up aperture still followed the narrow mask texel edge");
     Require(std::abs(readEntryAt(36)[2]) > .9f && readEntryAt(38)[2] == 0,
-            "The exterior glass cut did not follow the feathered aperture");
-    params.exteriorDepth.w = 1;
-    Require(readEntryAt(36)[0] == 1 && readEntryAt(38)[0] == 0,
-            "The shell reveal omitted the visible aperture edge");
-    params.exteriorDepth.w = 0;
+            "The weather aperture did not follow the feathered glass");
     context->PSSetShaderResources(3, 1, &apertureView);
 }
 

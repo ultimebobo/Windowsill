@@ -1,3 +1,4 @@
+// Declare the shared WARP fixture used by the shader regression suites.
 #pragma once
 #include "D3DTestSupport.h"
 #include <Windows.h>
@@ -16,7 +17,6 @@
 #include <fstream>
 #include "config/Aperture.h"
 #include "WindowCoverage.h"
-#include "rendering/Shader.h"
 #include "geometry/EffectAnimation.h"
 #include "geometry/Billboard.h"
 #include "core/PortalMath.h"
@@ -47,8 +47,8 @@ class ShaderFixture final : public test::SoftwareDevice
   public:
     explicit ShaderFixture(const char* profilePath);
     void CheckHostClipping();
-    void CheckWindowReveals();
-    void CheckStableWindowReveals();
+    // Verify depth parallax through a window with facade clipping.
+    void CheckExteriorViewPosition();
     void CheckTwoSidedScenery();
     void CheckGlassOcclusion();
     void CheckJitteredPaneDepth();

@@ -231,6 +231,10 @@ bool WindowMapping::Finish(RenderDevice& gpu)
                 if (std::find(exterior.begin(), exterior.end(), job.mesh) != exterior.end())
                 {
                     auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, 2048, true);
+                    for (auto& pane : mesh.surfaces)
+                    {
+                        pane.frontDepth = WindowFrontDepth(pane, frames);
+                    }
                     for (auto circle : CircularWindowFacades(frames))
                     {
                         FramedWindowCircle framed;
@@ -518,9 +522,15 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         pane.ranges = inside[i].ranges;
         const bool inherited = !placements[i].matched;
         windows.push_back({std::move(pane), placements[i].portal, inherited, placements[i].estimated});
-        const auto n = WindowUnit(inside[i].normal);
-        windows.back().revealView = WindowRevealView(inside[i]);
-        windows.back().revealPlane = {n.x, n.y, n.z, -WindowDot(n, inside[i].center)};
+        windows.back().roomNormal = WindowUnit(inside[i].normal);
+        // Allow a little space past the measured window face for separate
+        // decorations such as Haelga's one-unit exterior glow overlay.
+        constexpr float glazingClearance = 4.f;
+        const auto exteriorIndex = static_cast<size_t>(placements[i].exterior);
+        const float frameDepth = placements[i].matched && exteriorIndex < outside.size()
+                                     ? outside[exteriorIndex].frontDepth
+                                     : 0.f;
+        windows.back().exteriorClearance = frameDepth + glazingClearance;
         paired += placements[i].matched;
         estimated += placements[i].estimated;
         if (settings.diagnostics)
@@ -530,11 +540,11 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             {
                 const auto target = Transform(inverse, inside[i].center);
                 spdlog::info("Window placement {}: paired={}, exterior={}, inside=({:.1f},{:.1f},{:.1f}), "
-                             "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, model={}, shape={}",
+                             "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, clearance={:.2f}, model={}, shape={}",
                              i, placements[i].matched, placements[i].exterior, inside[i].center.x,
                              inside[i].center.y, inside[i].center.z, target.x, target.y, target.z,
                              std::sqrt(Distance2(TransformDirection(placements[i].portal, {1, 0, 0}), {})),
-                             windows.back().pane.model, windows.back().pane.shape);
+                             windows.back().exteriorClearance, windows.back().pane.model, windows.back().pane.shape);
             }
         }
     }

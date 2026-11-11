@@ -1,8 +1,5 @@
 // Define the shaders for exterior rendering, aperture masking, and glass composition.
-#pragma once
-namespace ws
-{
-inline constexpr const char* shaderSource = R"HLSL(
+
 cbuffer Params : register(b0)
 {
     row_major float4x4 Model;
@@ -46,6 +43,7 @@ cbuffer Params : register(b0)
     row_major float4x4 PreviousShadowView;
     float4 ShadowTransition;
     float4 ExteriorDepthParams;
+    float4 ExteriorClipPlane;
     float4 DepthJitter;
     float4 ParticleShape;
     float4 ParticleMotion;
@@ -53,8 +51,6 @@ cbuffer Params : register(b0)
     float4 ParticleVolume;
     float4 ParticleVelocity;
     float4 ParticleCenter;
-    row_major float4x4 RevealView;
-    float4 RevealPlane;
 };
 
 Texture2D<float4> Diffuse : register(t0);
@@ -73,7 +69,6 @@ Texture2D<float> SunShadow : register(t12);
 Texture2D<float4> EffectPalette : register(t13);
 Texture2D<float4> TerrainNoise : register(t14);
 Texture2D<float> PreviousSunShadow : register(t15);
-Texture2D<float> RevealMask : register(t16);
 SamplerState SurfaceSampler : register(s0);
 SamplerState ScreenSampler : register(s1);
 SamplerState SkySampler : register(s2);
@@ -95,20 +90,24 @@ struct Varying
     float3 normal : TEXCOORD2;
     float4 color : COLOR0;
     noperspective float gameDepth : TEXCOORD3;
+    float facadeDistance : SV_ClipDistance;
 };
 
+// Convert authored sRGB colors to linear light.
 float3 Linear(float3 c)
 {
     c = max(c, 0);
     return lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
 }
 
+// Convert linear light to authored sRGB colors.
 float3 Encode(float3 c)
 {
     c = max(c, 0);
     return lerp(c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055, step(0.0031308, c));
 }
 
+// Prepare the graded color for the SDR render target.
 float3 Display(float3 c)
 {
     // Some weather and image-space presets expect a later exposure pass.
@@ -129,6 +128,7 @@ float3 Display(float3 c)
     return Quality.w > 0 ? max(c, 0) : Encode(c);
 }
 
+// Apply the outdoor weather and image-space grade.
 float3 GradeExterior(float3 linearColor)
 {
     float3 c = Encode(linearColor);
@@ -142,6 +142,7 @@ float3 GradeExterior(float3 linearColor)
     return Linear(c);
 }
 
+// Read room depth at the jittered location of a display pixel.
 float VisibleSurfaceDepth(float4 position)
 {
     uint dw;
@@ -151,6 +152,7 @@ float VisibleSurfaceDepth(float4 position)
     return GameDepth.Load(int3(min(uint2(saturate(uv) * float2(dw, dh)), uint2(dw - 1, dh - 1)), 0));
 }
 
+// Resolve how much of the pane is visible across nearby room-depth samples.
 float PaneVisibility(float4 position, float2 slope, float2 offset)
 {
     uint dw;
@@ -181,6 +183,7 @@ float PaneVisibility(float4 position, float2 slope, float2 offset)
     return coverage;
 }
 
+// Transform retained geometry and prepare its material interpolants.
 Varying VS(Input input)
 {
     Varying o;
@@ -188,9 +191,11 @@ Varying VS(Input input)
     o.pos = mul(ViewProjection, world);
     o.world = world.xyz;
     o.gameDepth = o.pos.z / o.pos.w;
+    o.facadeDistance = 0;
     if (ExteriorDepthParams.y > 0)
     {
         o.pos.z = ExteriorDepthParams.x;
+        o.facadeDistance = dot(ExteriorClipPlane, world);
     }
     o.uv = (Viewport.w > 0 ? input.uv : float2(0.5, 0.5)) * UVTransform.xy + UVTransform.zw;
     o.color = Quality.y > 0 ? input.color : float4(1, 1, 1, 1);
@@ -198,6 +203,7 @@ Varying VS(Input input)
     return o;
 }
 
+// Build the view-facing surface normal with optional normal mapping.
 float3 SurfaceNormal(Varying input, float strength)
 {
     float3 dx = ddx(input.world), dy = ddy(input.world);
@@ -235,6 +241,7 @@ float3 SurfaceNormal(Varying input, float strength)
     return n;
 }
 
+// Evaluate directional exterior ambient lighting for the surface normal.
 float3 OutdoorAmbient(float3 normal)
 {
     if (Shadow.w < 0.5)
@@ -247,6 +254,7 @@ float3 OutdoorAmbient(float3 normal)
            DirectionalAmbient[n.z >= 0 ? 4 : 5].rgb * w.z;
 }
 
+// Filter a shadow map with receiver-plane depth correction.
 float FilterSunShadow(Texture2D<float> map, float4x4 projection, float3 world, float facing)
 {
     float4 p = mul(projection, float4(world, 1));
@@ -289,6 +297,7 @@ float FilterSunShadow(Texture2D<float> map, float4x4 projection, float3 world, f
     return visibility / 9;
 }
 
+// Blend visibility from the current and previous shadow maps.
 float SunVisibility(float3 world, float facing)
 {
     if (Shadow.x < 0.5)
@@ -304,6 +313,7 @@ float SunVisibility(float3 world, float facing)
     return lerp(previous, current, ShadowTransition.x);
 }
 
+// Discard fragments that fail the material alpha test.
 void AlphaTest(float4 albedo, float vertexAlpha)
 {
     if (Surface.x < 0)
@@ -339,6 +349,7 @@ void AlphaTest(float4 albedo, float vertexAlpha)
     clip(visible ? 1 : -1);
 }
 
+// Apply proxy clipping and alpha testing to shadow casters.
 void ShadowPS(Varying input)
 {
     if (HostClipping.x > 0)
@@ -349,6 +360,7 @@ void ShadowPS(Varying input)
     AlphaTest(Diffuse.Sample(SurfaceSampler, input.uv), input.color.a);
 }
 
+// Sample the authored or detected glass mask at the material UV.
 float Aperture(float2 uv, float3 diffuse)
 {
     if (Material.z > 1.5)
@@ -362,6 +374,7 @@ float Aperture(float2 uv, float3 diffuse)
     return smoothstep(Glass.w, Glass.w + 0.12, dot(diffuse, float3(0.2126, 0.7152, 0.0722)));
 }
 
+// Reconstruct a smooth aperture contour when the mask is magnified.
 float MagnifiedAperture(float2 uv, float2 maskSize)
 {
     float2 texel = uv * maskSize - 0.5;
@@ -386,6 +399,7 @@ float MagnifiedAperture(float2 uv, float2 maskSize)
     return saturate((lerp(top, bottom, upperWeight.y) - tail) / (1 - 2 * tail));
 }
 
+// Filter aperture coverage at the projected display-pixel footprint.
 float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse)
 {
     if (Material.z <= 0.5 || Material.z > 1.5)
@@ -417,22 +431,16 @@ float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse)
 }
 
 static const float apertureCutoff = 0.001;
-// Geometric openings are independent of room occlusion. Only final composition
-// tests room visibility; a frame-edge depth sample must not close a shell reveal.
-// Zero normal means no opening.
+// Mark the verified aperture for precipitation. Zero normal means no opening.
 float4 EntryPS(Varying input) : SV_TARGET
 {
-    clip(Material.z - 0.5); // Never use the legacy brightness mask for geometry removal.
-    // Clear backing behind the entire feather, including partially covered pixels.
+    clip(Material.z - 0.5);
     clip(ApertureCoverage(input.uv, ddx(input.uv), ddy(input.uv), 0) - apertureCutoff);
-    if (ExteriorDepthParams.w > 0)
-    {
-        return 1; // fixed pane-space coverage, stored in the R8 reveal atlas
-    }
     float3 n = normalize(cross(ddx(input.world), ddy(input.world)));
     return float4(n, -dot(n, input.world - Camera.xyz));
 }
 
+// Read the entry plane for a normalized screen coordinate.
 float4 EntryAt(float2 uv)
 {
     uint w;
@@ -444,79 +452,17 @@ float4 EntryAt(float2 uv)
     }
     return EntryPlanes.Load(int3(min(uint2(uv * float2(w, h)), uint2(w - 1, h - 1)), 0));
 }
-)HLSL"
-R"HLSL(
-bool InWindowReveal(Varying input)
-{
-    float4 plane = RevealPlane;
-    if (dot(plane.xyz, plane.xyz) < 0.9)
-    {
-        return false;
-    }
-    float distance = dot(plane.xyz, input.world) + plane.w;
-    if (abs(distance) * Quality.z > HostClipping.z)
-    {
-        return false;
-    }
-    // Orthogonal extrusion, rather than a camera-ray cut: a floor below the
-    // opening projects below the glass and survives even when looking down.
-    float3 projected = input.world - plane.xyz * distance;
-    float4 clipPoint = mul(RevealView, float4(projected, 1));
-    float2 uv = clipPoint.xy / clipPoint.w * float2(0.5, -0.5) + 0.5;
-    if (any(uv < 0) || any(uv >= 1))
-    {
-        return false;
-    }
-    uint w, h;
-    RevealMask.GetDimensions(w, h);
-    return RevealMask.Load(int3(min(uint2(uv * float2(w, h)), uint2(w - 1, h - 1)), 0)) > 0.99;
-}
 
+// Shade retained scenery, with room depth reserved for standalone draws.
 float4 ScenePS(Varying input) : SV_TARGET
 {
-    // Retained scenery can be viewed from the opposite side of its captured
-    // surface after door mapping. Preserve floors and terrain in either winding;
-    // only the spatial proxy/reveal rules below may remove building fragments.
-    // Room visibility belongs to final composition. Clipping individual spatial
-    // samples here makes frame edges flicker between scenery and sky/host backing.
-    // Without geometric entry-plane clipping, retain the room-depth fallback.
     if (ExteriorDepthParams.z <= 0)
     {
         clip(input.gameDepth - VisibleSurfaceDepth(input.pos));
-    }
-    if (ExteriorDepthParams.z > 0)
-    {
-        float4 opening = EntryAt(input.pos.xy * Viewport.xy);
-        if (dot(opening.xyz, opening.xyz) > 0.9)
+        if (HostClipping.x > 0)
         {
-            float3 ray = input.world - Camera.xyz;
-            float denominator = dot(opening.xyz, ray);
-            if (abs(denominator) > 1e-6)
-            {
-                float entry = -opening.w / denominator;
-                // The outdoor glass is coincident with its matched indoor opening.
-                // It must not become a second opaque window in the retained scenery,
-                // including alpha-blended glass and hosts without usable OBND bounds.
-                if (entry > 0 && (1 - entry) * length(ray) * Quality.z < 0.25)
-                {
-                    discard;
-                }
-            }
-        }
-    }
-    // Only identified object-LOD proxy draws opt into this clipping. Detailed
-    // geometry and terrain remain even inside the host bounds or by the door.
-    if (HostClipping.x > 0)
-    {
-        float3 host = abs(mul(HostVolume, float4(input.world, 1)).xyz);
-        clip(max(host.x, max(host.y, host.z)) - 1);
-    }
-    if (HostClipping.y > 0)
-    {
-        float3 host = abs(mul(HostVolume, float4(input.world, 1)).xyz);
-        if (all(host < 1) && InWindowReveal(input))
-        {
-            clip(-1);
+            float3 host = abs(mul(HostVolume, float4(input.world, 1)).xyz);
+            clip(max(host.x, max(host.y, host.z)) - 1);
         }
     }
     float4 albedo = Diffuse.Sample(SurfaceSampler, input.uv);
@@ -560,24 +506,27 @@ float4 ScenePS(Varying input) : SV_TARGET
     // transparent pass enables blending; its surfaces retain authored opacity.
     return float4(Linear(lerp(color, lerp(FogNear.rgb, FogColor.rgb, fog), fog) * Settings.x), alpha);
 }
-)HLSL"
-R"HLSL(
+
+// Generate a full-screen triangle for the exterior sky pass.
 float4 SkyVS(uint id : SV_VertexID) : SV_POSITION
 {
     return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 1, 1);
 }
 
+// Derive a repeatable pseudorandom value from a two-dimensional seed.
 float Hash(float2 p)
 {
     return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
 }
 
+// Blend a tinted cloud sample over the sky.
 float3 Cloud(float3 sky, float4 tex, float4 params, float4 color, float horizon)
 {
     return lerp(sky, color.rgb * (params.w > 1.5 ? Encode(tex.rgb) : tex.rgb),
                 saturate(tex.a * params.x * horizon));
 }
 
+// Render exterior sky gradients, the sun, and retained cloud layers.
 float4 SkyPS(float4 position : SV_POSITION) : SV_TARGET
 {
     float2 uv = position.xy * Viewport.xy;
@@ -617,6 +566,7 @@ float4 SkyPS(float4 position : SV_POSITION) : SV_TARGET
     return float4(Linear((color + ImageSpace.y) * Settings.x), 1);
 }
 
+// Place camera-facing weather sprites in the window volume.
 Varying ParticleVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
     Varying o = (Varying)0;
@@ -663,11 +613,13 @@ Varying ParticleVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
                                float2(-1, -1), float2(1, 1),  float2(1, -1)};
     float2 corner = corners[vertex];
     o.world = center + (right * corner.x * halfSize.x + up * corner.y * halfSize.y) * scale;
-    o.pos = mul(ViewProjection, float4(o.world, 1));
+    float4 world = float4(o.world, 1);
+    o.pos = mul(ViewProjection, world);
     o.gameDepth = o.pos.z / o.pos.w;
     if (ExteriorDepthParams.y > 0)
     {
         o.pos.z = ExteriorDepthParams.x;
+        o.facadeDistance = dot(ExteriorClipPlane, world);
     }
     float2 tile = floor(float2(random.x, random.y) * ParticleAtlas.xy);
     o.uv = (tile + (corner * float2(0.5, -0.5) + 0.5)) / ParticleAtlas.xy;
@@ -678,29 +630,23 @@ Varying ParticleVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     return o;
 }
 
+// Shade weather particles beyond the pane with exterior light and fog.
 float4 ParticlePS(Varying input) : SV_TARGET
 {
     float4 plane = EntryAt(input.pos.xy * Viewport.xy);
     clip(dot(plane.xyz, plane.xyz) - 0.9);
-    float3 ray = input.world - Camera.xyz;
-    float denominator = dot(plane.xyz, ray);
-    // Reject particles on the room side of the pane, independent of its winding.
-    float entry = -plane.w / (abs(denominator) > 1e-6 ? denominator : 1e-6);
-    if (entry <= 0 || entry >= 1)
-    {
-        discard;
-    }
     float4 sprite = Diffuse.Sample(SurfaceSampler, input.uv);
     float alpha = saturate(sprite.a * input.color.a);
     clip(alpha - 0.001);
     float3 source = ParticleAtlas.z > 0 ? Encode(sprite.rgb) : sprite.rgb;
     float3 light = Ambient.rgb + Sunlight.rgb * ImageSpace.x;
-    float distance = length(ray) * Quality.z;
+    float distance = length(input.world - Camera.xyz) * Quality.z;
     float fog = min(FogParams.w, pow(saturate((distance - FogParams.x) / max(1, FogParams.y - FogParams.x)),
                                      max(0.01, FogParams.z)));
     return float4(Linear(lerp(source * light, FogColor.rgb, fog) * Settings.x), alpha);
 }
 
+// Composite the exterior view through the visible glass.
 float4 GlassPS(Varying input) : SV_TARGET
 {
     float2 uv = input.pos.xy * Viewport.xy;
@@ -764,6 +710,4 @@ float4 GlassPS(Varying input) : SV_TARGET
     // surface instead of replacing it with a tinted hole. Keep aperture coverage
     // independent so entry/depth masks and diagnostic views stay unchanged.
     return float4(Display(color), aperture * (1 - saturate(Reflection.w)));
-}
-)HLSL";
 }

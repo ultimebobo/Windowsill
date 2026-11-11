@@ -372,6 +372,8 @@ void CheckWindowMapping(RenderDevice& gpu)
     }
     Require(Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
             "readback mapped the window to a doorway or neighbor's facade");
+    Require(std::abs(windows[0].exteriorClearance - 4.f) < .01f,
+            "flat glazing lost the exterior view clearance");
     Require(windows[0].pane.ranges.size() == 1 && windows[0].pane.ranges[0].count == 6,
             "split window lost its original index ranges");
     const auto before = windows[0].portal;
@@ -688,11 +690,10 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
                                                    (window.pane.center.y - insideCenter.y) * .5f, 0};
         Require(Distance2(target, expected) < .1f,
                 "readback sent a drum pane to a box face or another opening");
-        Require(Distance2(Transform(window.revealView, window.pane.center), {0, 0, .5f}) < .0001f &&
-                    std::abs(window.revealPlane.x * window.pane.center.x +
-                             window.revealPlane.y * window.pane.center.y +
-                             window.revealPlane.z * window.pane.center.z + window.revealPlane.w) < .01f,
-                "rotated drum window lost its fixed reveal coordinates");
+        const auto radial = WindowUnit(window.pane.center - Vec3{insideCenter.x, insideCenter.y,
+                                                                 window.pane.center.z});
+        Require(WindowDot(window.roomNormal, radial) < -.99f,
+                "rotated drum window lost the outward view direction");
     }
     // Separate glass and frame shapes are common in combined building meshes.
     // Complete glass evidence must replace the structural estimates after the

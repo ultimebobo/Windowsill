@@ -1,3 +1,4 @@
+// Find connected building shells and constrain cuts to the linked facade.
 #pragma once
 #include "core/PortalMath.h"
 #include <algorithm>
@@ -15,18 +16,11 @@ inline bool ClipHostProxy(bool objectLODProxy, bool hasVolume)
 {
     return objectLODProxy && hasVolume;
 }
-// A reveal cuts only opaque detail owned by the linked shell. Unknown owners,
-// separate doors/railings, terrain, and transparent foliage are never candidates.
-inline bool ClipHostReveal(bool hostOwned, bool proxy, bool landscape, bool transparent, bool hasVolume,
-                           float depth)
-{
-    return hostOwned && !proxy && !landscape && !transparent && hasVolume && std::isfinite(depth) &&
-           depth > 0;
-}
 struct HostVolume
 {
     Mat4 worldToBox{};
     bool valid{};
+    // Test a world position against the oriented bounds.
     bool Contains(Vec3 world) const
     {
         if (!valid)
@@ -228,6 +222,7 @@ std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(
     }
     return result;
 }
+// Expand the first shell's oriented bounds to include a connected shell.
 inline HostVolume MergeHostVolume(const HostVolume& a, const HostVolume& b)
 {
     Mat4 boxToWorld{}, otherToWorld{};

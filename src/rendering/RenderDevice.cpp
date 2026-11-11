@@ -1,6 +1,7 @@
+// Create the Direct3D resources, shaders, and states for exterior rendering.
 #include "rendering/RenderDevice.h"
 #include "rendering/D3DHelpers.h"
-#include "rendering/Shader.h"
+#include "WindowsillShaderSource.h"
 #include "geometry/SurfacePolicy.h"
 #include "windows/TextureAperture.h"
 #include "rendering/ShadowPolicy.h"
@@ -10,12 +11,14 @@ namespace ws
 {
 namespace
 {
+// Compile one entry point from the embedded renderer HLSL.
 ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
 {
     ComPtr<ID3DBlob> code, error;
-    auto hr =
-        D3DCompile(shaderSource, std::strlen(shaderSource), "Windowsill", nullptr, nullptr, entry, profile,
-                   D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error);
+    const auto hr = D3DCompile(windowsillShaderSource, sizeof(windowsillShaderSource), "Windowsill.hlsl",
+                               nullptr, nullptr, entry, profile,
+                               D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code,
+                               &error);
     if (FAILED(hr))
     {
         spdlog::error("Shader {}: {}", entry,
@@ -25,6 +28,7 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
     return code;
 }
 } // namespace
+// Initialize the renderer from the device that owns the game swap chain.
 bool RenderDevice::Initialize(IDXGISwapChain* swap, const Config& settings)
 {
     if (!Check(swap->GetDevice(IID_PPV_ARGS(&device)), "Get D3D11 device"))
@@ -34,6 +38,7 @@ bool RenderDevice::Initialize(IDXGISwapChain* swap, const Config& settings)
     return Initialize(device.Get(), settings);
 }
 
+// Create device resources and the isolated pipeline state.
 bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
 {
     device = source;
@@ -53,6 +58,7 @@ bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
     return CreateShaders() && CreateConstants() && CreateSamplers(settings) && CreatePipelineStates();
 }
 
+// Compile and create the shaders for each rendering and aperture pass.
 bool RenderDevice::CreateShaders()
 {
     vertexCode = Compile("VS", "vs_5_0");
@@ -124,6 +130,7 @@ bool RenderDevice::CreateShaders()
     return true;
 }
 
+// Allocate the dynamic buffer for per-draw shader constants.
 bool RenderDevice::CreateConstants()
 {
     D3D11_BUFFER_DESC cb{};
@@ -138,6 +145,7 @@ bool RenderDevice::CreateConstants()
     return true;
 }
 
+// Create samplers for captured materials, aperture masks, sky, and shadows.
 bool RenderDevice::CreateSamplers(const Config& settings)
 {
     D3D11_SAMPLER_DESC sm{};
@@ -183,6 +191,7 @@ bool RenderDevice::CreateSamplers(const Config& settings)
     return true;
 }
 
+// Create the rasterizer, depth, and blend states used by the draw passes.
 bool RenderDevice::CreatePipelineStates()
 {
     auto rs = ExteriorRasterizer();
@@ -256,6 +265,7 @@ bool RenderDevice::CreatePipelineStates()
     }
     return true;
 }
+// Recreate the window render targets for the current output dimensions.
 bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
 {
     ComPtr<ID3D11Texture2D> back;
@@ -272,7 +282,7 @@ bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
         return false;
     }
     if (desc.Width == width && desc.Height == height && sceneTexture && sceneSRV && sceneRTV && depthDSV &&
-        depthSRV && entrySRV && entryRTV && revealSRV && revealRTV)
+        depthSRV && entrySRV && entryRTV)
     {
         return true;
     }
@@ -312,17 +322,6 @@ bool RenderDevice::Resize(IDXGISwapChain* swap, unsigned sampleScale)
     if (!Check(device->CreateTexture2D(&desc, nullptr, &entryTexture), "Window entry planes") ||
         !Check(device->CreateRenderTargetView(entryTexture.Get(), nullptr, &entryRTV), "Window entry RTV") ||
         !Check(device->CreateShaderResourceView(entryTexture.Get(), nullptr, &entrySRV), "Window entry SRV"))
-    {
-        return false;
-    }
-    revealRTV.Reset();
-    revealSRV.Reset();
-    revealTexture.Reset();
-    desc.Width = desc.Height = revealSize;
-    desc.Format = DXGI_FORMAT_R8_UNORM;
-    if (!Check(device->CreateTexture2D(&desc, nullptr, &revealTexture), "Stable window reveal") ||
-        !Check(device->CreateRenderTargetView(revealTexture.Get(), nullptr, &revealRTV), "Reveal RTV") ||
-        !Check(device->CreateShaderResourceView(revealTexture.Get(), nullptr, &revealSRV), "Reveal SRV"))
     {
         return false;
     }

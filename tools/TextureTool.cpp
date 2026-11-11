@@ -1,12 +1,12 @@
 // DDS decoding and automatic masks use the same D3D11 resources and shader as
 // the plugin. WARP makes the editor independent of the game's GPU/session.
 #include <DDSTextureLoader.h>
+#include "TexturePreviewSource.h"
 #include "windows/TextureAperture.h"
 #include "config/Aperture.h"
 #include <fcntl.h>
 #include <io.h>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +16,7 @@
 using Microsoft::WRL::ComPtr;
 namespace
 {
+// Throw when a Direct3D or DDS operation fails.
 void Check(HRESULT hr)
 {
     if (FAILED(hr))
@@ -23,6 +24,7 @@ void Check(HRESULT hr)
         throw std::runtime_error("D3D/DDS operation failed: " + std::to_string(static_cast<unsigned>(hr)));
     }
 }
+// Write binary preview data to standard output.
 void Write(const void* bytes, size_t count)
 {
     if (std::fwrite(bytes, 1, count, stdout) != count)
@@ -30,6 +32,7 @@ void Write(const void* bytes, size_t count)
         throw std::runtime_error("Could not write texture output");
     }
 }
+// Copy a GPU texture to CPU memory and write its dimensions and pixel rows.
 void Readback(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture, unsigned channels)
 {
     D3D11_TEXTURE2D_DESC desc{};
@@ -51,6 +54,7 @@ void Readback(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2
     context->Unmap(staging.Get(), 0);
 }
 } // namespace
+// Decode a DDS preview, generate an aperture mask, or validate a profile.
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -139,22 +143,10 @@ int wmain(int argc, wchar_t** argv)
             Check(device->CreateTexture2D(&desc, nullptr, &output));
             ComPtr<ID3D11UnorderedAccessView> target;
             Check(device->CreateUnorderedAccessView(output.Get(), nullptr, &target));
-            constexpr const char* preview = R"(
-Texture2D<float4> Source : register(t0);
-RWTexture2D<float4> Target : register(u0);
-[numthreads(8, 8, 1)]
-void Main(uint3 p : SV_DispatchThreadID)
-{
-    uint width, height;
-    Target.GetDimensions(width, height);
-    if (p.x < width && p.y < height)
-    {
-        Target[p.xy] = float4(Source.Load(int3(p.xy, 0)).rgb, 1);
-    }
-})";
             ComPtr<ID3DBlob> code, errors;
-            Check(D3DCompile(preview, std::strlen(preview), "DDS preview", nullptr, nullptr, "Main", "cs_5_0",
-                             D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors));
+            Check(D3DCompile(ws::texturePreviewSource, sizeof(ws::texturePreviewSource), "TexturePreview.hlsl",
+                             nullptr, nullptr, "Main", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code,
+                             &errors));
             ComPtr<ID3D11ComputeShader> shader;
             Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
                                               &shader));

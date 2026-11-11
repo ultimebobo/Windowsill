@@ -58,6 +58,7 @@ void CheckSplit()
                 SplitWindowSurfaces(warped, quad, whole, {}, 2048, true).size() == 1,
             "warped framing was lost or structural tolerance changed glass classification");
 }
+// Verify exterior camera alignment, scale, parallax, and facade clipping.
 void CheckViewpoint()
 {
     const auto outside = Surface({50000, -70000, 2300});
@@ -81,6 +82,31 @@ void CheckViewpoint()
     const auto flippedOutside = Surface(outside.center, {0, -1, 0});
     const auto flipped = WindowPortal(flippedInside, flippedOutside, door, 2);
     Equal(Transform(flipped, outside.center + Vec3{0, -100, 0}), inside.center + Vec3{-200, 0, 0});
+
+    const auto fitted = UprightWindowPortal(inside.center, outside.center, {-1, 0, 0}, outside.normal, 2);
+    const std::array layers{
+        Surface(outside.center + Vec3{0, 48, 0}),
+        Surface(outside.center + Vec3{200, 55, 0}),
+        Surface(outside.center + Vec3{0, 60, 0}, {1, 0, 0}),
+        Surface(outside.center + Vec3{0, 100, 0})};
+    const float front = WindowFrontDepth(outside, layers);
+    Require(std::abs(front - 48) < .01f, "window clearance included another facade or missed the outer trim");
+    Require(Inverse(fitted, inverse), "exterior view portal not invertible");
+    for (const float roomDistance : {30.f, 200.f})
+    {
+        const auto eye = inside.center + Vec3{roomDistance, 40, 20};
+        Equal(Transform(inverse, eye), outside.center + Vec3{20, -roomDistance / 2, 10});
+    }
+    const auto [x, y, z, offset] = WindowExteriorClipPlane(fitted, inside.center, inside.normal, front + 4);
+    // Evaluate the plane at a given distance beyond the exterior glass.
+    const auto distanceToPlane = [&](float distance)
+    {
+        const auto point = Transform(fitted, outside.center + Vec3{0, distance, 0});
+        return WindowDot({x, y, z}, point) + offset;
+    };
+    Require(distanceToPlane(front) < 0 && std::abs(distanceToPlane(front + 4)) < .01f &&
+                distanceToPlane(front + 8) > 0,
+            "facade plane did not apply the measured clearance at the portal scale");
 }
 void CheckFacadePairs()
 {

@@ -1,3 +1,4 @@
+// Verify the packaged mod, its source distribution, and its SKSE metadata.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,6 +10,7 @@ import {sha256} from '../tools/lib/package-files.mjs';
 import {records, subs, unzip} from './support/package-inspection.mjs';
 
 let cachedRelease;
+// Read and cache the current mod archive and its embedded source archive.
 function packagedRelease() {
   if (!cachedRelease) {
     const filename = path.join(projectRoot, 'dist', modArchiveName);
@@ -19,14 +21,17 @@ function packagedRelease() {
   }
   return cachedRelease;
 }
+// Require each expected path to be present in the archive.
 function assertFilesPresent(entries, names) {
   for (const name of names)
     assert.ok(entries.has(name), name);
 }
+// Check that the archive excludes Bethesda game assets.
 function assertNoGameAssets(entries) {
   for (const name of entries.keys())
     assert.ok(!/\.(bsa|nif|dds|esm)$/i.test(name), 'No Bethesda asset redistribution: ' + name);
 }
+// Compare archived files to the current source tree.
 function assertCurrentSource(source, directory, prefix = directory) {
   for (const item of fs.readdirSync(path.join(projectRoot, directory), {withFileTypes : true})) {
     const relative = `${prefix}/${item.name}`;
@@ -84,7 +89,9 @@ test('corresponding source includes dependencies and current project files', () 
     'src/plugin/Plugin.cpp',
     'src/scene/Scene.cpp',
     'src/rendering/Renderer.cpp',
-    'src/rendering/Shader.h',
+    'src/rendering/Windowsill.hlsl',
+    'src/windows/TextureAperture.hlsl',
+    'tools/TexturePreview.hlsl',
     'CMakeLists.txt',
     'Build.ps1',
     'Build-Dependencies.ps1',

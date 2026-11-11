@@ -1,3 +1,4 @@
+// Run the native WARP shader regression scenarios.
 #include "ShaderFixture.h"
 int main(int argc, char** argv)
 try
@@ -6,8 +7,7 @@ try
     shader_test::ShaderFixture fixture(argv[1]);
     return test::Run({
         {"CheckHostClipping", [&] { fixture.CheckHostClipping(); }},
-        {"CheckWindowReveals", [&] { fixture.CheckWindowReveals(); }},
-        {"CheckStableWindowReveals", [&] { fixture.CheckStableWindowReveals(); }},
+        {"CheckExteriorViewPosition", [&] { fixture.CheckExteriorViewPosition(); }},
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},

@@ -81,7 +81,6 @@ void Config::Load()
     doorRadius = read(L"DoorRadius", doorRadius, 256, 8192);
     captureSeconds = read(L"CaptureSeconds", captureSeconds, 0.5f, 60);
     paneRange = read(L"PaneRange", paneRange, 256, 20000);
-    windowRevealDepth = read(L"WindowRevealDepth", windowRevealDepth, 0, 512);
     maxDraws = static_cast<unsigned>(read(L"MaxDraws", static_cast<float>(maxDraws), 128, 20000));
     maxPanes = static_cast<unsigned>(read(L"MaxPanes", static_cast<float>(maxPanes), 1, 256));
     maxRetainedMiB =

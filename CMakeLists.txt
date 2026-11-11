@@ -25,29 +25,37 @@ elseif(NOT EXISTS "${COMMONLIB_PREBUILT}/lib/CommonLibSSE.lib")
   message(FATAL_ERROR "Set COMMONLIB_SOURCE or COMMONLIB_PREBUILT")
 endif()
 
-# Embed the standalone shader as bytes so the plugin and helper can compile it in memory.
-set(aperture_shader "${CMAKE_CURRENT_SOURCE_DIR}/src/windows/TextureAperture.hlsl")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${aperture_shader}")
-set_source_files_properties("${aperture_shader}" PROPERTIES HEADER_FILE_ONLY TRUE)
-file(READ "${aperture_shader}" aperture_shader_hex HEX)
-string(REGEX REPLACE "(................................)" "\\1\n" aperture_shader_hex "${aperture_shader_hex}")
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " aperture_shader_bytes "${aperture_shader_hex}")
-string(REPLACE " \n" "\n    " aperture_shader_bytes "${aperture_shader_bytes}")
-string(STRIP "${aperture_shader_bytes}" aperture_shader_bytes)
 set(generated_include_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(CONFIGURE OUTPUT "${generated_include_dir}/TextureApertureSource.h" CONTENT [=[
-// Embedded bytes generated from TextureAperture.hlsl.
+
+# Embed each HLSL file so consumers can compile it in memory at runtime.
+function(embed_hlsl source header symbol)
+  set(shader_path "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+  get_filename_component(shader_filename "${shader_path}" NAME)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader_path}")
+  set_source_files_properties("${shader_path}" PROPERTIES HEADER_FILE_ONLY TRUE)
+  file(READ "${shader_path}" shader_hex HEX)
+  string(REGEX REPLACE "(................................)" "\\1\n" shader_hex "${shader_hex}")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " shader_bytes "${shader_hex}")
+  string(REPLACE " \n" "\n    " shader_bytes "${shader_bytes}")
+  string(STRIP "${shader_bytes}" shader_bytes)
+  file(CONFIGURE OUTPUT "${generated_include_dir}/${header}" CONTENT [=[
+// Embedded bytes generated from @shader_filename@.
 #pragma once
 
 namespace ws
 {
-inline constexpr unsigned char textureApertureSource[] = {
-    @aperture_shader_bytes@
+inline constexpr unsigned char @symbol@[] = {
+    @shader_bytes@
 };
 } // namespace ws
 ]=] @ONLY)
-add_library(WindowsillApertureShader INTERFACE)
-target_include_directories(WindowsillApertureShader INTERFACE "${generated_include_dir}")
+endfunction()
+
+embed_hlsl(src/rendering/Windowsill.hlsl WindowsillShaderSource.h windowsillShaderSource)
+embed_hlsl(src/windows/TextureAperture.hlsl TextureApertureSource.h textureApertureSource)
+embed_hlsl(tools/TexturePreview.hlsl TexturePreviewSource.h texturePreviewSource)
+add_library(WindowsillShaderSources INTERFACE)
+target_include_directories(WindowsillShaderSources INTERFACE "${generated_include_dir}")
 
 add_library(Windowsill SHARED
   src/config/Aperture.h
@@ -101,7 +109,7 @@ add_library(Windowsill SHARED
   src/rendering/Renderer.cpp
   src/rendering/Renderer.h
   src/rendering/RetainedTexture.h
-  src/rendering/Shader.h
+  src/rendering/Windowsill.hlsl
   src/rendering/ShadowPass.cpp
   src/rendering/ShadowPass.h
   src/rendering/ShadowPolicy.h
@@ -150,13 +158,13 @@ else()
   target_compile_definitions(Windowsill PRIVATE ENABLE_SKYRIM_SE=1 ENABLE_SKYRIM_AE=1 ENABLE_SKYRIM_VR=1 HAS_SKYRIM_MULTI_TARGETING=1)
   target_link_libraries(Windowsill PRIVATE "${COMMONLIB_PREBUILT}/lib/CommonLibSSE.lib" "${COMMONLIB_PREBUILT}/lib/openvr_api.lib")
 endif()
-target_link_libraries(Windowsill PRIVATE WindowsillApertureShader spdlog::spdlog Microsoft::DirectXTK d3d11 dxgi d3dcompiler Advapi32 bcrypt Dbghelp Ole32 Version)
+target_link_libraries(Windowsill PRIVATE WindowsillShaderSources spdlog::spdlog Microsoft::DirectXTK d3d11 dxgi d3dcompiler Advapi32 bcrypt Dbghelp Ole32 Version)
 set_target_properties(Windowsill PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 include(CTest)
-add_executable(WindowsillTextureTool EXCLUDE_FROM_ALL tools/TextureTool.cpp)
+add_executable(WindowsillTextureTool EXCLUDE_FROM_ALL tools/TextureTool.cpp tools/TexturePreview.hlsl)
 target_include_directories(WindowsillTextureTool PRIVATE src)
 target_compile_definitions(WindowsillTextureTool PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(WindowsillTextureTool PRIVATE WindowsillApertureShader Microsoft::DirectXTK d3d11 d3dcompiler)
+target_link_libraries(WindowsillTextureTool PRIVATE WindowsillShaderSources Microsoft::DirectXTK d3d11 d3dcompiler)
 set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(BUILD_TESTING)
   add_executable(WindowsillWindowAlignmentTests tests/WindowAlignmentTests.cpp)
@@ -194,7 +202,7 @@ if(BUILD_TESTING)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
     target_precompile_headers(WindowsillComponentTests PRIVATE src/core/PCH.h)
-    target_link_libraries(WindowsillComponentTests PRIVATE WindowsillApertureShader CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
+    target_link_libraries(WindowsillComponentTests PRIVATE WindowsillShaderSources CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
     add_test(NAME capture_and_render_components COMMAND WindowsillComponentTests)
     add_executable(WindowsillGeometryTests tests/GeometryTests.cpp)
     target_include_directories(WindowsillGeometryTests PRIVATE src)
@@ -217,11 +225,11 @@ if(BUILD_TESTING)
   )
   target_include_directories(WindowsillShaderTests PRIVATE src)
   target_compile_definitions(WindowsillShaderTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-  target_link_libraries(WindowsillShaderTests PRIVATE WindowsillApertureShader d3d11 d3dcompiler)
+  target_link_libraries(WindowsillShaderTests PRIVATE WindowsillShaderSources d3d11 d3dcompiler)
   add_test(NAME shader_render_and_occlusion COMMAND WindowsillShaderTests "${CMAKE_SOURCE_DIR}/config/Windowsill.apertures")
   add_executable(WindowsillTextureApertureTests tests/TextureApertureTests.cpp)
   target_include_directories(WindowsillTextureApertureTests PRIVATE src)
   target_compile_definitions(WindowsillTextureApertureTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-  target_link_libraries(WindowsillTextureApertureTests PRIVATE WindowsillApertureShader d3d11 d3dcompiler)
+  target_link_libraries(WindowsillTextureApertureTests PRIVATE WindowsillShaderSources d3d11 d3dcompiler)
   add_test(NAME texture_driven_apertures COMMAND WindowsillTextureApertureTests)
 endif()

@@ -1,3 +1,4 @@
+// Define exterior environment data and the constants shared by the renderer and shaders.
 #pragma once
 #include "core/PortalMath.h"
 #include <algorithm>
@@ -245,8 +246,7 @@ struct alignas(16) RenderParams
     std::array<Float4, 4> clouds{}; // opacity, UV speed x/y, enabled
     std::array<Float4, 4> cloudColors{};
     Mat4 hostVolume{};     // mapped interior world -> normalized exterior host bounds
-    Float4 hostClipping{}; // proxy clipping, opaque linked-shell reveal, reveal depth in game units, plane
-                           // tolerance
+    Float4 hostClipping{}; // LOD proxy clipping, reserved
     std::array<Float4, 6> directionalAmbient{};
     Float4 imageSpace{1, 0, 1, 1}, imageGrade{1, 0, 1, 0}, imageTint{1, 1, 1, 0};
     Float4 lightDirection{0, 0, 1, 0}, sunDisk{};
@@ -258,12 +258,11 @@ struct alignas(16) RenderParams
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
     Mat4 previousShadowView{Mat4::Identity()};
     Float4 shadowTransition{1, 0, 0, 0}; // completed-map interpolation, remaining slots unused
-    Float4 exteriorDepth{}; // near plane, reversed exterior projection, matched-window entry clipping
+    Float4 exteriorDepth{}; // near plane, reversed exterior projection, independent exterior view, reserved
+    std::array<float, 4> exteriorClipPlane{}; // room-space plane facing out from the exterior facade
     Float4 depthJitter{};   // stable presentation UV -> jittered game-depth UV offset
     Float4 particleShape{}, particleMotion{}, particleAtlas{}, particleVolume{}, particleVelocity{},
         particleCenter{};
-    Mat4 revealView{};    // camera-independent interior world -> opening atlas clip coordinates
-    Float4 revealPlane{}; // unit normal and world-space plane constant
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

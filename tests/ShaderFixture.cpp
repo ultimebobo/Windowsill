@@ -1,13 +1,17 @@
+// Compile the production renderer shaders and set up their WARP test pipeline.
 #include "ShaderFixture.h"
+#include "WindowsillShaderSource.h"
 namespace shader_test
 {
 namespace
 {
+// Compile a production shader entry point and report compiler diagnostics.
 ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
 {
     ComPtr<ID3DBlob> code, error;
-    auto hr = D3DCompile(shaderSource, std::strlen(shaderSource), "test", nullptr, nullptr, entry, profile,
-                         D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &error);
+    const auto hr = D3DCompile(windowsillShaderSource, sizeof(windowsillShaderSource), "Windowsill.hlsl",
+                               nullptr, nullptr, entry, profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &code,
+                               &error);
     if (FAILED(hr) && error)
     {
         std::cerr << static_cast<const char*>(error->GetBufferPointer());
@@ -16,6 +20,7 @@ ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
     return code;
 }
 } // namespace
+// Initialize the device resources shared by the rendering scenarios.
 ShaderFixture::ShaderFixture(const char* profilePath) : profilePath(profilePath)
 {
     CreateShadersAndLayout();
@@ -23,6 +28,7 @@ ShaderFixture::ShaderFixture(const char* profilePath) : profilePath(profilePath)
     CreateMaterialsAndTargets();
     BindInitialPipeline();
 }
+// Create the shaders and verify the layout of the production constant buffer.
 void ShaderFixture::CreateShadersAndLayout()
 {
     auto vsCode = Compile("VS", "vs_5_0"), sceneCode = Compile("ScenePS", "ps_5_0"),
@@ -52,9 +58,8 @@ void ShaderFixture::CreateShadersAndLayout()
         {"PreviousShadowView", offsetof(Params, previousShadowView)},
         {"ShadowTransition", offsetof(Params, shadowTransition)},
         {"ExteriorDepthParams", offsetof(Params, exteriorDepth)},
-        {"DepthJitter", offsetof(Params, depthJitter)},
-        {"RevealView", offsetof(Params, revealView)},
-        {"RevealPlane", offsetof(Params, revealPlane)}};
+        {"ExteriorClipPlane", offsetof(Params, exteriorClipPlane)},
+        {"DepthJitter", offsetof(Params, depthJitter)}};
     for (auto [name, offset] : offsets)
     {
         D3D11_SHADER_VARIABLE_DESC d{};
@@ -84,6 +89,7 @@ void ShaderFixture::CreateShadersAndLayout()
     CheckD3D(
         device->CreateInputLayout(elements, 4, vsCode->GetBufferPointer(), vsCode->GetBufferSize(), &layout));
 }
+// Allocate a test quad and initialize its per-draw parameters.
 void ShaderFixture::CreateGeometryAndParameters()
 {
     const float verts[]{-1, -1, .5, 1, 0, 1, -1, 1, .5, 1, 0, 0, 1, 1,  .5, 1, 1, 0,
@@ -111,6 +117,7 @@ void ShaderFixture::CreateGeometryAndParameters()
     D3D11_SUBRESOURCE_DATA ci{&params, 0, 0};
     CheckD3D(device->CreateBuffer(&bd, &ci, &cb));
 }
+// Create small material textures, depth samples, and render targets.
 void ShaderFixture::CreateMaterialsAndTargets()
 {
     const unsigned color[]{0xff0000ff, 0xff00ff00}, white = 0xffffffff, black = 0xff000000,
@@ -128,6 +135,7 @@ void ShaderFixture::CreateMaterialsAndTargets()
     depthBehind = MakeTexture(DXGI_FORMAT_R32_FLOAT, 1, 1, &behind, 4);
     exterior = MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 64, nullptr, 0, true),
     output = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, nullptr, 0, true);
+    entries = MakeTexture(DXGI_FORMAT_R32G32B32A32_FLOAT, 64, 64, nullptr, 0, true);
     D3D11_TEXTURE2D_DESC stagingDesc{};
     output.texture->GetDesc(&stagingDesc);
     stagingDesc.BindFlags = 0;
@@ -135,6 +143,7 @@ void ShaderFixture::CreateMaterialsAndTargets()
     stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     CheckD3D(device->CreateTexture2D(&stagingDesc, nullptr, &staging));
 }
+// Bind the shared test geometry, samplers, shaders, and output state.
 void ShaderFixture::BindInitialPipeline()
 {
     sd = {};
@@ -193,6 +202,7 @@ void ShaderFixture::BindInitialPipeline()
     context->PSSetShaderResources(2, 1, &entryDepth);
 }
 
+// Allocate a texture with optional initial pixels and a render-target view.
 Texture ShaderFixture::MakeTexture(DXGI_FORMAT format, unsigned w, unsigned h, const void* pixels,
                                    unsigned pitch, bool target)
 {
@@ -214,6 +224,7 @@ Texture ShaderFixture::MakeTexture(DXGI_FORMAT format, unsigned w, unsigned h, c
     return t;
 }
 
+// Read one RGBA pixel from the composited output.
 std::array<unsigned char, 4> ShaderFixture::ReadPixel(unsigned x, unsigned y)
 {
     context->CopyResource(staging.Get(), output.texture.Get());
@@ -225,6 +236,7 @@ std::array<unsigned char, 4> ShaderFixture::ReadPixel(unsigned x, unsigned y)
     return p;
 }
 
+// Blend the rendered exterior through the test pane using the supplied room depth.
 void ShaderFixture::Composite(ID3D11ShaderResourceView* pane, ID3D11ShaderResourceView* gameDepth,
                               bool keepOriginal)
 {
@@ -241,6 +253,7 @@ void ShaderFixture::Composite(ID3D11ShaderResourceView* pane, ID3D11ShaderResour
     context->Draw(6, 0);
 }
 
+// Draw a textured quad into the exterior render target.
 void ShaderFixture::DrawScene(ID3D11ShaderResourceView* source)
 {
     ID3D11ShaderResourceView* nullSRV = nullptr;
@@ -260,6 +273,7 @@ void ShaderFixture::DrawScene(ID3D11ShaderResourceView* source)
     UploadParameters();
 }
 
+// Read the complete composited RGBA image.
 std::vector<unsigned char> ShaderFixture::ReadImage()
 {
     context->CopyResource(staging.Get(), output.texture.Get());
@@ -274,12 +288,14 @@ std::vector<unsigned char> ShaderFixture::ReadImage()
     context->Unmap(staging.Get(), 0);
     return result;
 }
+// Render a lit quad and return its composited center pixel.
 std::array<unsigned char, 4> ShaderFixture::DrawLitScene()
 {
     DrawScene(glass.srv.Get());
     Composite(glass.srv.Get(), depthMatch.srv.Get());
     return ReadPixel(32);
 }
+// Upload the current shader constants to the device.
 void ShaderFixture::UploadParameters()
 {
     context->UpdateSubresource(cb.Get(), 0, nullptr, &params, 0, 0);
