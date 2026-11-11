@@ -1,3 +1,4 @@
+// Capture the exterior and publish interior frames from the game thread.
 #include "scene/Scene.h"
 #include "scene/ExteriorCapture.h"
 #include "environment/EnvironmentSampling.h"
@@ -7,17 +8,20 @@
 
 namespace ws
 {
+// Return the process-wide scene manager.
 Scene& Scene::Get()
 {
     // Engine and GPU owners may be gone at DLL detach; see ProcessLifetime.h.
     static auto* instance = new Scene(config);
     return *instance;
 }
+// Stop publishing a renderable interior frame.
 void Scene::ClearFrame()
 {
     std::scoped_lock lock(mutex);
     frame.reset();
 }
+// Drop scene state when the game or save changes.
 void Scene::Reset()
 {
     std::scoped_lock updateLock(updateMutex);
@@ -33,11 +37,13 @@ void Scene::Reset()
     lastStatus.clear();
     weatherTransition = {};
 }
+// Share the current immutable frame with the renderer.
 std::shared_ptr<const Frame> Scene::GetFrame()
 {
     std::scoped_lock lock(mutex);
     return frame;
 }
+// Log a scene status when its text changes.
 void Scene::Status(std::string message)
 {
     if (message != lastStatus)
@@ -46,6 +52,7 @@ void Scene::Status(std::string message)
         lastStatus = std::move(message);
     }
 }
+// Advance scene capture for the player's current cell.
 void Scene::Tick()
 {
     std::scoped_lock updateLock(updateMutex);
@@ -100,6 +107,7 @@ void Scene::Tick()
     UpdateInterior(*player, *cell, now);
 }
 
+// Refresh the retained scenery and exterior entrances when capture is due.
 void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESObjectCELL& cell,
                             std::chrono::steady_clock::time_point now)
 {
@@ -151,6 +159,7 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
                   snapshot->doors.size());
 }
 
+// Resolve the room's entrance, refresh its pane inputs, and publish a frame.
 void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
                            std::chrono::steady_clock::time_point now)
 {
@@ -172,9 +181,10 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
     anchorDoor = link->exterior;
     if (currentCell != cell.GetFormID() || std::chrono::duration<float>(now - lastPanes).count() > 1.0f)
     {
-        RefreshPanes(player, cell, *link, now);
+        RefreshPanes(cell, *link, now);
     }
     auto next = BuildFrame(cell, *link);
+    next->playerPosition = ToVector(player.GetPosition());
     if (!next->environment.current)
     {
         Status("exterior weather unavailable; original windows retained");
@@ -186,14 +196,15 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
     frame = std::move(next);
 }
 
-void Scene::RefreshPanes(RE::PlayerCharacter& player, RE::TESObjectCELL& cell, const Door& link,
+// Refresh the cell's pane inputs and report discovery coverage.
+void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
                          std::chrono::steady_clock::time_point now)
 {
     const bool changed = currentCell != cell.GetFormID();
     currentCell = cell.GetFormID();
     lastPanes = now;
     panes.clear();
-    auto discovered = DiscoverPanes(cell, player, settings, changed);
+    auto discovered = DiscoverPanes(cell, settings, changed);
     panes = std::move(discovered.panes);
     if (changed)
     {
@@ -217,6 +228,7 @@ void Scene::RefreshPanes(RE::PlayerCharacter& player, RE::TESObjectCELL& cell, c
                        currentCell, panes.size(), discovered.windowTextures, discovered.unsupported,
                        discovered.unprofiled));
 }
+// Keep the room's entrance stable, recovering a missing link when needed.
 const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCELL& cell)
 {
     const Door* link = nullptr;
@@ -253,6 +265,7 @@ const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCEL
 
     return link;
 }
+// Assemble render inputs for the current room and its connected exterior shells.
 std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& link)
 {
     auto next = std::make_shared<Frame>();
@@ -294,6 +307,7 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
 
     return next;
 }
+// Report exterior weather changes while the player is inside.
 void Scene::LogEnvironment(const Environment& environment, std::chrono::steady_clock::time_point now)
 {
     if (loggedWeather != environment.current ||

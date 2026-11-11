@@ -78,20 +78,44 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     {
         return;
     }
+    // Rendering limits are applied only after placement has used the full layout.
+    const SphereFrustum roomFrustum(state.params.view);
+    const float paneRangeSquared = settings.paneRange * settings.paneRange;
+    std::vector<const MappedWindow*> visibleWindows;
+    for (const auto& window : windows)
+    {
+        if (Distance2(window.pane.center, packet->playerPosition) <= paneRangeSquared &&
+            roomFrustum.Visible(window.pane.center, window.pane.radius))
+        {
+            visibleWindows.push_back(&window);
+        }
+    }
+    if (visibleWindows.empty())
+    {
+        return;
+    }
+    if (visibleWindows.size() > settings.maxPanes)
+    {
+        std::stable_sort(visibleWindows.begin(), visibleWindows.end(),
+                         [&](const MappedWindow* a, const MappedWindow* b)
+                         {
+                             return Distance2(a->pane.center, packet->playerPosition) <
+                                    Distance2(b->pane.center, packet->playerPosition);
+                         });
+    }
     if (!shadows.Render(packet, gpu, bindings, settings, state.params, state.viewport,
                         state.animationElapsed))
     {
         return;
     }
     const auto baseline = state.params;
-    const SphereFrustum roomFrustum(baseline.view);
-    state.visiblePanes.clear();
-    for (const auto& window : windows)
+    for (const auto* visible : visibleWindows)
     {
-        if (!roomFrustum.Visible(window.pane.center, window.pane.radius))
+        if (state.paneDraws >= settings.maxPanes)
         {
-            continue;
+            break;
         }
+        const auto& window = *visible;
         state.params = baseline;
         state.params.exteriorDepth.z = 1;
         state.portal = window.portal;
@@ -200,17 +224,6 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     }
     state.params.hostVolume = frame.hostVolume.worldToBox * state.params.skyBasis;
 
-    for (const auto& pane : frame.panes)
-    {
-        if (SphereVisible(state.params.view, pane.center, pane.radius))
-        {
-            state.visiblePanes.push_back(&pane);
-        }
-    }
-    if (state.visiblePanes.empty())
-    {
-        return false;
-    }
     state.params.exteriorDepth.x = SafeFloat(camera.GetNearPlane(), 5, 0.1f, 128);
     state.params.exteriorDepth.w = 1;
     state.exteriorClip =

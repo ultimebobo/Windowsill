@@ -88,7 +88,9 @@ class WindowMapping
     HostVolume facadeVolume;
     std::optional<Vec3> entrance;
     std::optional<size_t> mappingDigest;
-    bool dirty{};
+    std::vector<WindowPlacement> placements;
+    WindowMatchReport matchReport;
+    bool dirty{}, mappingDirty{true};
     const Config& settings;
     std::array<size_t, 5> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 };

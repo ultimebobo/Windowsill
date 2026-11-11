@@ -1,3 +1,4 @@
+// Discover loaded entrances, exterior shells, and interior panes for the captured scene.
 #include "scene/SceneDiscovery.h"
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryCapture.h"
@@ -5,6 +6,7 @@
 
 namespace ws
 {
+// Read the interior destination and transforms of an exterior load door.
 std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
 {
     if (!exterior || !exterior->GetBaseObject() || !exterior->GetBaseObject()->Is(RE::FormType::Door))
@@ -43,6 +45,7 @@ std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
     return draw;
 }
 
+// Identify exterior building shells and collect their window geometry.
 void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& tes, const Config& settings)
 {
     // Prefer shells with glass. Keep bounded architecture as a fallback for
@@ -164,6 +167,7 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
     }
 }
 
+// Find the nearest interior door that links back to the captured exterior.
 std::optional<Door> RecoverEntrance(const Snapshot& snapshot, RE::TESObjectCELL& cell,
                                     RE::PlayerCharacter& player, const Config& settings)
 {
@@ -212,8 +216,8 @@ std::optional<Door> RecoverEntrance(const Snapshot& snapshot, RE::TESObjectCELL&
     return recovered;
 }
 
-PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, RE::PlayerCharacter& player, const Config& settings,
-                            bool changed)
+// Capture all eligible panes in the cell so placement sees the full layout.
+PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, bool changed)
 {
     PaneDiscovery result;
     auto& panes = result.panes;
@@ -233,12 +237,6 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, RE::PlayerCharacter& player
                 ref->Get3D(), ref->GetFormID(),
                 [&](RE::BSGeometry* geometry, RE::FormID owner)
                 {
-                    if (panes.size() >= settings.maxPanes ||
-                        Distance2(ToVector(geometry->worldBound.center), ToVector(player.GetPosition())) >
-                            settings.paneRange * settings.paneRange)
-                    {
-                        return;
-                    }
                     const auto name = TextureName(geometry);
                     const auto selected = SelectWindow(settings.apertures, name, model,
                                                        geometry->name.empty() ? "" : geometry->name.c_str(),

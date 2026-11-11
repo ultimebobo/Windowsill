@@ -63,6 +63,9 @@ void WindowMapping::Reset()
     snapshot.reset();
     cell = host = 0;
     dirty = false;
+    mappingDirty = true;
+    placements.clear();
+    matchReport = {};
     facadeVolume = {};
     entrance.reset();
     mappingDigest.reset();
@@ -230,7 +233,7 @@ bool WindowMapping::Finish(RenderDevice& gpu)
                 mesh.surfaces = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, glass);
                 if (std::find(exterior.begin(), exterior.end(), job.mesh) != exterior.end())
                 {
-                    auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, 2048, true);
+                    auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, true);
                     for (auto& pane : mesh.surfaces)
                     {
                         pane.frontDepth = WindowFrontDepth(pane, frames);
@@ -266,7 +269,7 @@ bool WindowMapping::Finish(RenderDevice& gpu)
     }
     mesh.ready = true;
     pending.reset();
-    dirty = true;
+    dirty = mappingDirty = true;
     return true;
 }
 // Refresh active mesh captures and publish placements after all copies complete.
@@ -305,21 +308,14 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
             return static_cast<size_t>(found - meshes.begin());
         }
-        if (meshes.size() >= 512)
-        {
-            return size_t{512};
-        }
         meshes.push_back({std::move(source)});
-        dirty = true;
+        dirty = mappingDirty = true;
         return meshes.size() - 1;
     };
     std::vector<size_t> nextInterior, nextExterior;
     for (const auto& draw : frame.panes)
     {
-        if (const auto index = obtain(draw); index < 512)
-        {
-            nextInterior.push_back(index);
-        }
+        nextInterior.push_back(obtain(draw));
     }
     if (frame.host)
     {
@@ -329,10 +325,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                                                        draw.owner) != frame.hostOwners.end()) &&
                 draw.windowCandidate)
             {
-                if (const auto index = obtain(draw); index < 512)
-                {
-                    nextExterior.push_back(index);
-                }
+                nextExterior.push_back(obtain(draw));
             }
         }
     }
@@ -348,7 +341,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         doorPortal = frame.portal;
         facadeVolume = frame.hostVolume;
         entrance = frame.exteriorEntrance;
-        dirty = true;
+        dirty = mappingDirty = true;
         windows.clear();
     }
     if (pending)
@@ -386,7 +379,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
             meshes = std::move(retained);
             windows.clear();
-            dirty = true;
+            dirty = mappingDirty = true;
         }
     }
     // Do not publish partial assignments: adding a later window must not steal
@@ -421,12 +414,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         for (const auto& surface : meshes[index].surfaces)
         {
-            if (inside.size() < 256)
-            {
-                inside.push_back(surface);
-                owners.push_back(index);
-                insideSources.push_back(sourceOf(meshes[index].draw));
-            }
+            inside.push_back(surface);
+            owners.push_back(index);
+            insideSources.push_back(sourceOf(meshes[index].draw));
         }
     }
     for (const auto index : exterior)
@@ -435,34 +425,20 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                              meshes[index].framedCircles.end());
         for (const auto& surface : meshes[index].surfaces)
         {
-            if (outside.size() < 256)
-            {
-                outside.push_back(surface);
-                outsideSources.push_back(sourceOf(meshes[index].draw));
-            }
+            outside.push_back(surface);
+            outsideSources.push_back(sourceOf(meshes[index].draw));
         }
     }
-    if (!framedCircles.empty())
+    // Independent SRVs are refreshed periodically even when geometry is identical.
+    // Rebind those resources without running the correspondence solver again.
+    if (mappingDirty)
     {
-        // Glass and framing are commonly separate shapes/buffers. Resolve
-        // precedence after all retained meshes have completed, not per draw.
-        const auto glazedCircles = CircularWindowFacades(outside);
-        std::erase_if(framedCircles,
-                      [&](const FramedWindowCircle& framed)
-                      {
-                          return std::any_of(glazedCircles.begin(), glazedCircles.end(),
-                                             [&](const WindowCircle& glazed)
-                                             {
-                                                 return Distance2(glazed.center, framed.circle.center) <
-                                                            framed.circle.height * framed.circle.height &&
-                                                        std::abs(glazed.radius - framed.circle.radius) <
-                                                            .25f * framed.circle.height;
-                                             });
-                      });
+        matchReport = {};
+        placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume,
+                                  frame.exteriorEntrance, &matchReport, framedCircles);
+        mappingDirty = false;
     }
-    WindowMatchReport report;
-    const auto placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume,
-                                         frame.exteriorEntrance, &report, framedCircles);
+    const auto& report = matchReport;
     if (settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
     {
         std::vector<MappingShell> shells;

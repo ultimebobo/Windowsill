@@ -1,3 +1,4 @@
+// Fit curved facades from the positions and outward normals of their openings.
 #pragma once
 #include "windows/WindowAlignment.h"
 
@@ -9,29 +10,32 @@ struct WindowCircle
     float radius{}, height{};
     std::vector<size_t> openings;
 };
-// Some exterior meshes contain only the frame of an opening. Recognize a
-// complete drum from its upright, outward-facing frame planes. A box, isolated
-// dormers, inward reveals and small trim strips cannot supply this evidence.
-inline std::vector<WindowCircle> CircularWindowFacades(std::span<const WindowSurface> surfaces)
+enum class WindowArcCoverage
 {
+    Complete,
+    Partial
+};
+// Complete drums can be inferred from framing alone. Glazed arcs can also be
+// partial when several separated openings agree on an outward-facing curve.
+inline std::vector<WindowCircle> CircularWindowFacades(
+    std::span<const WindowSurface> surfaces, WindowArcCoverage coverage = WindowArcCoverage::Complete)
+{
+    const bool partial = coverage == WindowArcCoverage::Partial;
+    const size_t minimum = partial ? 5 : 8;
     std::vector<size_t> candidates;
     for (size_t i = 0; i < surfaces.size(); ++i)
     {
         const auto& s = surfaces[i];
-        if (s.width >= .3f * s.height && s.width <= 1.5f * s.height && s.height >= 16)
+        if (s.width >= (partial ? .13f : .3f) * s.height && s.width <= 1.5f * s.height && s.height >= 16)
         {
             candidates.push_back(i);
         }
     }
-    // Bound consensus work even for heavily tessellated combined materials.
+    // Use the taller opening as the reference height of each seed pair.
     std::stable_sort(candidates.begin(), candidates.end(),
                      [&](size_t a, size_t b) { return surfaces[a].height > surfaces[b].height; });
-    if (candidates.size() > 256)
-    {
-        candidates.resize(256);
-    }
     std::vector<WindowCircle> result;
-    while (candidates.size() >= 8)
+    while (candidates.size() >= minimum)
     {
         WindowCircle best;
         for (size_t i = 0; i < candidates.size(); ++i)
@@ -48,7 +52,7 @@ inline std::vector<WindowCircle> CircularWindowFacades(std::span<const WindowSur
                 const float t = WindowCross(b.center - a.center, b.normal).z / cross;
                 const Vec3 center{a.center.x + t * a.normal.x, a.center.y + t * a.normal.y, a.center.z};
                 const float radius = std::hypot(a.center.x - center.x, a.center.y - center.y);
-                if (t >= 0 || radius < a.height || radius > 20 * a.height)
+                if (t >= 0 || radius < (partial ? .65f : 1.f) * a.height || radius > 20 * a.height)
                 {
                     continue;
                 }
@@ -77,15 +81,29 @@ inline std::vector<WindowCircle> CircularWindowFacades(std::span<const WindowSur
                     }
                     quadrants |= 1u << ((delta.x > 0 ? 1 : 0) + (delta.y > 0 ? 2 : 0));
                 }
-                if (quadrants == 15 && directions.size() >= 8 &&
-                    WindowDot(sum, sum) < .16f * circle.openings.size() * circle.openings.size() &&
-                    circle.openings.size() > best.openings.size())
+                if (directions.size() < minimum || circle.openings.size() <= best.openings.size())
+                {
+                    continue;
+                }
+                bool wide = quadrants == 15 &&
+                            WindowDot(sum, sum) < .16f * circle.openings.size() * circle.openings.size();
+                if (partial)
+                {
+                    // Require a span of at least 100 degrees, independent of
+                    // compass orientation and without counting repeated normals.
+                    wide = std::any_of(directions.begin(), directions.end(), [&](Vec3 normal)
+                    {
+                        return std::any_of(directions.begin(), directions.end(),
+                                           [&](Vec3 other) { return WindowDot(normal, other) <= -.174f; });
+                    });
+                }
+                if (wide)
                 {
                     best = std::move(circle);
                 }
             }
         }
-        if (best.openings.size() < 8)
+        if (best.openings.size() < minimum)
         {
             break;
         }

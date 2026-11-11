@@ -188,6 +188,7 @@ void CheckShadowBatches()
             "Culled shadow casters bypassed the CPU work limit");
 }
 
+// Verify that profile selection and exclusions use the same canonical asset identity.
 void CheckAperturePolicies()
 {
     std::istringstream input(
@@ -199,6 +200,8 @@ void CheckAperturePolicies()
             "Frame or leading selected as glass");
     Require(p.Matches("Textures\\Test.dds", "architecture/test.nif", "GLASS"),
             "Asset identity normalization failed");
+    Require(p.Matches("Data\\Textures\\Test.dds", "architecture/test.nif", "GLASS"),
+            "Data-relative texture bypassed the authored aperture");
     Require(!p.Matches("textures/test.dds", "architecture/other.nif", "glass"),
             "Profile ignored model restriction");
     const auto explicitWindow =
@@ -277,6 +280,7 @@ void CheckPortalInverse()
     Require(!Inverse(Mat4{}, inverse), "Singular camera matrix accepted");
 }
 
+// Verify shipped masks and their precedence for the texture names reported by Skyrim.
 void CheckShippedProfiles(const char* profilePath)
 {
     std::ifstream file(profilePath);
@@ -289,6 +293,11 @@ void CheckShippedProfiles(const char* profilePath)
                          {"palace", "stained"})
                     .aperture == 3,
             "Blue Palace window not discovered through its shared atlas profile");
+    const auto runtime = SelectWindow(shipped, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds",
+                                      "architecture/solitude/interiors/slgcdome01.nif", "frame", {"window"}, {});
+    Require(runtime.aperture == 3 && !UseTextureAperture(shipped, runtime.aperture, 1) &&
+                UseTextureAperture(shipped, runtime.aperture, 2),
+            "The runtime atlas spelling changed authored mask precedence");
     const auto solitudeMask = solitude.Rasterize(2048);
     for (const auto uv : solitudeGlass)
     {

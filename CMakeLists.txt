@@ -130,6 +130,8 @@ add_library(Windowsill SHARED
   src/windows/TextureAperture.hlsl
   src/windows/WindowAlignment.h
   src/windows/WindowCircles.h
+  src/windows/WindowArcAlignment.h
+  src/windows/WindowNeighborhood.h
   src/windows/WindowMapping.cpp
   src/windows/WindowMapping.h
   src/windows/WindowPolicy.h

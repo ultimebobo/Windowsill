@@ -1,3 +1,4 @@
+// Serialize the numeric evidence, physical openings and output of window matching.
 #pragma once
 #include "windows/FacadeMapping.h"
 #include <iomanip>
@@ -25,6 +26,31 @@ struct MappingEntrance
     Vec3 position{};
     float yaw{};
 };
+// Write the physical opening membership independently of the chosen correspondence.
+inline void WriteMappingOpenings(std::ostream& out, const std::vector<WindowOpening>& openings)
+{
+    out << '[';
+    for (size_t i = 0; i < openings.size(); ++i)
+    {
+        if (i)
+        {
+            out << ',';
+        }
+        out << '[';
+        const auto& pieces = openings[i].pieces;
+        for (size_t j = 0; j < pieces.size(); ++j)
+        {
+            if (j)
+            {
+                out << ',';
+            }
+            out << pieces[j];
+        }
+        out << ']';
+    }
+    out << ']';
+}
+// Escape strings for the JSON snapshot.
 inline void MappingString(std::ostream& out, const std::string& value)
 {
     constexpr char hex[] = "0123456789abcdef";
@@ -46,6 +72,7 @@ inline void MappingString(std::ostream& out, const std::string& value)
     }
     out << '"';
 }
+// Represent unavailable numeric data as null.
 inline void MappingNumber(std::ostream& out, float value)
 {
     if (std::isfinite(value))
@@ -57,6 +84,7 @@ inline void MappingNumber(std::ostream& out, float value)
         out << "null";
     }
 }
+// Write a position or direction in Skyrim coordinates.
 inline void MappingVector(std::ostream& out, Vec3 value)
 {
     out << '[';
@@ -67,6 +95,7 @@ inline void MappingVector(std::ostream& out, Vec3 value)
     MappingNumber(out, value.z);
     out << ']';
 }
+// Write the engine-independent row-major transform.
 inline void MappingMatrix(std::ostream& out, const Mat4& value)
 {
     out << '[';
@@ -83,6 +112,19 @@ inline void MappingMatrix(std::ostream& out, const Mat4& value)
     }
     out << ']';
 }
+// Identify the geometry used to construct the portal.
+inline const char* MappingPlacementMethod(WindowPlacementMethod method)
+{
+    switch (method)
+    {
+    case WindowPlacementMethod::Curve:
+        return "curve";
+    case WindowPlacementMethod::Neighborhood:
+        return "neighborhood";
+    default:
+        return "row";
+    }
+}
 // Complete numeric inputs plus the hierarchy and assignments. This is small,
 // engine-independent and replayable; it contains no mesh or texture pixels.
 inline void WriteMappingSnapshot(
@@ -95,7 +137,7 @@ inline void WriteMappingSnapshot(
 {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    out << "{\"schema\":1,\"algorithm\":\"doorway-facades-v4\",\"cell\":" << cell << ",\"host\":" << host
+    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v5\",\"cell\":" << cell << ",\"host\":" << host
         << ",\"doorPortal\":";
     MappingMatrix(out, door);
     out << ",\"hostVolume\":{\"valid\":" << (volume.valid ? "true" : "false") << ",\"worldToBox\":";
@@ -208,6 +250,10 @@ inline void WriteMappingSnapshot(
     };
     surfaces("interior", inside, insideSources);
     surfaces("exterior", outside, outsideSources);
+    out << ",\"interiorOpenings\":";
+    WriteMappingOpenings(out, report.interiorOpenings);
+    out << ",\"exteriorOpenings\":";
+    WriteMappingOpenings(out, report.exteriorOpenings);
     out << ",\"framedCircles\":[";
     for (size_t i = 0; i < report.framedCircles.size(); ++i)
     {
@@ -295,7 +341,7 @@ inline void WriteMappingSnapshot(
             << ",\"exteriorRow\":" << p.exteriorRow << ",\"interiorFloor\":" << p.interiorFloor
             << ",\"exteriorFloor\":" << p.exteriorFloor << ",\"cost\":";
         MappingNumber(out, p.cost);
-        out << ",\"portal\":";
+        out << ",\"method\":\"" << MappingPlacementMethod(p.method) << "\",\"portal\":";
         MappingMatrix(out, p.portal);
         out << '}';
     }

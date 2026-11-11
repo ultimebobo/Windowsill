@@ -100,7 +100,7 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
                                                       std::span<const std::uint16_t> indices,
                                                       std::span<const IndexRange> ranges,
                                                       std::span<const std::uint8_t> glass = {},
-                                                      size_t limit = 256, bool framing = false)
+                                                      bool framing = false)
 {
     struct Triangle
     {
@@ -233,10 +233,6 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
             }
         }
         result.push_back(std::move(surface));
-        if (result.size() == limit)
-        {
-            break;
-        }
     }
     return result;
 }

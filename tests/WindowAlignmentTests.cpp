@@ -7,14 +7,17 @@ using namespace ws;
 using test::Require;
 namespace
 {
+// Compare world positions to the fixture's tolerance.
 void Equal(Vec3 a, Vec3 b)
 {
     Require(Distance2(a, b) < .01f, "window coordinates differ");
 }
+// Create a standard upright window surface for correspondence fixtures.
 WindowSurface Surface(Vec3 center, Vec3 normal = {0, 1, 0})
 {
     return {center, normal, 100, 200, 112, {}};
 }
+// Verify splitting across UV seams, disconnected panes, and corners.
 void CheckSplit()
 {
     // Two coplanar windows share one material; UV seams duplicate vertices on
@@ -55,7 +58,7 @@ void CheckSplit()
     const std::vector<std::uint16_t> quad{0, 1, 2, 0, 2, 3};
     const std::vector<IndexRange> whole{{0, 6}};
     Require(SplitWindowSurfaces(warped, quad, whole).empty() &&
-                SplitWindowSurfaces(warped, quad, whole, {}, 2048, true).size() == 1,
+                SplitWindowSurfaces(warped, quad, whole, {}, true).size() == 1,
             "warped framing was lost or structural tolerance changed glass classification");
 }
 // Verify exterior camera alignment, scale, parallax, and facade clipping.
@@ -108,6 +111,7 @@ void CheckViewpoint()
                 distanceToPlane(front + 8) > 0,
             "facade plane did not apply the measured clearance at the portal scale");
 }
+// Verify facade pairing across different scales and capture orders.
 void CheckFacadePairs()
 {
     const auto identity = Mat4::Identity();
@@ -196,6 +200,7 @@ void CheckFacadePairs()
               outside[rotated[i].exterior].center);
     }
 }
+// Verify that courtyard and outer walls retain their signed facing directions.
 void CheckCourtyardNormals()
 {
     const auto identity = Mat4::Identity();
@@ -234,6 +239,7 @@ void CheckCourtyardNormals()
                 "a global building centre or axis reflection flipped window orientation");
     }
 }
+// Keep each window on its own storey when the exterior has extra levels.
 void CheckStoreysAndExtraTowerLevels()
 {
     const auto identity = Mat4::Identity();
@@ -271,6 +277,7 @@ void CheckStoreysAndExtraTowerLevels()
     Require(levels.size() == 2 && levels[0].openings.size() == 3,
             "small sill-height variations created spurious floor levels");
 }
+// Exercise matching on the exposed facade and estimates for missing openings.
 void CheckExposedFacadeAndFallback()
 {
     const auto identity = Mat4::Identity();
@@ -329,6 +336,7 @@ void CheckExposedFacadeAndFallback()
             "invalid surface created a render portal");
     Require(!AlignWindows(inside, {}, identity)[0].valid, "missing facade data invented an exterior");
 }
+// Preserve the entrance-relative sill height when estimating a placement.
 void CheckEntranceFallbackSill()
 {
     const auto identity = Mat4::Identity();
@@ -360,6 +368,7 @@ void CheckEntranceFallbackSill()
         Equal(TransformDirection(anchored, {0, 0, 1}), TransformDirection(previous, {0, 0, 1}));
     }
 }
+// Verify that pane pieces and connected exterior shells are grouped correctly.
 void CheckOpeningPiecesAndConnectedShells()
 {
     const auto identity = Mat4::Identity();
@@ -398,6 +407,7 @@ void CheckOpeningPiecesAndConnectedShells()
     Require(merged.Contains({1400, 1400, 1000}) && merged.Contains({0, -700, 0}),
             "combined facade bounds lost part of the building");
 }
+// Verify that UV decoding and mask coverage select only glazing.
 void CheckGlassSelection()
 {
     Require(WindowUVHalf(0x3c00) == 1 && WindowUVHalf(0xb800) == -.5f &&
@@ -414,6 +424,7 @@ void CheckGlassSelection()
     Require(surfaces.size() == 1 && surfaces[0].ranges[0].count == 3,
             "opaque atlas trim survived surface splitting");
 }
+// Verify placement when a room spans only part of the exterior wing.
 void CheckPartialWingCorrespondence()
 {
     const auto identity = Mat4::Identity();
@@ -510,6 +521,7 @@ void CheckPartialWingCorrespondence()
     verify(inside, outside, interiorPose * undo,
            MakeHostVolume(exteriorPose, {-1500, -1300, 0}, {1500, 1300, 1200}, 0), order);
 }
+// Keep an arch cap and its glazing together as one opening.
 void CheckArchCapsShareOneOpening()
 {
     std::vector<WindowSurface> inside, outside;
@@ -536,6 +548,7 @@ void CheckArchCapsShareOneOpening()
     Require(WindowOpenings(separate).size() == 3,
             "an independent clerestory was absorbed into the lower arch");
 }
+// Preserve doorway-local pairs alongside distant openings on the same plane.
 void CheckEntranceAndDistantCoplanarRows()
 {
     std::vector<WindowSurface> inside, outside;
@@ -594,6 +607,7 @@ void CheckEntranceAndDistantCoplanarRows()
     std::reverse(sources.begin(), sources.end());
     verify(inside, outside, interiorPose * undo, Transform(exteriorPose, {}), order, sources);
 }
+// Keep recessed entrance windows on their own side of the courtyard.
 void CheckRecessedCourtyardEntrance()
 {
     std::vector<WindowSurface> inside, outside;
@@ -650,6 +664,7 @@ void CheckRecessedCourtyardEntrance()
     std::reverse(outside.begin(), outside.end());
     verify(inside, outside, interiorPose * undo, Transform(exteriorPose, {}), undo);
 }
+// Keep sparse courtyard placements on the entrance side.
 void CheckSparseCourtyardEntrance()
 {
     const auto pane = [](Vec3 center, float facing)
@@ -671,6 +686,7 @@ void CheckSparseCourtyardEntrance()
     Require(placements[2].matched && placements[2].exterior == 0,
             "the sparse courtyard fit took the side room's real opening");
 }
+// Verify correspondence and facing on angled entrance walls.
 void CheckAngledEntranceOpening()
 {
     const std::vector<WindowSurface> inside{
@@ -706,6 +722,7 @@ void CheckAngledEntranceOpening()
     std::reverse(shuffled.begin(), shuffled.end());
     verify(inside, shuffled, Mat4::Identity(), host, {}, 2);
 }
+// Use structural framing to place windows on a circular facade.
 void CheckCircularFraming()
 {
     std::vector<WindowSurface> inside, frames;
@@ -834,6 +851,100 @@ void CheckCircularFraming()
         Equal(Transform(inverse, inside[i].center), frames[23 - i].center);
     }
 }
+// Exercise a partly discovered room against measured glazing on a rotated exterior ring.
+void CheckGlazedArc()
+{
+    constexpr float phase = .12217305f;
+    const Vec3 interiorCenter{600, 400, 600}, exteriorCenter{-650, -450, 840};
+    std::vector<WindowSurface> inside, outside;
+    for (size_t i = 0; i < 24; ++i)
+    {
+        const float angle = i * WindowTurn / 24;
+        const Vec3 source{std::cos(angle), std::sin(angle), 0};
+        const Vec3 target{std::cos(angle + phase), std::sin(angle + phase), 0};
+        if (i < 12)
+        {
+            inside.push_back(Surface(interiorCenter + Vec3{source.x * 370, source.y * 370, 0},
+                                     {-source.x, -source.y, 0}));
+        }
+        outside.push_back(Surface(exteriorCenter + Vec3{target.x * 410, target.y * 410, 0}, target));
+    }
+    outside.push_back(Surface({1600, 0, 840}, {1, 0, 0}));
+    outside.push_back(Surface({0, 1600, 840}, {0, 1, 0}));
+    const auto placements = AlignWindows(inside, outside, Mat4::Identity());
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 inverse{};
+        const auto& placement = placements[i];
+        Require(placement.valid && placement.matched && placement.method == WindowPlacementMethod::Curve &&
+                    placement.exterior == static_cast<int>(i) && Inverse(placement.portal, inverse),
+                "partial glazed arc reused a bay or lost the shared angular registration");
+        Equal(Transform(inverse, inside[i].center), outside[i].center);
+    }
+}
+
+// Verify that a supported local layout replaces distant proposals across walls and levels.
+void CheckWindowNeighborhood()
+{
+    const std::vector<WindowSurface> inside{
+        Surface({0, 0, 300}, {1, 0, 0}), Surface({0, 220, 300}, {1, 0, 0}),
+        Surface({0, 0, 650}, {1, 0, 0}), Surface({-180, 280, 310}, {0, 1, 0})};
+    std::vector<WindowSurface> outside;
+    WindowMatchReport report;
+    std::vector<WindowPlacement> placements;
+    const Vec3 offset{750, -300, 190};
+    for (const auto& source : inside)
+    {
+        auto destination = source;
+        destination.center = source.center + offset;
+        outside.push_back(destination);
+    }
+    outside.push_back(Surface({2750, 3000, 490}, {1, 0, 0}));
+    outside.push_back(Surface({750, -3000, 840}, {1, 0, 0}));
+    outside.push_back(Surface({-2700, 1800, 500}, {0, 1, 0}));
+    report.exteriorOpenings = WindowOpenings(outside);
+    constexpr std::array<int, 4> wrong{0, 4, 5, 6};
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        auto source = inside[i];
+        const auto outward = source.normal;
+        source.normal = {-outward.x, -outward.y, 0};
+        report.interiorOpenings.push_back({source, {i}});
+        const auto& target = outside[wrong[i]];
+        placements.push_back({UprightWindowPortal(source.center, target.center, outward, target.normal, 1),
+                              wrong[i], true, true});
+    }
+    RefineWindowNeighborhoods(inside, outside, std::vector<bool>(inside.size()),
+                              std::vector<bool>(outside.size()), report, 1, {}, placements);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Mat4 inverse{};
+        const auto& placement = placements[i];
+        Require(placement.matched && placement.method == WindowPlacementMethod::Neighborhood &&
+                    placement.exterior == static_cast<int>(i) && Inverse(placement.portal, inverse),
+                "nearby views could not use a common wall and storey layout");
+        Equal(Transform(inverse, inside[i].center), outside[i].center);
+    }
+}
+
+// Verify that opposite faces of one thin aperture use one exterior location.
+void CheckOppositeWindowFaces()
+{
+    const std::vector<WindowSurface> inside{
+        Surface({12, 0, 200}, {1, 0, 0}), Surface({0, 0, 200}, {-1, 0, 0})};
+    const std::vector<WindowSurface> outside{
+        Surface({100, 0, 200}, {1, 0, 0}), Surface({-2100, 2000, 200}, {-1, 0, 0})};
+    const auto placements = AlignWindows(inside, outside, Mat4::Identity());
+    Mat4 first{}, second{};
+    Require(placements[0].valid && placements[1].valid && Inverse(placements[0].portal, first) &&
+                Inverse(placements[1].portal, second),
+            "one face of a two-sided opening lost its exterior view");
+    Equal(Transform(first, inside[0].center), outside[0].center);
+    Equal(Transform(second, inside[1].center), outside[0].center);
+    Require(placements[0].matched != placements[1].matched, "both faces claimed the same exterior opening");
+}
+
+// Exercise the cropped frustum used to render each window's scene.
 void CheckWindowCulling()
 {
     const auto window = CropWindowClip(Mat4::Identity(), -.8f, -.4f, -.4f, .4f);
@@ -843,6 +954,7 @@ void CheckWindowCulling()
             "per-window culling submitted another opening's scenery or lost a crossing surface");
 }
 } // namespace
+// Run the window geometry and correspondence cases.
 int main()
 {
     return test::Run(
@@ -862,5 +974,8 @@ int main()
          {"angled entrance pane uses its nearby exterior opening", CheckAngledEntranceOpening},
          {"arch caps share their body's opening and portal", CheckArchCapsShareOneOpening},
          {"circular framing preserves every drum opening", CheckCircularFraming},
+         {"partial glazed rings preserve order and unique bays", CheckGlazedArc},
+         {"nearby windows share a local facade and height fit", CheckWindowNeighborhood},
+         {"opposite faces share one exterior opening", CheckOppositeWindowFaces},
          {"window frustum culling", CheckWindowCulling}});
 }

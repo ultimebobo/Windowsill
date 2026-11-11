@@ -1,0 +1,138 @@
+<!doctype html>
+<!-- Review Windowsill's captured openings and author expected exterior placements. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Windowsill Placement Editor</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity">
+      <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div><div class="brand">Windowsill</div><h1>Placement editor</h1></div>
+    </div>
+    <div class="capture-controls">
+      <label for="capture-list">Mapping capture</label>
+      <div class="capture-field">
+        <select id="capture-list" aria-label="Mapping capture"><option value="">Choose a capture</option></select>
+        <button id="refresh" type="button" title="Refresh local captures" aria-label="Refresh local captures">↻</button>
+      </div>
+    </div>
+    <div class="header-actions">
+      <label class="button">Open capture<input type="file" id="capture-file" accept=".json,application/json"></label>
+      <label class="button" id="import-button">Import labels<input type="file" id="label-file" accept=".json,application/json"></label>
+      <button class="primary" id="export" type="button" disabled>Export labels</button>
+    </div>
+  </header>
+
+  <main>
+    <aside class="opening-list">
+      <div class="list-head">
+        <div class="list-heading"><h2>Interior openings</h2><span id="progress">0 / 0</span></div>
+        <progress id="review-progress" max="1" value="0" aria-label="Reviewed interior openings"></progress>
+        <input type="search" id="search" placeholder="Find an opening…" aria-label="Find an opening">
+        <div class="list-filters">
+          <select id="floor" aria-label="Interior level"><option value="">All levels</option></select>
+          <select id="status-filter" aria-label="Review status">
+            <option value="">All reviews</option><option value="unreviewed">Unreviewed</option>
+            <option value="reviewed">Reviewed</option>
+          </select>
+        </div>
+      </div>
+      <div id="openings" class="list-items" aria-label="Interior openings"></div>
+    </aside>
+
+    <section class="workbench" aria-label="Placement workspace">
+      <div class="view-toolbar">
+        <div class="segmented" role="group" aria-label="Camera">
+          <button type="button" data-camera="plan" aria-pressed="false">Plan</button>
+          <button type="button" data-camera="elevation" aria-pressed="false">Elevation</button>
+          <button type="button" data-camera="orbit" aria-pressed="true">3D</button>
+        </div>
+        <button id="fit" type="button">Fit all</button>
+        <label class="check"><input type="checkbox" id="context" checked> Context</label>
+        <label class="check"><input type="checkbox" id="show-current"> Current match</label>
+      </div>
+
+      <div class="view-pair">
+        <section class="view-card" aria-labelledby="inside-heading">
+          <header class="view-title"><h2 id="inside-heading"><span class="dot interior"></span>Interior</h2>
+            <span id="inside-count" class="view-count">0 openings</span>
+            <label class="button small">Scene<input type="file" id="interior-scene" accept=".glb,model/gltf-binary"></label>
+          </header>
+          <div id="inside-view" class="viewport">
+            <canvas class="context" aria-hidden="true"></canvas>
+            <canvas class="overlay" aria-label="Select an interior opening in the scene"></canvas>
+            <div id="inside-empty" class="canvas-message">Open a mapping capture to begin</div>
+          </div>
+          <div id="inside-context" class="view-caption">Captured opening geometry</div>
+        </section>
+        <section class="view-card" aria-labelledby="outside-heading">
+          <header class="view-title"><h2 id="outside-heading"><span class="dot exterior"></span>Exterior</h2>
+            <span id="outside-count" class="view-count">0 openings</span>
+            <select id="outside-floor" aria-label="Exterior level"><option value="">All levels</option></select>
+            <label class="button small">Scene<input type="file" id="exterior-scene" accept=".glb,model/gltf-binary"></label>
+          </header>
+          <div id="outside-view" class="viewport">
+            <canvas class="context" aria-hidden="true"></canvas>
+            <canvas class="overlay" aria-label="Pick an expected exterior opening or wall"></canvas>
+            <div id="outside-empty" class="canvas-message">Exterior destinations appear here</div>
+          </div>
+          <div id="outside-context" class="view-caption">Captured openings and shell outlines</div>
+        </section>
+      </div>
+
+      <section class="label-panel" aria-labelledby="selected-heading">
+        <div class="label-heading">
+          <div>
+            <h2 id="selected-heading">Select an interior opening</h2>
+            <p id="source">Pick an opening in the list or in the interior view.</p>
+          </div>
+          <div class="review-actions">
+            <button type="button" id="focus" disabled>Focus</button>
+            <button type="button" id="next" disabled>Next unreviewed</button>
+          </div>
+        </div>
+        <fieldset id="edit-controls" disabled>
+          <div class="destination-controls">
+            <div class="segmented" role="group" aria-label="Placement mode">
+              <button type="button" id="pick-opening" aria-pressed="true">Pick opening</button>
+              <button type="button" id="pick-wall" aria-pressed="false">Place on wall</button>
+            </div>
+            <label class="check"><input id="alternative" type="checkbox"> Add alternative</label>
+            <label class="check"><input id="auto-next" type="checkbox"> Next after save</label>
+            <button type="button" id="mark-none">No usable destination</button>
+            <button type="button" id="clear" disabled>Clear</button>
+            <button type="button" id="undo" disabled>Undo</button>
+          </div>
+          <p id="instructions">Click an exterior opening to save the expected placement.</p>
+          <div id="opening-fields" class="opening-fields">
+            <label for="target-choice">Or choose an exterior opening</label>
+            <select id="target-choice"><option value="">Choose opening…</option></select>
+            <button type="button" id="use-target">Use opening</button>
+          </div>
+          <form id="wall-fields" class="wall-fields" hidden>
+            <label>X<input id="wall-x" type="number" step="any" required></label>
+            <label>Y<input id="wall-y" type="number" step="any" required></label>
+            <label>Z<input id="wall-z" type="number" step="any" required></label>
+            <label>Outward yaw °<input id="wall-yaw" type="number" step="any" required></label>
+            <label>XY radius<input id="wall-radius" type="number" step="any" min="0.01" value="40" required></label>
+            <label>Z tolerance<input id="wall-height" type="number" step="any" min="0.01" value="30" required></label>
+            <label>Yaw tolerance °<input id="wall-angle" type="number" step="any" min="0.01" max="180" value="15" required></label>
+            <button class="primary" type="submit">Save wall point</button>
+          </form>
+          <div id="targets" class="target-list"></div>
+          <label class="note">Review note<input id="note" maxlength="500" placeholder="Optional landmark or reason"></label>
+        </fieldset>
+      </section>
+      <footer class="workbench-footer">
+        <span id="feedback" role="status">Loading local captures…</span>
+        <span>Drag to orbit · Shift-drag to pan · Scroll to zoom</span>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

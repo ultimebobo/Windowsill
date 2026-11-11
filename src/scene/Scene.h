@@ -1,3 +1,4 @@
+// Manage exterior capture and publish interior frames for rendering.
 #pragma once
 #include "config/Config.h"
 #include "scene/FrameSource.h"
@@ -8,25 +9,38 @@ namespace ws
 class Scene final : public FrameSource
 {
   public:
+    // Use the active configuration for scene capture.
     explicit Scene(const Config& settings) : settings(settings) {}
+    // Return the process-wide scene manager.
     static Scene& Get();
-    void Tick(); // SKSE task queue / game thread only
+    // Update scene capture on the game thread.
+    void Tick();
+    // Release captured state after a save or game transition.
     void Reset();
+    // Get the latest renderable interior frame.
     std::shared_ptr<const Frame> GetFrame() override;
 
   private:
     const Config& settings;
+    // Stop publishing an interior frame.
     void ClearFrame();
+    // Find the captured exterior entrance for this room.
     const Door* ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCELL& cell);
+    // Assemble the retained scenery and lighting inputs for the room.
     std::shared_ptr<Frame> BuildFrame(RE::TESObjectCELL& cell, const Door& link);
+    // Log exterior weather transitions.
     void LogEnvironment(const Environment& environment, std::chrono::steady_clock::time_point now);
+    // Capture scenery and door links around the player.
     void CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESObjectCELL& cell,
                          std::chrono::steady_clock::time_point now);
+    // Refresh interior inputs and publish the new frame.
     void UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
                         std::chrono::steady_clock::time_point now);
-    void RefreshPanes(RE::PlayerCharacter& player, RE::TESObjectCELL& cell, const Door& link,
+    // Collect the panes used to match the current room.
+    void RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
                       std::chrono::steady_clock::time_point now);
     std::mutex updateMutex; // Serialize save/load reset with an in-flight game task.
+    // Log a changed scene status.
     void Status(std::string message);
     std::mutex mutex;
     std::shared_ptr<const Frame> frame;

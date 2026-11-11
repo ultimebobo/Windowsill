@@ -329,6 +329,7 @@ Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior
 void CheckWindowMapping(RenderDevice& gpu)
 {
     Config settings;
+    settings.maxPanes = 1;
     settings.autoApertures = 0;
     ApertureProfile glass;
     glass.texture = "textures/test/window.dds";
@@ -364,7 +365,7 @@ void CheckWindowMapping(RenderDevice& gpu)
     }
     const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 4 && !windows[0].inferred,
-            "one outdoor opening did not provide all four interior window views");
+            "the rendering limit reduced the set of placed windows");
     for (size_t i = 1; i < windows.size(); ++i)
     {
         Require(windows[i].inferred && std::memcmp(&windows[i].portal, &windows[0].portal, sizeof(Mat4)) == 0,
@@ -844,6 +845,73 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     gpu.context->ClearState();
 }
 } // namespace
+// Keep the only same-level match even when it follows 256 other surfaces in a combined mesh.
+void CheckLargeWindowMapping(RenderDevice& gpu)
+{
+    Config settings;
+    settings.maxPanes = 1;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.texture = "textures/test/window.dds";
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+
+    constexpr unsigned openingCount = 257;
+    const Vec3 destination{150.f * (openingCount - 1), 100, 200};
+    const Vec3 source = destination + Vec3{0, 20, 0};
+    std::vector<Vec3> vertices;
+    std::vector<std::uint16_t> indices;
+    for (unsigned i = 0; i < openingCount; ++i)
+    {
+        const Vec3 center = i == openingCount - 1 ? destination : Vec3{150.f * i, 100, 560};
+        const auto first = static_cast<std::uint16_t>(vertices.size());
+        for (const Vec3 corner : {Vec3{-50, 0, -100}, Vec3{50, 0, -100}, Vec3{50, 0, 100},
+                                  Vec3{-50, 0, 100}})
+        {
+            vertices.push_back(center + corner);
+        }
+        for (const unsigned corner : {0u, 2u, 1u, 0u, 3u, 2u})
+        {
+            indices.push_back(static_cast<std::uint16_t>(first + corner));
+        }
+    }
+    auto facade = MakeWindow(*gpu.device.Get(), {}, 10, true);
+    D3D11_BUFFER_DESC descriptor{};
+    descriptor.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vec3));
+    descriptor.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{vertices.data(), 0, 0};
+    RequireD3D(gpu.device->CreateBuffer(&descriptor, &data, facade.vertices.ReleaseAndGetAddressOf()));
+    descriptor.ByteWidth = static_cast<UINT>(indices.size() * sizeof(std::uint16_t));
+    descriptor.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    data.pSysMem = indices.data();
+    RequireD3D(gpu.device->CreateBuffer(&descriptor, &data, facade.indices.ReleaseAndGetAddressOf()));
+    facade.count = static_cast<unsigned>(indices.size());
+    facade.ranges = {{0, facade.count}};
+    facade.texture = glass.texture;
+
+    auto snapshot = std::make_shared<Snapshot>();
+    snapshot->geometry.push_back(std::move(facade));
+    Frame frame;
+    frame.exterior = snapshot;
+    frame.cell = 1;
+    frame.host = 10;
+    frame.exteriorEntrance = Vec3{destination.x, destination.y, 0};
+    frame.panes = {MakeWindow(*gpu.device.Get(), source, 20)};
+    frame.panes.front().texture = glass.texture;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu, bindings);
+    Require(windows.size() == 1 && !windows.front().inferred &&
+                Distance2(Transform(windows.front().portal, destination), source) < .01f,
+            "the last facade opening was discarded before it could be matched");
+}
+
 // Run the GPU-backed component regression cases.
 int main()
 {
@@ -860,6 +928,7 @@ int main()
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"large facade keeps the last exterior match", [&] { CheckLargeWindowMapping(gpu); }},
             {"neighboring building ownership and courtyard readback",
              [&] { CheckIndependentBuildingReadback(gpu); }},
             {"recessed entrance and courtyard back-wall readback",

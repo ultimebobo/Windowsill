@@ -55,7 +55,8 @@ Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim to set your startup values
 | --- | --- |
 | `Enabled` | Enable or disable the plugin |
 | `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets |
-| `DoorRadius`, `PaneRange`, `MaxPanes` | Control entrance and window discovery |
+| `DoorRadius` | Controls entrance discovery |
+| `PaneRange`, `MaxPanes` | Limit the distance and number of panes rendered per frame; placement uses all eligible captured panes |
 | `GlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass |
 | `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
 | `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |
@@ -89,6 +90,8 @@ Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays 
 
 Window correspondence groups nearby coplanar glass pieces into physical openings and clusters sill heights into levels relative to the entrance. It combines signed wall geometry, building position and evidence from fuller storeys to match facades with Hungarian assignment. Candidate rows must have the same level and compatible facing. Ordered sequence alignment uses spans shared across storeys and enclosing transverse walls, allowing missing windows without stretching a partial room row across another wing. Courtyard walls are retained; facing comes from authored interior room-facing and exterior outdoor-facing winding. Each paired view maps to the actual exterior opening at a uniform scale that fits its aperture.
 
+Nearby openings that may share a room are checked together across rows, corners, and heights. When initial placements separate those windows or reverse their order, nearby measured openings can support a shared horizontal and vertical fit. This preserves lateral order and relative heights, and gives missing counterparts estimates that follow the rest of the group. Two faces of a thin opening share one exterior anchor. Curved facades use an ordered angular fit, including partial arcs and measured exterior glazing. Mapping snapshots record which method produced each placement.
+
 Version 0.2.33 also recognizes circular rooms and complete exterior drums from framing on discovered window materials. When glass faces are absent, their views follow measured frame centres and the fitted circumference instead of unrelated dormers or building-box faces. These placements remain explicit facade estimates. Regressions assert opening identity for partial courtyard/front/side rows and all panes around circular rooms, including production GPU readback. See [VALIDATION.md](VALIDATION.md) for the local bedroom/cupola replay and remaining live verification.
 
 Version 0.2.34 constrains entrance-adjacent views with a local fit supported by actual opening pairs, retaining separate facade choices for distant parts of the same interior wall. Nearby buildings with entrances into other interiors are excluded from the connected host even when their bounds overlap. Decorated arch caps and bodies share one portal. Regression tests cover these cases while preserving the confirmed bedroom and cupola matches. Restart and capture outdoors again after installing to collect the new building-ownership evidence.
@@ -108,6 +111,8 @@ Version 0.2.18 adds the shared Solitude `SWindow03` glass layout used in the Blu
 `MaxRetainedMiB` limits the retained scenery resources. Capture preserves visible object LOD segments and the selected mesh LOD range. The defaults retain up to 1,536 MiB and 12,000 draws within 30,000 units for local geometry. After the skyline reservation, window correspondence and local terrain take priority. Capture then gives each supported large static reference a chance to retain a broad opaque surface before filling in more structural surfaces and clutter. It preserves diffuse textures and keeps scenery normal maps when they fit, using geometric normals for the remaining draws. `Diagnostics=1` logs enabled structure references whose main surfaces are absent from the snapshot used for the room. Distant scenery uses the detail Skyrim has loaded.
 
 To inspect a saved snapshot from a source checkout, run `node tools/window-mapping-report.mjs <path-to-JSON>`. The report lists floor crossings, facing errors and the chosen sources. Snapshots contain numeric geometry summaries, not game meshes or texture pixels.
+
+The [offline Placement Editor](tools/placement-editor/README.md) displays both sides of a mapping capture and records expected opening and wall placements for replay validation. Launch it from the source checkout with `tools/Start-PlacementEditor.cmd`.
 
 ## Exterior lighting
 

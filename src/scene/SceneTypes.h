@@ -1,3 +1,4 @@
+// Define retained exterior scenery and the inputs published for an interior frame.
 #pragma once
 #include "core/PCH.h"
 #include "environment/Environment.h"
@@ -75,6 +76,7 @@ struct Frame
 {
     std::shared_ptr<const Snapshot> exterior;
     std::vector<Draw> panes;
+    Vec3 playerPosition{};
     Mat4 portal{Mat4::Identity()};
     RE::FormID cell{};
     HostVolume hostVolume;
