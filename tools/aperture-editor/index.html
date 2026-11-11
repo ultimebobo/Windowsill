@@ -30,7 +30,10 @@
       </div>
       <p class="hint">The editor reads BSA archives and loose DDS files. Add a texture replacer’s folder to edit its version.</p>
       <input id="search" type="search" aria-label="Filter textures" placeholder="Search textures or source…">
-      <label class="check"><input id="all" type="checkbox"> Show all diffuse textures</label>
+      <div class="row library-controls">
+        <label class="check"><input id="all" type="checkbox"> Show all diffuse textures</label>
+        <button id="library-fold" type="button" aria-controls="library" disabled>Expand all</button>
+      </div>
       <div id="library" role="region" aria-label="Textures">
         <p class="empty">Add a Data or mod folder, then scan to find window textures.</p>
       </div>
@@ -90,7 +93,7 @@
       <div class="preview-bar">
         <button id="detect" disabled>Preview automatic apertures</button>
         <button id="use-auto" disabled>Use detection as starting point</button>
-        <label class="check"><input id="live-preview" type="checkbox"> Preview on open</label>
+        <label class="check"><input id="live-preview" type="checkbox"> Preview authored textures on open too</label>
       </div>
       <div id="viewport">
         <canvas id="canvas" tabindex="0" aria-label="Texture pixel editor. Drag to paint or erase. Right drag, middle drag, or Space and drag to pan."></canvas>
@@ -99,6 +102,7 @@
           <h3>Choose a texture to edit</h3>
           <p>Outline the areas that should let the outside through.</p>
         </div>
+        <div id="loading" role="status" hidden><span></span></div>
       </div>
       <footer>
         <span id="pixel">No texture selected</span>

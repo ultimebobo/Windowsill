@@ -185,6 +185,18 @@ h2 {
 #search {
   width: 100%;
 }
+.library-controls {
+  flex-wrap: wrap;
+}
+#library-fold {
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+#library-fold:disabled {
+  opacity: .4;
+  cursor: default;
+}
 #library {
   overflow: auto;
   flex: 1;
@@ -193,14 +205,37 @@ h2 {
   margin-top: 5px;
   padding-top: 8px;
 }
+.texture-folder > summary {
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.texture-folder > summary::marker {
+  color: var(--accent);
+}
+.texture-folder > summary:hover,
+.texture:hover {
+  background: #253534;
+}
+.texture-folder > summary:focus-visible,
+.texture:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.texture-folder-children {
+  margin-inline-start: 8px;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--edge);
+}
 .texture {
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  padding: 10px;
-  margin-bottom: 4px;
+  padding: 5px 7px;
+  margin-block: 2px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -215,7 +250,7 @@ h2 {
   font-size: 10px;
   margin-top: 3px;
 }
-.texture.active {
+.texture[aria-current="true"] {
   border-color: #518874;
   background: #243e35;
 }
@@ -371,6 +406,31 @@ canvas {
   color: var(--muted);
   font-size: 12px;
   margin-top: 10px;
+}
+#loading:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #eefbf5;
+  background: #0d1315de;
+}
+#loading::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border: 2px solid #497064;
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: loading-spin .8s linear infinite;
+}
+@keyframes loading-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #loading::before { animation: none; }
 }
 footer {
   display: flex;

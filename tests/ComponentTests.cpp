@@ -1,3 +1,4 @@
+// Exercise retained resources, material bindings, and asynchronous window mapping.
 #include "TestSupport.h"
 #include "scene/CaptureBudget.h"
 #include "rendering/DrawBindings.h"
@@ -13,10 +14,12 @@ namespace
 using namespace ws;
 
 using test::Require;
+// Require successful D3D fixture setup.
 void RequireD3D(HRESULT result)
 {
     Require(SUCCEEDED(result), "D3D fixture setup failed");
 }
+// Create an initialized GPU buffer for component fixtures.
 ComPtr<ID3D11Buffer> MakeBuffer(ID3D11Device& device, unsigned bytes, unsigned binding)
 {
     D3D11_BUFFER_DESC descriptor{};
@@ -26,6 +29,7 @@ ComPtr<ID3D11Buffer> MakeBuffer(ID3D11Device& device, unsigned bytes, unsigned b
     RequireD3D(device.CreateBuffer(&descriptor, nullptr, &buffer));
     return buffer;
 }
+// Create a captured draw with independent GPU resources.
 Draw MakeDraw(ID3D11Device& device)
 {
     Draw draw;
@@ -53,6 +57,7 @@ Draw MakeDraw(ID3D11Device& device)
     draw.radius = 1;
     return draw;
 }
+// Read the constants uploaded for the previous draw.
 RenderParams ReadConstants(RenderDevice& gpu)
 {
     D3D11_BUFFER_DESC descriptor{};
@@ -70,6 +75,7 @@ RenderParams ReadConstants(RenderDevice& gpu)
     gpu.context->Unmap(staging.Get(), 0);
     return result;
 }
+// Verify the retained geometry and texture memory budget.
 void CheckRetention(ID3D11Device& device)
 {
     Config settings;
@@ -175,6 +181,7 @@ void CheckRetention(ID3D11Device& device)
                 city.geometry[2].owner == 21 && city.supportedStructures == 2 && city.retainedStructures == 2,
             "one nearby building and its clutter starved another landmark of coverage");
 }
+// Verify material binding, generated masks, and cache lifetime.
 void CheckBindings(RenderDevice& gpu, const Config& settings)
 {
     DrawBindings bindings(gpu, settings);
@@ -234,6 +241,7 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
 }
+// Verify that isolated rendering restores the host context.
 void CheckContextRestoration(RenderDevice& gpu)
 {
     gpu.context->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
@@ -259,6 +267,7 @@ void CheckContextRestoration(RenderDevice& gpu)
     }
     gpu.context->ClearState();
 }
+// Exercise shadow scheduling across retained captures.
 void CheckShadows(RenderDevice& gpu, const Config& settings)
 {
     ShadowPass shadows;
@@ -285,6 +294,7 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
             "scene switch interpolated against another cell's shadows");
     gpu.context->ClearState();
 }
+// Create a positioned window mesh for mapping fixtures.
 Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior = false)
 {
     auto draw = MakeDraw(device);
@@ -315,6 +325,7 @@ Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior
     draw.windowCandidate = true;
     return draw;
 }
+// Exercise asynchronous geometry readback and correspondence refresh.
 void CheckWindowMapping(RenderDevice& gpu)
 {
     Config settings;
@@ -323,6 +334,7 @@ void CheckWindowMapping(RenderDevice& gpu)
     glass.texture = "textures/test/window.dds";
     glass.glassOnly = true;
     settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
     Frame frame;
     frame.cell = 1;
@@ -343,14 +355,14 @@ void CheckWindowMapping(RenderDevice& gpu)
     {
         draw.texture = glass.texture;
     }
-    Require(mapping.Update(frame, gpu).empty(), "pending readback replaced original glass");
+    Require(mapping.Update(frame, gpu, bindings).empty(), "pending readback replaced original glass");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu);
+    const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 4 && !windows[0].inferred,
             "one outdoor opening did not provide all four interior window views");
     for (size_t i = 1; i < windows.size(); ++i)
@@ -364,8 +376,8 @@ void CheckWindowMapping(RenderDevice& gpu)
             "split window lost its original index ranges");
     const auto before = windows[0].portal;
     frame.panes = std::vector<Draw>(frame.panes);
-    Require(mapping.Update(frame, gpu).size() == 4 &&
-                std::memcmp(&mapping.Update(frame, gpu)[0].portal, &before, sizeof(before)) == 0,
+    Require(mapping.Update(frame, gpu, bindings).size() == 4 &&
+                std::memcmp(&mapping.Update(frame, gpu, bindings)[0].portal, &before, sizeof(before)) == 0,
             "game-thread frame replacement restarted matching or changed the correspondence");
     frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-300, -500, 0}, {1300, 100, 700}, 0);
     frame.panes = {MakeWindow(*gpu.device.Get(), {800, 120, 220}, 20),
@@ -379,14 +391,14 @@ void CheckWindowMapping(RenderDevice& gpu)
     const auto awaitWindows = [&]
     {
         const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < limit)
+        while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < limit)
         {
             gpu.context->Flush();
             std::this_thread::yield();
         }
     };
     awaitWindows();
-    const auto& fitted = mapping.Update(frame, gpu);
+    const auto& fitted = mapping.Update(frame, gpu, bindings);
     Require(fitted.size() == 4, "retained-buffer facade fit dropped windows");
     float previous = INFINITY;
     for (size_t i = 0; i < fitted.size(); ++i)
@@ -401,7 +413,7 @@ void CheckWindowMapping(RenderDevice& gpu)
         previous = point.x;
     }
     frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-300, -500, 0}, {1300, 100, 500}, 0);
-    const auto& resized = mapping.Update(frame, gpu);
+    const auto& resized = mapping.Update(frame, gpu, bindings);
     Mat4 resizedInverse{};
     Require(resized.size() == 4 && Inverse(resized.back().portal, resizedInverse) &&
                 std::abs(Transform(resizedInverse, resized.back().pane.center).z - 400) < .01f,
@@ -422,7 +434,7 @@ void CheckWindowMapping(RenderDevice& gpu)
         draw.radius *= 2;
     }
     awaitWindows();
-    const auto& corresponding = mapping.Update(frame, gpu);
+    const auto& corresponding = mapping.Update(frame, gpu, bindings);
     Require(corresponding.size() == 4, "multipart host lost scaled interior windows");
     for (size_t i = 0; i < corresponding.size(); ++i)
     {
@@ -437,16 +449,17 @@ void CheckWindowMapping(RenderDevice& gpu)
     }
     frame.exterior = std::make_shared<Snapshot>();
     awaitWindows();
-    const auto& shellViews = mapping.Update(frame, gpu);
+    const auto& shellViews = mapping.Update(frame, gpu, bindings);
     Require(shellViews.size() == 4 && std::all_of(shellViews.begin(), shellViews.end(), [](const auto& window)
                                                   { return window.inferred && window.estimated; }),
             "shell without captured exterior glass did not publish estimated pane renders");
     frame.cell = 2;
     frame.host = 99;
-    Require(mapping.Update(frame, gpu).empty(), "cell transition retained another room's matching");
+    Require(mapping.Update(frame, gpu, bindings).empty(), "cell transition retained another room's matching");
     mapping.Reset();
     gpu.context->ClearState();
 }
+// Verify that disconnected buildings map to their own facades.
 void CheckIndependentBuildingReadback(RenderDevice& gpu)
 {
     Config settings;
@@ -493,14 +506,15 @@ void CheckIndependentBuildingReadback(RenderDevice& gpu)
         courtyard.texture = glass.texture;
         snapshot->geometry.push_back(std::move(courtyard));
     }
+    DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu);
+    const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 3, "ownership filtering lost the actual courtyard windows");
     for (const auto& window : windows)
     {
@@ -514,6 +528,7 @@ void CheckIndependentBuildingReadback(RenderDevice& gpu)
     gpu.context->ClearState();
 }
 
+// Verify placement around a recessed entrance.
 void CheckRecessedEntranceReadback(RenderDevice& gpu)
 {
     Config settings;
@@ -546,14 +561,15 @@ void CheckRecessedEntranceReadback(RenderDevice& gpu)
     {
         snapshot->geometry.push_back(pane({-300, y, 200}, true));
     }
+    DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu);
+    const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 3, "courtyard back-wall readback lost a recessed entrance pane");
     size_t matched = 0;
     for (const auto& window : windows)
@@ -568,6 +584,7 @@ void CheckRecessedEntranceReadback(RenderDevice& gpu)
     mapping.Reset();
     gpu.context->ClearState();
 }
+// Verify circular facade inference and real glazing precedence.
 void CheckFramedDrumReadback(RenderDevice& gpu)
 {
     Config settings;
@@ -651,14 +668,15 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
     auto snapshot = std::make_shared<Snapshot>();
     snapshot->geometry.push_back(draw);
     frame.exterior = snapshot;
+    DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu);
+    const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 24, "opaque framed drum was lost during production buffer/mask readback");
     for (const auto& window : windows)
     {
@@ -693,12 +711,12 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
         snapshot->geometry.push_back(std::move(pane));
     }
     const auto glassDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < glassDeadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < glassDeadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& glazed = mapping.Update(frame, gpu);
+    const auto& glazed = mapping.Update(frame, gpu, bindings);
     Require(glazed.size() == 24 && std::all_of(glazed.begin(), glazed.end(), [](const MappedWindow& window)
                                                { return !window.estimated && !window.inferred; }),
             "frame estimates overrode actual glass on a separate retained mesh");
@@ -706,6 +724,7 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
     gpu.context->ClearState();
 }
 
+// Verify per-window transforms for exterior lighting.
 void CheckWindowLighting()
 {
     const auto door = ExteriorToInterior({500, 300, 20}, .2f, {50000, -70000, 2000}, 1.3f, 0, 1.5f);
@@ -744,9 +763,11 @@ void CheckWindowLighting()
                 std::abs(params.quality.z - 1.f / 3) < 1e-6f,
             "oversized-window scale did not update exterior clipping and weather units");
 }
+// Verify mapping with the same automatic masks used for rendering.
 void CheckAutomaticWindowMapping(RenderDevice& gpu)
 {
     Config settings;
+    DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
     const auto make = [&](Vec3 center, unsigned owner, bool glass)
     {
@@ -796,13 +817,14 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     // window must win using the generated mask's asynchronous readback.
     snapshot->geometry = {make({1000, 100, 200}, 10, true), make({801, 120, 220}, 10, false)};
     frame.panes = {make({800, 120, 220}, 20, true)};
+    frame.panes[0].autoAperture = true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu).empty() && std::chrono::steady_clock::now() < deadline)
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu);
+    const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 1 &&
                 Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
             "automatic aperture readback matched opaque trim or failed to locate glass");
@@ -814,13 +836,14 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     ComPtr<ID3D11ShaderResourceView> replacement;
     RequireD3D(gpu.device->CreateShaderResourceView(resource.Get(), &descriptor, &replacement));
     pane.diffuse = replacement;
-    const auto& refreshed = mapping.Update(frame, gpu);
+    const auto& refreshed = mapping.Update(frame, gpu, bindings);
     Require(refreshed.size() == 1 && refreshed[0].pane.diffuse == replacement,
             "independent SRV refresh left the mapped pane bound to an expired aperture-cache key");
     mapping.Reset();
     gpu.context->ClearState();
 }
 } // namespace
+// Run the GPU-backed component regression cases.
 int main()
 {
     try

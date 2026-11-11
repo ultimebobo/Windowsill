@@ -1,9 +1,11 @@
+// Bind captured geometry, material resources, and constants for the draw passes.
 #include "rendering/DrawBindings.h"
 #include "rendering/D3DHelpers.h"
 #include "windows/TextureAperture.h"
 
 namespace ws
 {
+// Bind the input layout, buffers, textures, and samplers used by a captured draw.
 bool DrawBindings::Bind(const Draw& draw)
 {
     auto it = layouts.find(draw.descriptor);
@@ -36,14 +38,13 @@ bool DrawBindings::Bind(const Draw& draw)
     ID3D11ShaderResourceView* mask = nullptr;
     if (draw.autoAperture)
     {
-        const auto found = std::find_if(textureMasks.begin(), textureMasks.end(),
-                                        [&](const auto& item) { return item.Matches(draw); });
+        const auto found = FindAutomaticAperture(draw);
         // Pending/failed masks keep the original window. Never clear a whole mesh.
-        if (found == textureMasks.end() || !found->mask)
+        if (!found || !*found)
         {
             return false;
         }
-        mask = found->mask.Get();
+        mask = *found;
     }
     else if (draw.aperture < settings.apertures.size() && !settings.apertures[draw.aperture].glassOnly)
     {
@@ -83,7 +84,20 @@ bool DrawBindings::Bind(const Draw& draw)
     gpu.context->PSSetSamplers(3, 1, &apertureSampler);
     return true;
 }
-void DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
+// Distinguish a pending material from a cached result, including failed generation.
+std::optional<ID3D11ShaderResourceView*> DrawBindings::FindAutomaticAperture(const Draw& draw) const
+{
+    const auto found = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                    [&](const auto& item) { return item.Matches(draw); });
+    if (found == textureMasks.end())
+    {
+        return std::nullopt;
+    }
+    return found->mask.Get();
+}
+
+// Prepare at most one new interior material and report whether it used this frame's budget.
+bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
 {
     // Keep only resources used by this interior. Bound generation work to one
     // new material per Present; subsequent draws reuse its texture-space mask.
@@ -95,8 +109,7 @@ void DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
                   });
     for (const auto& pane : panes)
     {
-        if (pane.autoAperture && std::none_of(textureMasks.begin(), textureMasks.end(),
-                                              [&](const auto& item) { return item.Matches(pane); }))
+        if (pane.autoAperture && !FindAutomaticAperture(pane))
         {
             TextureMask item{pane.diffuse, pane.normal, {}, pane.diffuseSRGB};
             const auto hr =
@@ -112,10 +125,12 @@ void DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
                 spdlog::info("Generated aperture from loaded diffuse/normal textures: {}", pane.texture);
             }
             textureMasks.push_back(std::move(item));
-            break;
+            return true;
         }
     }
+    return false;
 }
+// Upload constants for the next draw.
 bool DrawBindings::Upload(const RenderParams& params)
 {
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -127,6 +142,7 @@ bool DrawBindings::Upload(const RenderParams& params)
     gpu.context->Unmap(gpu.constants.Get(), 0);
     return true;
 }
+// Bind the material and upload its placement, animation, and aperture mode.
 bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params,
                                double animationElapsed)
 {
@@ -156,6 +172,7 @@ bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams
     ApplyEffectCurves(draw.animation, animationElapsed, params);
     return Upload(params);
 }
+// Submit each retained index range.
 void DrawBindings::DrawRanges(const Draw& draw)
 {
     for (const auto& range : draw.ranges)
@@ -163,6 +180,7 @@ void DrawBindings::DrawRanges(const Draw& draw)
         gpu.context->DrawIndexed(range.count, range.first, 0);
     }
 }
+// Translate a captured blend mode into a cached D3D11 state.
 bool DrawBindings::BlendSurface(const Draw& draw)
 {
     // NiAlphaProperty factor ordinals differ from D3D11_BLEND.

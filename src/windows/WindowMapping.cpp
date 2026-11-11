@@ -1,4 +1,7 @@
+// Read captured window geometry and map its openings between the two sides of an entrance.
 #include "windows/WindowMapping.h"
+#include "rendering/DrawBindings.h"
+#include "rendering/RetainedTexture.h"
 #include "windows/WindowPolicy.h"
 #include "windows/TextureAperture.h"
 #include "windows/MappingSnapshot.h"
@@ -8,6 +11,7 @@ namespace ws
 {
 namespace
 {
+// Identify repeated captures of the same positioned geometry.
 bool SameMesh(const Draw& a, const Draw& b)
 {
     return a.vertices == b.vertices && a.indices == b.indices && a.owner == b.owner && a.stride == b.stride &&
@@ -15,6 +19,7 @@ bool SameMesh(const Draw& a, const Draw& b)
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
 }
+// Queue an asynchronous copy into a bounded staging buffer.
 bool CopyBuffer(ID3D11Buffer* source, ComPtr<ID3D11Buffer>& target, RenderDevice& gpu)
 {
     if (!source)
@@ -39,9 +44,18 @@ bool CopyBuffer(ID3D11Buffer* source, ComPtr<ID3D11Buffer>& target, RenderDevice
     return true;
 }
 } // namespace
+// Match all detector inputs, including the loaded texture's exposed mip.
+bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
+{
+    return srgb == draw.diffuseSRGB && SameTexture2DView(diffuse.Get(), draw.diffuse.Get()) &&
+           SameTexture2DView(normal.Get(), draw.normal.Get());
+}
+
+// Drop staged and matched geometry when the captured scene changes.
 void WindowMapping::Reset()
 {
     pending.reset();
+    materialReadbacks.clear();
     meshes.clear();
     windows.clear();
     interior.clear();
@@ -54,18 +68,40 @@ void WindowMapping::Reset()
     mappingDigest.reset();
     loggedCounts = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 }
-bool WindowMapping::Start(size_t index, RenderDevice& gpu)
+// Queue staging copies and reuse the exact mask that the draw passes will bind.
+bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
+                          bool canGenerateAperture)
 {
     Readback job;
     job.mesh = index;
     const auto& draw = meshes[index].draw;
     bool valid = draw.autoAperture || draw.aperture < settings.apertures.size();
-    if (valid && draw.autoAperture)
+    const auto cached = std::find_if(materialReadbacks.begin(), materialReadbacks.end(),
+                                     [&](const auto& item) { return item.Matches(draw); });
+    if (draw.autoAperture && cached != materialReadbacks.end())
+    {
+        job.mask = cached->mask;
+        valid = static_cast<bool>(job.mask);
+    }
+    else if (valid && draw.autoAperture)
     {
         ComPtr<ID3D11ShaderResourceView> mask;
-        valid =
-            SUCCEEDED(MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
-                                          draw.diffuse.Get(), draw.normal.Get(), draw.diffuseSRGB, &mask));
+        if (const auto prepared = bindings.FindAutomaticAperture(draw))
+        {
+            mask = *prepared;
+        }
+        else
+        {
+            // The interior pass owns its masks. Exterior-only materials can
+            // spend this frame's budget once the interior generation is idle.
+            if (!canGenerateAperture || std::find(interior.begin(), interior.end(), index) != interior.end())
+            {
+                return false;
+            }
+            MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), draw.diffuse.Get(),
+                                draw.normal.Get(), draw.diffuseSRGB, &mask);
+        }
+        valid = static_cast<bool>(mask);
         if (valid)
         {
             ComPtr<ID3D11Resource> source;
@@ -86,6 +122,13 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu)
                 }
             }
         }
+        // Mapping reads the same atlas for many independent window meshes.
+        // Keep at most 16 one-MiB masks, including cached generation failures.
+        if (materialReadbacks.size() == 16)
+        {
+            materialReadbacks.erase(materialReadbacks.begin());
+        }
+        materialReadbacks.push_back({draw.diffuse, draw.normal, job.mask, draw.diffuseSRGB});
     }
     if (!valid || !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
         !CopyBuffer(draw.indices.Get(), job.indices, gpu))
@@ -96,6 +139,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu)
     pending = std::move(job);
     return true;
 }
+// Poll staging without waiting for the GPU, then extract UV-backed window surfaces.
 bool WindowMapping::Finish(RenderDevice& gpu)
 {
     D3D11_MAPPED_SUBRESOURCE vertices{}, indices{}, mask{};
@@ -221,8 +265,11 @@ bool WindowMapping::Finish(RenderDevice& gpu)
     dirty = true;
     return true;
 }
-const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, RenderDevice& gpu)
+// Refresh active mesh captures and publish placements after all copies complete.
+const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, RenderDevice& gpu,
+                                                       DrawBindings& bindings)
 {
+    const bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
     if (snapshot.lock() != frame.exterior || cell != frame.cell || host != frame.host)
     {
         Reset();
@@ -348,7 +395,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             {
                 if (!pending)
                 {
-                    Start(index, gpu);
+                    Start(index, gpu, bindings, canGenerateAperture);
                 }
                 return windows;
             }

@@ -1,3 +1,4 @@
+// Verify texture-driven apertures against synthetic glass, framing, padding, and streamed views.
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
@@ -14,6 +15,7 @@ class TextureMaskFixture final : public test::SoftwareDevice
 {
   public:
     ComPtr<ID3D11ComputeShader> shader;
+    // Create the WARP device and compile the shared detector.
     TextureMaskFixture()
     {
         ComPtr<ID3DBlob> code, errors;
@@ -26,6 +28,7 @@ class TextureMaskFixture final : public test::SoftwareDevice
         CheckD3D(
             device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
     }
+    // Upload an authored RGBA texture for a synthetic material.
     ComPtr<ID3D11ShaderResourceView> MakeTexture(unsigned w, unsigned h,
                                                  const std::vector<std::uint32_t>& pixels, bool srgb = false)
     {
@@ -42,6 +45,7 @@ class TextureMaskFixture final : public test::SoftwareDevice
         CheckD3D(device->CreateShaderResourceView(texture.Get(), nullptr, &view));
         return view;
     }
+    // Run and read back the production detector on the supplied material.
     std::vector<std::uint8_t> GenerateMask(ID3D11ShaderResourceView* color,
                                            ID3D11ShaderResourceView* normal = nullptr, bool srgb = false)
     {
@@ -72,6 +76,7 @@ class TextureMaskFixture final : public test::SoftwareDevice
         return bytes;
     }
 };
+// Verify glass, shutters, mullions, and sRGB handling.
 void CheckGlassClassification(TextureMaskFixture& fixture)
 {
     std::vector<std::uint32_t> pixels(w * h, 0xff080808);
@@ -94,6 +99,7 @@ void CheckGlassClassification(TextureMaskFixture& fixture)
     Require(decoded == detected, "sRGB view changed authored glass classification");
 }
 
+// Verify detection follows moved glass in replacement pixels.
 void CheckTextureReplacer(TextureMaskFixture& fixture)
 {
     std::vector<std::uint32_t> pixels(w * h);
@@ -112,6 +118,7 @@ void CheckTextureReplacer(TextureMaskFixture& fixture)
             "Mask still depends on the old atlas coordinates");
 }
 
+// Verify pane detail stays continuous while thin leading remains opaque.
 void CheckMottledGlass(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 128, height = 96;
@@ -175,6 +182,7 @@ void CheckMottledGlass(TextureMaskFixture& fixture)
     }
 }
 
+// Verify opposing bevels retain raised and grooved bars.
 void CheckRaisedBars(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 128, height = 96;
@@ -255,6 +263,7 @@ void CheckRaisedBars(TextureMaskFixture& fixture)
             "Grooved-strip protection closed colored glass with a different edge material");
 }
 
+// Verify weathered wood and isolated pale knots remain opaque.
 void CheckWeatheredWood(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 192, height = 128;
@@ -337,6 +346,7 @@ void CheckWeatheredWood(TextureMaskFixture& fixture)
     }
 }
 
+// Verify consistent shallow normal slopes preserve framing.
 void CheckShallowBevels(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 128, height = 96;
@@ -364,6 +374,7 @@ void CheckShallowBevels(TextureMaskFixture& fixture)
     }
 }
 
+// Verify bounded connectivity rejects isolated clear flecks.
 void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 192, height = 128;
@@ -429,6 +440,7 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
     }
 }
 
+// Verify repeated and shaded atlas mattes remain opaque.
 void CheckAtlasPadding(TextureMaskFixture& fixture)
 {
     std::vector<std::uint32_t> pixels(w * h);
@@ -446,8 +458,22 @@ void CheckAtlasPadding(TextureMaskFixture& fixture)
     Require(padding[0] == 0 && padding[16 * w + 3] == 0 && padding[16 * w + 4] == 255 &&
                 padding[16 * w + 16] == 255,
             "Flat atlas padding was not separated from glass at its boundary");
+    // A baked shadow in the matte must stay opaque even when its normal is flat.
+    for (unsigned y = 8; y < 24; ++y)
+    {
+        for (unsigned x = 0; x < 4; ++x)
+        {
+            pixels[y * w + x] = 0xff8e8e8e;
+        }
+    }
+    auto shadowed = fixture.MakeTexture(w, h, pixels);
+    auto flat = fixture.MakeTexture(w, h, std::vector<std::uint32_t>(w * h, 0xffff8080));
+    const auto shadowMask = fixture.GenerateMask(shadowed.Get(), flat.Get());
+    Require(shadowMask[16 * w] == 0 && shadowMask[16 * w + 16] == 255,
+            "Shaded atlas matte became glass or closed the adjacent pane");
 }
 
+// Verify a uniform glass-only texture remains eligible.
 void CheckSinglePixelGlass(TextureMaskFixture& fixture)
 {
     // A uniform, glass-only material is valid, including non-square tiny maps.
@@ -456,6 +482,7 @@ void CheckSinglePixelGlass(TextureMaskFixture& fixture)
             "Uniform glass-only material was rejected as padding");
 }
 
+// Verify normals protect bevels and identify tinted glass.
 void CheckNormalEvidence(TextureMaskFixture& fixture)
 {
     std::vector<std::uint32_t> pixels(w * h);
@@ -493,6 +520,7 @@ void CheckNormalEvidence(TextureMaskFixture& fixture)
             "Glass denoising opened a rough colored frame");
 }
 
+// Verify muted and frosted colors remain continuous across sRGB views.
 void CheckMutedTintedGlass(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 192, height = 96;
@@ -524,6 +552,7 @@ void CheckMutedTintedGlass(TextureMaskFixture& fixture)
     }
 }
 
+// Verify contextual contrast protects broad opaque framing.
 void CheckBroadDarkFrames(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 256, height = 192;
@@ -582,6 +611,7 @@ void CheckBroadDarkFrames(TextureMaskFixture& fixture)
     Require(mask[96 * width + 64] == 255, "Distant contrast closed a shaded pane of the same pigment");
 }
 
+// Distinguish directional wood grain from warm glass frosting.
 void CheckDirectionalWarmGrain(TextureMaskFixture& fixture)
 {
     constexpr unsigned width = 128, height = 96;
@@ -617,6 +647,7 @@ void CheckDirectionalWarmGrain(TextureMaskFixture& fixture)
     }
 }
 
+// Verify mask dimensions stay bounded while preserving aspect ratio.
 void CheckMaskSize(TextureMaskFixture& fixture)
 {
     // Bounded mask size preserves aspect ratio; odd dispatch edges are covered.
@@ -626,6 +657,7 @@ void CheckMaskSize(TextureMaskFixture& fixture)
             "Mask size cap or partial compute group failed");
 }
 
+// Verify classification uses the streamed view rather than a hidden mip.
 void CheckExposedMip(TextureMaskFixture& fixture)
 {
     // Classify the SRV's exposed mip, rather than hidden higher-resolution data.
@@ -655,6 +687,7 @@ void CheckExposedMip(TextureMaskFixture& fixture)
             "Hidden texture mip changed the generated aperture");
 }
 
+// Verify invalid inputs preserve the original material.
 void CheckInvalidInput(TextureMaskFixture& fixture)
 {
     ComPtr<ID3D11ShaderResourceView> invalid;
@@ -664,6 +697,7 @@ void CheckInvalidInput(TextureMaskFixture& fixture)
             "Invalid texture did not preserve the original window");
 }
 } // namespace
+// Run synthetic material and aperture regression cases.
 int main()
 {
     TextureMaskFixture fixture;

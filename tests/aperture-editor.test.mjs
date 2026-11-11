@@ -22,6 +22,7 @@ import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
 import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
 import {createEditorServer} from '../tools/aperture-editor.mjs';
 const workspace = temporaryWorkspace(projectRoot);
+// Create an uncompressed DDS with a consistent tint for native helper tests.
 function dds(width = 16, height = 8) {
   const body = Buffer.alloc(128 + width * height * 4);
   body.write('DDS ');
@@ -226,6 +227,8 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        const auto = await service.automatic(id);
        assert.equal(auto.width, 16);
        assert.equal(auto.height, 8);
+       const cached = await service.automatic(id);
+       assert.equal(cached, auto, 'Repeated previews should reuse the bounded mask cache');
        const profile = {
          id,
          width : 16,
@@ -246,3 +249,45 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        assert.equal(label.texture, 'textures/custom/window.dds');
        assert.deepEqual(label.rows, []);
      });
+
+test('binary texture responses preserve pixels and canceled previews release the request queue', async () => {
+  let beginPreview;
+  const started = new Promise(resolve => { beginPreview = resolve; });
+  const service = {
+    // Wait for client cancellation to exercise the server's in-flight signal.
+    async automatic(id, signal) {
+      beginPreview();
+      await new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Error('Canceled')), {once : true});
+      });
+    },
+    // Return a small RGBA fixture through the same wire format as real textures.
+    async texture() {
+      return {width : 1, height : 1, rows : [], rgba : Buffer.from([12, 34, 56, 255])};
+    }
+  };
+  const {server, token} = createEditorServer(service);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const headers = {'X-Editor-Token' : token, 'Content-Type' : 'application/json'};
+  try {
+    const abort = new AbortController();
+    const preview = fetch(url + '/api/auto', {method : 'POST', headers, body : '{"id":0}', signal : abort.signal});
+    const rejected = assert.rejects(preview, {name : 'AbortError'});
+    await started;
+    abort.abort();
+    await rejected;
+    const response = await fetch(url + '/api/texture', {
+      method : 'POST', headers : {...headers, Accept : 'application/octet-stream'},
+      body : '{"id":1}', signal : AbortSignal.timeout(5000)
+    });
+    assert.equal(response.headers.get('Content-Type'), 'application/octet-stream');
+    const body = Buffer.from(await response.arrayBuffer()), length = body.readUInt32LE(0);
+    assert.deepEqual(JSON.parse(body.subarray(4, 4 + length)), {width : 1, height : 1, rows : []});
+    assert.deepEqual(body.subarray(4 + length), Buffer.from([12, 34, 56, 255]));
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

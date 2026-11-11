@@ -1,9 +1,11 @@
+// Schedule aperture preparation and the passes that render the exterior through windows.
 #include "rendering/RenderPipeline.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/PipelineStateGuard.h"
 
 namespace ws
 {
+// Render the captured room and its mapped windows in isolated D3D state.
 void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Frame>& packet,
                             RE::NiCamera& camera, ID3D11ShaderResourceView* gameDepth, double animationTime)
 {
@@ -40,8 +42,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     }
     PipelineStateGuard guard(gpu.context1.Get(), gpu.isolatedState.Get());
     gpu.context->ClearState();
-    bindings.PrepareApertures(packet->panes);
-    const auto& windows = windowMapping.Update(*packet, gpu);
+    const auto& windows = windowMapping.Update(*packet, gpu, bindings);
     if (windows.empty())
     {
         return;
@@ -143,6 +144,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     LogFrame(state, *packet, camera);
 }
 
+// Initialize the camera, exterior projection, and lighting constants.
 bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera,
                                   ID3D11Texture2D& back, double animationTime)
 {
@@ -235,6 +237,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     gpu.context->PSSetShaderResources(8, 4, cloudViews.data());
     return true;
 }
+// Set common pipeline state for the exterior rendering passes.
 void RenderPipeline::BindPipeline(const FrameState& state)
 {
     gpu.context->RSSetViewports(1, &state.viewport);
@@ -252,6 +255,7 @@ void RenderPipeline::BindPipeline(const FrameState& state)
     auto* shadowSampling = gpu.shadowSampler.Get();
     gpu.context->PSSetSamplers(4, 1, &shadowSampling);
 }
+// Mark visible glass in the entry plane and reveal buffers.
 void RenderPipeline::RenderEntryPlanes(FrameState& state, const Frame& frame,
                                        ID3D11ShaderResourceView* gameDepth)
 {
@@ -299,6 +303,7 @@ void RenderPipeline::RenderEntryPlanes(FrameState& state, const Frame& frame,
     gpu.context->RSSetViewports(1, &state.viewport);
     gpu.context->RSSetScissorRects(1, &state.bounds);
 }
+// Draw the captured sky into the exterior target.
 bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
 {
     gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
@@ -329,6 +334,7 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
     gpu.context->Draw(3, 0);
     return true;
 }
+// Draw the retained outdoor geometry behind the window.
 void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11ShaderResourceView* gameDepth)
 {
     state.params.exteriorDepth.y = 1;
@@ -414,6 +420,7 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame, ID3D11
         renderDraw(*draw);
     }
 }
+// Composite outdoor weather particles into the exterior target.
 void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
 {
     gpu.context->RSSetState(gpu.windowRaster.Get());
@@ -472,6 +479,7 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
         }
     }
 }
+// Composite the exterior and retained glazing onto the game back buffer.
 void RenderPipeline::CompositeGlass(FrameState& state, ID3D11ShaderResourceView* gameDepth,
                                     ID3D11RenderTargetView* backRTV)
 {
@@ -502,6 +510,7 @@ void RenderPipeline::CompositeGlass(FrameState& state, ID3D11ShaderResourceView*
         }
     }
 }
+// Record per-room draw counts and the camera position for diagnostics.
 void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const RE::NiCamera& camera)
 {
     if (loggedCell != frame.cell)

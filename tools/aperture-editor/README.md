@@ -22,7 +22,7 @@ Use the **Authored aperture** view to review the shipped profiles. Select **Text
 - Click **Select area** and drag around an aperture. Use **Copy** or **Ctrl+C**, then **Paste** or **Ctrl+V**. Line up the preview’s green glass and coral frame, then click to place it by its top-left corner. Paste clips at texture edges and can be undone as one edit. Press **Esc** to cancel placement.
 - Press **Ctrl+Z** to undo or **Ctrl+Shift+Z** to redo. Scroll over the canvas to zoom. Right-drag, middle-drag, or Space + drag to pan.
 - To edit a model- or shape-specific profile, enter its scope and click **Load this scope**.
-- **Preview automatic apertures** runs Windowsill's current detector in the helper. **Difference** compares it against the authored mask. **Use detection as starting point** copies the preview into the editable mask.
+- Window candidates without an authored profile automatically open an automatic preview. Enable **Preview authored textures on open too** (or start with `--preview-on-open`) to review the detector on every selection. You can also run **Preview automatic apertures** on demand. **Difference** compares the two masks and **Use detection as starting point** copies the preview into the editable mask.
 
 ## Save and install
 

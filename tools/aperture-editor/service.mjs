@@ -11,11 +11,15 @@ import {sections, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs
 
 const execute = promisify(execFile);
 export const defaultHelper = path.join(projectRoot, 'build/bin/Release/WindowsillTextureTool.exe');
+// Fingerprint the source assets and authored revision used for a saved label.
 const hash = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
-const detector = 'src/windows/TextureAperture.h';
+const detector = 'src/windows/TextureAperture.hlsl';
+// Identify the implementation used to generate the preview.
 const detectorHash = () => hash(fs.readFileSync(path.join(projectRoot, detector)));
 
-export async function textureOperation(helper, mode, diffuse, normal) {
+// Decode one DDS or run the shared in-game detector in the native helper.
+export async function textureOperation(helper, mode, diffuse, normal, signal) {
+  signal?.throwIfAborted();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'windowsill-texture-'));
   try {
     const file = path.join(directory, 'diffuse.dds');
@@ -28,7 +32,7 @@ export async function textureOperation(helper, mode, diffuse, normal) {
     }
     const {stdout} = await execute(
         helper, args,
-        {encoding : 'buffer', windowsHide : true, maxBuffer : 280 * 1024 * 1024, timeout : 180000});
+        {encoding : 'buffer', windowsHide : true, maxBuffer : 280 * 1024 * 1024, timeout : 180000, signal});
     const width = stdout.readUInt32LE(0), height = stdout.readUInt32LE(4);
     const channels = mode === 'preview' ? 4 : 1;
     if (stdout.length !== 8 + width * height * channels)
@@ -46,26 +50,33 @@ export async function textureOperation(helper, mode, diffuse, normal) {
   }
 }
 export class EditorService {
+  // Configure the local source folders, output, and native helper.
   constructor({
     sources = steamDataFolders(),
     output = path.join(projectRoot, 'build/aperture-editor-output'),
-    helper = defaultHelper
+    helper = defaultHelper,
+    previewOnOpen = false
   } = {}) {
     this.sources = sources.map(p => path.resolve(p));
     this.output = path.resolve(output);
     this.helper = helper;
+    this.previewOnOpen = previewOnOpen;
     this.entries = [];
     this.warnings = [];
     this.cache = null;
+    this.automaticPreviews = new Map();
   }
+  // Locate the editable aperture file within the output mod.
   get apertureFile() {
     return path.join(this.output, 'SKSE/Plugins/Windowsill.apertures');
   }
+  // Use shipped profiles until the user creates an output override.
   get profileText() {
     return fs.existsSync(this.apertureFile)
                ? fs.readFileSync(this.apertureFile, 'utf8')
                : fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8');
   }
+  // Refresh the texture list and invalidate the last decoded asset.
   scan(sources = this.sources) {
     if (!Array.isArray(sources) || sources.length > 32 ||
         sources.some(p => typeof p !== 'string' || !fs.existsSync(p) || !fs.statSync(p).isDirectory()))
@@ -75,19 +86,23 @@ export class EditorService {
     this.entries = result.entries;
     this.warnings = result.warnings;
     this.cache = null;
+    this.automaticPreviews.clear();
     return this.state();
   }
+  // Describe the library without including raw asset data.
   state() {
     return {
       sources : this.sources,
       output : this.output,
       apertureFile : this.apertureFile,
       helperReady : fs.existsSync(this.helper),
+      previewOnOpen : this.previewOnOpen,
       warnings : this.warnings,
       entries : this.entries.map(({id, texture, source, root, candidate}) =>
                                      ({id, texture, source, root, candidate}))
     };
   }
+  // Load and cache the selected texture and its matching normal.
   async load(id) {
     if (this.cache?.id === id)
       return this.cache;
@@ -96,18 +111,24 @@ export class EditorService {
       throw Error('Select a texture from the scanned list');
     const diffuse = readAsset(entry), preview = await textureOperation(this.helper, 'preview', diffuse);
     const normalEntry = findNormal(entry), normal = normalEntry ? readAsset(normalEntry) : null;
-    this.cache = {id, entry, diffuse, normal, preview, auto : null};
+    this.cache = {id, entry, diffuse, normal, preview};
     return this.cache;
   }
-  async automatic(id) {
+  // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
+  async automatic(id, signal) {
     const current = await this.load(id);
     const info = fs.statSync(this.helper), version = `${info.size}:${info.mtimeMs}`;
-    if (!current.auto || current.autoVersion !== version) {
-      current.auto = await textureOperation(this.helper, 'auto', current.diffuse, current.normal);
-      current.autoVersion = version;
-    }
-    return current.auto;
+    const key = `${id}:${version}`, cached = this.automaticPreviews.get(key);
+    const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal);
+    signal?.throwIfAborted();
+    this.automaticPreviews.delete(key);
+    this.automaticPreviews.set(key, mask);
+    // Each mask is capped at 1024 square. Retain at most 16 MiB of preview pixels.
+    if (this.automaticPreviews.size > 16)
+      this.automaticPreviews.delete(this.automaticPreviews.keys().next().value);
+    return mask;
   }
+  // Validate and save a scoped mask only against the revision the user loaded.
   async save({id, width, height, rows, model = '', shape = '', expectedRevision}) {
     const current = await this.load(id);
     if (width !== current.preview.width || height !== current.preview.height)
@@ -158,13 +179,15 @@ export class EditorService {
     fs.writeFileSync(labelFile, JSON.stringify(label, null, 2) + '\n');
     return {file : this.apertureFile, label : labelFile, revision : hash(text)};
   }
-  async texture(id, model = '', shape = '') {
+  // Return the authored scope and optionally raw pixels for the browser's binary transport.
+  async texture(id, model = '', shape = '', {binary = false} = {}) {
     const current = await this.load(id), {width, height, pixels} = current.preview;
     const text = this.profileText;
     return {
       width,
       height,
-      rgba : pixels.toString('base64'),
+      rgba : binary ? pixels : pixels.toString('base64'),
+      hasProfile : sections(text).some(section => section.name === current.entry.texture),
       normal : !!current.normal,
       rows : encodeRows(readMask(text, current.entry.texture, width, height, model, shape), width, height),
       revision : hash(text)

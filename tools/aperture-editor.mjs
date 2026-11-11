@@ -14,6 +14,7 @@ const files = new Map([
   [ '/', [ 'index.html', 'text/html' ] ], [ '/app.mjs', [ 'app.mjs', 'text/javascript' ] ],
   [ '/model.mjs', [ 'model.mjs', 'text/javascript' ] ], [ '/style.css', [ 'style.css', 'text/css' ] ]
 ]);
+// Expose the local editor and serialize requests that use its shared state.
 export function createEditorServer(service, {token = crypto.randomBytes(24).toString('hex')} = {}) {
   if (!/^[a-f0-9]{48}$/.test(token))
     throw Error('Invalid editor session token');
@@ -62,16 +63,22 @@ export function createEditorServer(service, {token = crypto.randomBytes(24).toSt
         body += chunk.toString();
       }
       const data = JSON.parse(body || '{}');
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      // Skip previews canceled while waiting for the previous request.
       const action = async () => {
+        if (abort.signal.aborted)
+          return null;
         switch (url.pathname) {
         case '/api/state':
           return service.state();
         case '/api/scan':
           return service.scan(data.sources);
         case '/api/texture':
-          return service.texture(data.id, data.model, data.shape);
+          return service.texture(data.id, data.model, data.shape,
+                                 {binary : req.headers.accept === 'application/octet-stream'});
         case '/api/auto': {
-          const mask = await service.automatic(data.id);
+          const mask = await service.automatic(data.id, abort.signal);
           return {width : mask.width, height : mask.height, pixels : mask.pixels.toString('base64')};
         }
         case '/api/save':
@@ -96,10 +103,25 @@ export function createEditorServer(service, {token = crypto.randomBytes(24).toSt
       const pending = queue.then(action);
       queue = pending.catch(() => {});
       const result = await pending;
+      if (abort.signal.aborted)
+        return;
+      if (url.pathname === '/api/texture' && req.headers.accept === 'application/octet-stream') {
+        const {rgba, ...metadata} = result;
+        const json = Buffer.from(JSON.stringify(metadata));
+        const header = Buffer.alloc(4);
+        header.writeUInt32LE(json.length);
+        // Raw pixels avoid expanding and decoding a large base64 JSON string.
+        res.writeHead(200, {'Content-Type' : 'application/octet-stream'});
+        res.write(header);
+        res.write(json);
+        res.end(rgba);
+        return;
+      }
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(result));
     } catch (error) {
-      res.writeHead(400, {'Content-Type' : 'application/json'}).end(JSON.stringify({error : error.message}));
+      if (!res.destroyed)
+        res.writeHead(400, {'Content-Type' : 'application/json'}).end(JSON.stringify({error : error.message}));
     }
   });
   return {server, token};
@@ -111,6 +133,8 @@ if (isMain(import.meta.url)) {
     const arg = process.argv[i];
     if (arg === '--no-open')
       open = false;
+    else if (arg === '--preview-on-open')
+      options.previewOnOpen = true;
     else if ([ '--source', '--output', '--helper' ].includes(arg)) {
       const value = process.argv[++i];
       if (!value)
@@ -121,7 +145,7 @@ if (isMain(import.meta.url)) {
         options[arg.slice(2)] = value;
     } else
       throw Error(
-          'Usage: node tools/aperture-editor.mjs [--source <Data/mod>] [--output <mod directory>] [--helper <exe>] [--no-open]');
+          'Usage: node tools/aperture-editor.mjs [--source <Data/mod>] [--output <mod directory>] [--helper <exe>] [--preview-on-open] [--no-open]');
   }
   if (!options.sources.length)
     delete options.sources;

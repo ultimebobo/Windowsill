@@ -1,9 +1,12 @@
+// Analyze window meshes and match their interior and exterior surfaces.
 #pragma once
 #include "rendering/RenderDevice.h"
 #include "windows/FacadeMapping.h"
 
 namespace ws
 {
+class DrawBindings;
+
 struct MappedWindow
 {
     Draw pane;
@@ -13,6 +16,7 @@ struct MappedWindow
     Mat4 revealView{};
     Float4 revealPlane{};
 };
+// Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
 {
     Mat4 inverse{};
@@ -40,9 +44,12 @@ inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, 
 class WindowMapping
 {
   public:
+    // Use the active configuration for window selection and mapping diagnostics.
     explicit WindowMapping(const Config& settings) : settings(settings) {}
+    // Release mapped windows and pending staging resources.
     void Reset();
-    const std::vector<MappedWindow>& Update(const Frame& frame, RenderDevice& gpu);
+    // Advance asynchronous analysis and return the available mapped windows.
+    const std::vector<MappedWindow>& Update(const Frame& frame, RenderDevice& gpu, DrawBindings& bindings);
 
   private:
     struct Mesh
@@ -58,10 +65,21 @@ class WindowMapping
         ComPtr<ID3D11Buffer> vertices, indices;
         ComPtr<ID3D11Texture2D> mask;
     };
-    bool Start(size_t index, RenderDevice& gpu);
+    struct MaterialReadback
+    {
+        ComPtr<ID3D11ShaderResourceView> diffuse, normal;
+        ComPtr<ID3D11Texture2D> mask;
+        bool srgb{};
+        // Reuse a staging mask for independent views of the same exposed pixels.
+        bool Matches(const Draw& draw) const;
+    };
+    // Queue readback of the next captured mesh and its aperture.
+    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool canGenerateAperture);
+    // Poll staged resources and extract the mesh's opening surfaces.
     bool Finish(RenderDevice& gpu);
     std::vector<Mesh> meshes;
     std::optional<Readback> pending;
+    std::vector<MaterialReadback> materialReadbacks;
     std::vector<MappedWindow> windows;
     std::weak_ptr<const Snapshot> snapshot;
     RE::FormID cell{}, host{};

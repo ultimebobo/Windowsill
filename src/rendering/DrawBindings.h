@@ -1,3 +1,4 @@
+// Bind per-draw GPU resources and retain the active interior's aperture masks.
 #pragma once
 #include "rendering/RenderDevice.h"
 #include "rendering/RetainedTexture.h"
@@ -7,18 +8,28 @@ namespace ws
 class DrawBindings final
 {
   public:
+    // Use the render pipeline's device and aperture settings.
     DrawBindings(RenderDevice& gpu, const Config& settings) : gpu(gpu), settings(settings) {}
-    void PrepareApertures(const std::vector<Draw>& panes);
+    // Populate the next missing material mask for this frame.
+    bool PrepareApertures(const std::vector<Draw>& panes);
+    // Find a generated or failed result for a captured material.
+    std::optional<ID3D11ShaderResourceView*> FindAutomaticAperture(const Draw& draw) const;
+    // Release automatic masks when the interior closes.
     void ClearApertures()
     {
         textureMasks.clear();
     }
+    // Upload frame and material constants for the next draw.
     bool Upload(const RenderParams& params);
+    // Bind a positioned and animated capture.
     bool PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params, double animationElapsed);
+    // Submit the draw's retained triangle ranges.
     void DrawRanges(const Draw& draw);
+    // Apply the draw's captured alpha blending.
     bool BlendSurface(const Draw& draw);
 
   private:
+    // Bind the draw's geometry and textures.
     bool Bind(const Draw& draw);
     RenderDevice& gpu;
     const Config& settings;
@@ -29,6 +40,7 @@ class DrawBindings final
     {
         ComPtr<ID3D11ShaderResourceView> diffuse, normal, mask;
         bool srgb{};
+        // Match the pixels used to generate the mask, including the exposed mip.
         bool Matches(const Draw& d) const
         {
             return srgb == d.diffuseSRGB && SameTexture2DView(diffuse.Get(), d.diffuse.Get()) &&

@@ -1,5 +1,6 @@
 // Render the texture editor and handle painting, navigation, and save actions.
 import {MaskHistory, decodeRows, encodeRows, compareMasks, paintBounds, pasteBounds} from './model.mjs';
+// Find an editor control by its document identifier.
 const $ = id => document.getElementById(id);
 const token = [
   document.querySelector('meta[name="windowsill-editor-token"]')?.content, location.hash.slice(1),
@@ -17,24 +18,41 @@ const brushRadii = [ 0, 1, 3, 7, 15 ];
 let pointer = null;
 let selecting = false, selection = null, clipboard = null, placingPaste = false;
 let clipboardPreview = null;
+// Read the current brush radius in texture pixels.
 const brushRadius = () => brushRadii[brush.valueAsNumber];
 const image = document.createElement('canvas'), imageCtx = image.getContext('2d');
 const maskCanvas = document.createElement('canvas'), maskCtx = maskCanvas.getContext('2d');
 let maskImage, outline;
 let activeView = 'edit';
-let normalAvailable = false, detecting = false, generationSerial = 0;
+let normalAvailable = false, hasAuthoredProfile = false, detecting = false, detectionRequest;
+const openLibraryFolders = new Set();
+let libraryQuery = '';
+let libraryFoldUpdatePending = false;
+// Display a message in the status bar.
 function status(message, error = false) {
   $('status').textContent = message;
   $('status').classList.toggle('error', error);
 }
-async function api(route, data = {}) {
+// Call the local editor service and decode texture bytes without a base64 copy.
+async function api(route, data = {}, signal) {
   if (!token)
     throw Error('Editor session is unavailable. Restart the editor launcher, then reopen its local URL.');
   const response = await fetch('/api/' + route, {
     method : 'POST',
-    headers : {'Content-Type' : 'application/json', 'X-Editor-Token' : token},
-    body : JSON.stringify(data)
+    headers : {
+      'Content-Type' : 'application/json',
+      'X-Editor-Token' : token,
+      Accept : route === 'texture' ? 'application/octet-stream' : 'application/json'
+    },
+    body : JSON.stringify(data),
+    signal
   });
+  if (route === 'texture' && response.ok) {
+    const buffer = await response.arrayBuffer();
+    const length = new DataView(buffer).getUint32(0, true);
+    const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
+    return {...metadata, rgba : new Uint8ClampedArray(buffer, 4 + length)};
+  }
   const body = await response.text();
   let result;
   try {
@@ -47,6 +65,7 @@ async function api(route, data = {}) {
     throw Error(result.error || `Editor request failed (HTTP ${response.status}).`);
   return result;
 }
+// Serialize editor actions that change the current document.
 async function task(message, fn) {
   if (busy)
     return;
@@ -62,6 +81,7 @@ async function task(message, fn) {
     controls();
   }
 }
+// Keep editing controls consistent with the current selection and task.
 function controls() {
   $('save').disabled = busy || !editor || !!drag;
   $('detect').disabled = busy || !editor || detecting || !!drag;
@@ -80,44 +100,139 @@ function controls() {
   $('erase').classList.toggle('active', painting && mode === 0);
   for (const id of ['add', 'erase', 'rectangle'])
     $(id).disabled = busy || !!drag;
-  for (const id of ['scan', 'browse', 'output-browse', 'scope', 'output', 'sources'])
+  for (const id of ['scan', 'browse', 'output-browse', 'scope', 'output', 'sources', 'view'])
     $(id).disabled = busy;
 }
+// Confirm before discarding an edited mask.
 function unchanged() {
   return !dirty || confirm('Discard unsaved aperture edits?');
 }
-function library() {
-  const query = $('search').value.toLowerCase(), all = $('all').checked;
-  const entries = state.entries.filter(
-      e => (all || e.candidate) && `${e.texture} ${e.source} ${e.root}`.toLowerCase().includes(query));
-  $('count').textContent = entries.length;
-  $('library').replaceChildren();
-  for (const entry of entries.slice(0, 1000)) {
+// Group texture variants by directory under the common textures/ root.
+function buildTextureTree(entries) {
+  const root = {path : '', folders : new Map(), files : []};
+  for (const entry of entries) {
+    const segments = entry.texture.split('/').slice(1);
+    const name = segments.pop();
+    let parent = root;
+    for (const segment of segments) {
+      if (!parent.folders.has(segment)) {
+        const path = parent.path ? `${parent.path}/${segment}` : segment;
+        parent.folders.set(segment, {name : segment, path, folders : new Map(), files : []});
+      }
+      parent = parent.folders.get(segment);
+    }
+    parent.files.push({name, entry});
+  }
+  return root;
+}
+// Render folders as disclosures and build closed branches when they are first opened.
+function renderTextureTree(container, tree, shouldOpen) {
+  const folders = [...tree.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
+  for (const folder of folders) {
+    const details = document.createElement('details');
+    details.className = 'texture-folder';
+    details.dataset.folder = folder.path;
+    const summary = document.createElement('summary');
+    summary.textContent = folder.name;
+    const children = document.createElement('div');
+    children.className = 'texture-folder-children';
+    details.append(summary, children);
+    details.open = shouldOpen(folder.path);
+    if (details.open) {
+      renderTextureTree(children, folder, shouldOpen);
+    } else {
+      // Populate the branch on its first open, then let the disclosure retain its children.
+      details.ontoggle = () => {
+        if (details.open && details.isConnected) {
+          renderTextureTree(children, folder, shouldOpen);
+          details.ontoggle = null;
+        }
+      };
+    }
+    container.append(details);
+  }
+  for (const {name, entry} of tree.files.sort((a, b) => a.name.localeCompare(b.name))) {
     const button = document.createElement('button');
     button.className = 'texture';
-    button.classList.toggle('active', current?.id === entry.id);
-    const name = document.createElement('strong'), source = document.createElement('small');
-    name.textContent = entry.texture.slice(9);
+    button.dataset.id = entry.id;
+    if (current?.id === entry.id)
+      button.setAttribute('aria-current', 'true');
+    const filename = document.createElement('strong'), source = document.createElement('small');
+    filename.textContent = name;
     source.textContent = `${entry.source} · ${entry.root}`;
-    button.append(name, source);
+    button.title = `${entry.texture}\n${source.textContent}`;
+    button.append(filename, source);
+    // Open the exact loose or archived variant selected in the tree.
     button.onclick = () => load(entry);
-    $('library').append(button);
+    container.append(button);
   }
+}
+// Set the bulk action once per frame after the folder disclosures settle.
+function updateLibraryFoldButton() {
+  if (libraryFoldUpdatePending)
+    return;
+  libraryFoldUpdatePending = true;
+  // Wait for newly opened folders to populate their nested disclosures.
+  requestAnimationFrame(() => {
+    libraryFoldUpdatePending = false;
+    const container = $('library'), button = $('library-fold');
+    button.disabled = !container.querySelector('.texture-folder');
+    const hasClosedFolders = container.querySelector('.texture-folder:not([open])');
+    button.textContent = button.disabled || hasClosedFolders ? 'Expand all' : 'Fold all';
+  });
+}
+// Refresh the filtered tree, preserving or explicitly changing its folder layout.
+function library(expandFolders) {
+  if (!state)
+    return;
+  const container = $('library');
+  if (!libraryQuery && expandFolders === false) {
+    openLibraryFolders.clear();
+  } else if (!libraryQuery && expandFolders === undefined) {
+    for (const folder of container.querySelectorAll('[data-folder]')) {
+      if (folder.open)
+        openLibraryFolders.add(folder.dataset.folder);
+      else
+        openLibraryFolders.delete(folder.dataset.folder);
+    }
+  }
+  libraryQuery = $('search').value.toLowerCase();
+  const all = $('all').checked;
+  const entries = state.entries.filter(
+      e => (all || e.candidate) && `${e.texture} ${e.source} ${e.root}`.toLowerCase().includes(libraryQuery));
+  $('count').textContent = entries.length;
+  const content = document.createDocumentFragment();
+  const searchLimit = 1000;
+  const searching = Boolean(libraryQuery);
+  const tree = buildTextureTree(searching ? entries.slice(0, searchLimit) : entries);
+  // Use the bulk action when given, otherwise reveal search matches or restore the browsing layout.
+  const shouldOpen = path => expandFolders ?? (searching || openLibraryFolders.has(path));
+  renderTextureTree(content, tree, shouldOpen);
   if (!entries.length) {
     const p = document.createElement('p');
     p.className = 'empty';
     p.textContent = 'No matching textures. Add a source, or show all diffuse textures.';
-    $('library').append(p);
+    content.append(p);
   }
-  if (entries.length > 1000) {
+  if (searching && entries.length > searchLimit) {
     const p = document.createElement('p');
-    p.textContent = 'Showing 1,000 results. Refine your search.';
-    $('library').append(p);
+    p.className = 'empty';
+    p.textContent = `Showing ${searchLimit.toLocaleString()} results. Refine your search.`;
+    content.append(p);
   }
+  container.replaceChildren(content);
+  updateLibraryFoldButton();
 }
+// Decode the small automatic preview mask.
 function bytes(base64) {
-  return Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  if (Uint8Array.fromBase64)
+    return Uint8Array.fromBase64(base64);
+  const decoded = atob(base64), result = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++)
+    result[i] = decoded.charCodeAt(i);
+  return result;
 }
+// Load the next texture while retaining the previous canvas behind a loading indicator.
 async function load(entry, scope = {
   model : '',
   shape : ''
@@ -125,8 +240,13 @@ async function load(entry, scope = {
   if (busy || drag || !unchanged())
     return;
   cancelDetection();
-  let loaded = false;
-  await task('Decoding texture…', async () => {
+  let previewOnOpen = false;
+  const message = `Loading ${entry.texture.split('/').at(-1)}…`;
+  const loading = $('loading');
+  loading.querySelector('span').textContent = message;
+  loading.hidden = false;
+  $('canvas').setAttribute('aria-busy', 'true');
+  await task(message, async () => {
     const result = await api('texture', {id : entry.id, ...scope});
     current = entry;
     savedScope = scope;
@@ -134,16 +254,15 @@ async function load(entry, scope = {
     automatic = null;
     dirty = false;
     normalAvailable = result.normal;
+    hasAuthoredProfile = result.hasProfile;
     $('model').value = scope.model;
     $('shape').value = scope.shape;
     editor =
         new MaskHistory(result.width, result.height, decodeRows(result.rows, result.width, result.height));
     clearAreaTools();
-    image.width = maskCanvas.width = result.width;
-    image.height = maskCanvas.height = result.height;
-    imageCtx.putImageData(
-        new ImageData(new Uint8ClampedArray(bytes(result.rgba)), result.width, result.height), 0, 0);
-    maskImage = maskCtx.createImageData(result.width, result.height);
+    image.width = result.width;
+    image.height = result.height;
+    imageCtx.putImageData(new ImageData(result.rgba, result.width, result.height), 0, 0);
     $('texture-name').textContent = entry.texture.split('/').at(-1);
     $('texture-source').textContent = `${entry.texture} · ${entry.source}`;
     $('dimensions').textContent = `${result.width} × ${result.height}`;
@@ -155,20 +274,28 @@ async function load(entry, scope = {
         result.normal ? 'diffuse + normal map' : 'diffuse only; no normal map found in this source'}.`;
     $('metrics').textContent =
         'Previewing does not change the authored mask. Use the preview when ready, then refine it.';
-    library();
+    $('library').querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+    $('library').querySelector(`[data-id="${entry.id}"]`)?.setAttribute('aria-current', 'true');
     fit();
     changed(false);
     status(
         'Texture loaded. Paint glass, use Frame to erase, and right drag to pan. Save after reviewing the mask.');
-    loaded = true;
+    previewOnOpen = $('live-preview').checked || (entry.candidate && !result.hasProfile);
+    // Leave the indicator visible until the first frame for this texture is drawn.
+    await new Promise(resolve => requestAnimationFrame(resolve));
   });
-  if (loaded && $('live-preview').checked)
+  loading.hidden = true;
+  $('canvas').removeAttribute('aria-busy');
+  if (previewOnOpen)
     await runDetection();
 }
+// Stop the current preview when the user moves to another texture.
 function cancelDetection() {
-  generationSerial++;
+  detectionRequest?.abort();
+  detectionRequest = undefined;
   detecting = false;
 }
+// Generate and display the mask for the selected texture.
 async function runDetection({showPreview = true} = {}) {
   if (!editor || busy || drag) {
     detecting = false;
@@ -176,15 +303,16 @@ async function runDetection({showPreview = true} = {}) {
     return false;
   }
   cancelDetection();
-  const job = generationSerial, entry = current.id;
+  const job = new AbortController(), entry = current.id;
+  detectionRequest = job;
   detecting = true;
   controls();
   $('detection-status').textContent = 'Running the Windowsill automatic aperture detector…';
   status($('detection-status').textContent);
   try {
-    const response = await api('auto', {id : entry});
+    const response = await api('auto', {id : entry}, job.signal);
     const result = {...response, pixels : bytes(response.pixels)};
-    if (job !== generationSerial || current?.id !== entry)
+    if (job.signal.aborted || current?.id !== entry)
       return false;
     automatic = result;
     if (showPreview && !drag && $('view').value !== 'difference')
@@ -197,18 +325,20 @@ async function runDetection({showPreview = true} = {}) {
         selectedPixels.toLocaleString()} glass pixels. Use detection as starting point to edit it.`);
     return true;
   } catch (error) {
-    if (job === generationSerial) {
+    if (!job.signal.aborted) {
       $('detection-status').textContent = 'Automatic preview failed. Retry or check the helper build.';
       status(error.message, true);
     }
     return false;
   } finally {
-    if (job === generationSerial) {
+    if (detectionRequest === job) {
+      detectionRequest = undefined;
       detecting = false;
       controls();
     }
   }
 }
+// Fit the selected texture within the current viewport.
 function fit() {
   if (!editor)
     return;
@@ -217,12 +347,14 @@ function fit() {
   oy = (canvas.height - editor.height * zoom) / 2;
   redraw();
 }
+// Schedule a canvas refresh once per animation frame.
 function redraw() {
   if (!frame) {
     frame = true;
     requestAnimationFrame(render);
   }
 }
+// Refresh controls and coverage metrics after a mask or preview change.
 function changed(mark = true) {
   if (mark)
     dirty = true;
@@ -230,6 +362,10 @@ function changed(mark = true) {
   controls();
   redraw();
   if (automatic && !editor.stroke) {
+    if (!hasAuthoredProfile && !dirty) {
+      $('metrics').textContent = 'Create an authored mask to compare it with the automatic aperture.';
+      return;
+    }
     const m = compareMasks(editor.pixels, editor.width, editor.height, automatic.pixels, automatic.width,
                            automatic.height);
     $('metrics').textContent =
@@ -237,45 +373,58 @@ function changed(mark = true) {
             m.falseGlass.toLocaleString()} px · Missed authored ${m.missedGlass.toLocaleString()} px`;
   }
 }
+// Sample the automatic mask at an authored texture pixel.
 function actualAt(x, y) {
   return automatic &&
          !!automatic.pixels[Math.floor((y + .5) * automatic.height / editor.height) * automatic.width +
                             Math.floor((x + .5) * automatic.width / editor.width)];
 }
+// Read the selected mask while respecting texture boundaries.
 function selected(x, y) {
   if (x < 0 || y < 0 || x >= editor.width || y >= editor.height)
     return false;
   return activeView === 'auto' ? actualAt(x, y) : !!editor.pixels[y * editor.width + x];
 }
+// Rasterize the current mask at its native size, upscaling only when drawing the canvas.
 function updateOverlay() {
-  const {width : w, height : h} = editor, data = maskImage.data, view = activeView,
-                             tint = $('overlay').checked;
+  const view = activeView, source = view === 'auto' && automatic ? automatic : editor;
+  const {width : w, height : h, pixels} = source;
+  const tint = $('overlay').checked, compare = view === 'difference' && automatic;
+  const scaleX = editor.width / w, scaleY = editor.height / h;
+  if (maskImage?.width !== w || maskImage.height !== h) {
+    maskCanvas.width = w;
+    maskCanvas.height = h;
+    maskImage = maskCtx.createImageData(w, h);
+  } else {
+    maskImage.data.fill(0);
+  }
+  const data = maskImage.data;
   const contour = new Path2D();
   let edges = 0;
+  // Store the contour in texture pixel coordinates, independent of mask resolution.
   function edge(x0, y0, x1, y1) {
     if (++edges <= 200000) {
-      contour.moveTo(x0, y0);
-      contour.lineTo(x1, y1);
+      contour.moveTo(x0 * scaleX, y0 * scaleY);
+      contour.lineTo(x1 * scaleX, y1 * scaleY);
     }
   }
   let count = 0;
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const i = y * w + x, p = i * 4, e = !!editor.pixels[i], a = actualAt(x, y);
-      if (e)
+      const i = y * w + x, p = i * 4, glass = !!pixels[i];
+      if (glass)
         count++;
-      data[p] = 83;
-      data[p + 1] = 228;
-      data[p + 2] = 172;
-      data[p + 3] = 0;
       if (view === 'texture')
         continue;
-      const s = view === 'auto' ? a : e;
-      if (s && tint)
-        data[p + 3] = 73;
-      if (s) {
-        const left = !selected(x - 1, y), right = !selected(x + 1, y), top = !selected(x, y - 1),
-              bottom = !selected(x, y + 1);
+      if (glass) {
+        if (tint) {
+          data[p] = 83;
+          data[p + 1] = 228;
+          data[p + 2] = 172;
+          data[p + 3] = 73;
+        }
+        const left = x === 0 || !pixels[i - 1], right = x + 1 === w || !pixels[i + 1];
+        const top = y === 0 || !pixels[i - w], bottom = y + 1 === h || !pixels[i + w];
         if (left || right || top || bottom) {
           data[p] = 125;
           data[p + 1] = 255;
@@ -291,7 +440,8 @@ function updateOverlay() {
             edge(x, y + 1, x + 1, y + 1);
         }
       }
-      if (view === 'difference' && automatic && a !== e) {
+      const a = compare && actualAt(x, y);
+      if (compare && a !== glass) {
         data[p] = a ? 255 : 158;
         data[p + 1] = a ? 112 : 133;
         data[p + 2] = a ? 100 : 255;
@@ -304,6 +454,7 @@ function updateOverlay() {
   $('coverage').textContent = `${count.toLocaleString()} glass pixels · ${
       (count / (w * h) * 100).toFixed(1)}%${dirty ? ' · Unsaved' : ''}`;
 }
+// Draw the texture, aperture overlay, grid, and editing previews.
 function render() {
   frame = false;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -377,6 +528,7 @@ function render() {
   drawEditPreview(point);
   $('zoom').textContent = `${Math.round(zoom * 100)}%`;
 }
+// Draw the selected region and its boundary over the texture.
 function drawAreaOutline(bounds, color, tint) {
   const left = ox + bounds.left * zoom, top = oy + bounds.top * zoom;
   const width = (bounds.right - bounds.left) * zoom, height = (bounds.bottom - bounds.top) * zoom;
@@ -391,6 +543,7 @@ function drawAreaOutline(bounds, color, tint) {
   ctx.strokeRect(left, top, width, height);
   ctx.restore();
 }
+// Build the visual glass and frame preview for copied pixels.
 function makeClipboardPreview({width, height, pixels}) {
   const preview = document.createElement('canvas');
   preview.width = width;
@@ -410,6 +563,7 @@ function makeClipboardPreview({width, height, pixels}) {
   }
   return preview;
 }
+// Show where the copied mask will be placed.
 function drawPastePreview(point) {
   const bounds = pasteBounds(editor.width, editor.height, point, clipboard);
   const {left, top, right, bottom} = bounds;
@@ -418,6 +572,7 @@ function drawPastePreview(point) {
                 oy + top * zoom, width * zoom, height * zoom);
   drawAreaOutline(bounds, '#ffdb8e');
 }
+// Draw the active selection or paste cursor.
 function drawEditPreview(point) {
   if (busy || space || activeView !== 'edit' || drag?.kind === 'pan' || drag?.kind === 'brush')
     return;
@@ -434,6 +589,7 @@ function drawEditPreview(point) {
     drawPaintPreview(point);
   }
 }
+// Show the clipped brush or rectangle footprint.
 function drawPaintPreview(point) {
 
   const start = drag?.start ?? point;
@@ -461,6 +617,7 @@ function drawPaintPreview(point) {
   ctx.strokeRect(ox + bounds.left * zoom, oy + bounds.top * zoom, (bounds.right - bounds.left) * zoom,
                  (bounds.bottom - bounds.top) * zoom);
 }
+// Convert pointer coordinates into canvas coordinates.
 function canvasPoint(event) {
   const rect = canvas.getBoundingClientRect();
   return {
@@ -468,12 +625,15 @@ function canvasPoint(event) {
     y : (event.clientY - rect.top) * canvas.height / rect.height
   };
 }
+// Convert a canvas position into texture pixel coordinates.
 function texturePoint(point) {
   return {x : Math.floor((point.x - ox) / zoom), y : Math.floor((point.y - oy) / zoom)};
 }
+// Check whether a texture position lies inside the image.
 function onTexture(point) {
   return point.x >= 0 && point.y >= 0 && point.x < editor.width && point.y < editor.height;
 }
+// Zoom around a canvas position while retaining its texture location.
 function zoomAt(factor, x = canvas.width / 2, y = canvas.height / 2) {
   const next = Math.max(.03, Math.min(64, zoom * factor)), ratio = next / zoom;
   ox = x - (x - ox) * ratio;
@@ -546,6 +706,7 @@ canvas.onpointermove = event => {
   }
   drag.last = point;
 };
+// Update the hovered pixel and editing cursor.
 function trackPointer(event) {
   pointer = event;
   redraw();
@@ -573,6 +734,7 @@ $('rectangle').onchange = () => {
   controls();
   redraw();
 };
+// Commit or cancel the current gesture and refresh the canvas.
 function endDrag(commit) {
   if (!drag)
     return;
@@ -611,6 +773,7 @@ canvas.onwheel = event => {
   const point = canvasPoint(pointer);
   zoomAt(Math.exp(-event.deltaY * .0015), point.x, point.y);
 };
+// Reset selection and paste placement when changing documents.
 function clearAreaTools() {
   selecting = false;
   selection = null;
@@ -687,8 +850,11 @@ $('live-preview').onchange = () => {
     controls();
   }
 };
-$('search').oninput = library;
-$('all').onchange = library;
+// Rebuild the texture tree when the search or diffuse filter changes.
+$('search').oninput = $('all').onchange = () => library();
+$('library').addEventListener('toggle', updateLibraryFoldButton, true);
+// Expand any closed branches, or fold the entire tree when every branch is open.
+$('library-fold').onclick = () => library(Boolean($('library').querySelector('.texture-folder:not([open])')));
 $('scan').onclick = () => {
   if (drag || !unchanged())
     return;
@@ -781,6 +947,7 @@ $('save').onclick = () => {
       ...savedScope
     });
     revision = result.revision;
+    hasAuthoredProfile = true;
     dirty = false;
     changed(false);
     status(`Saved ${result.file}. Install or enable this mod folder, then restart Skyrim. Expected label: ${
@@ -807,6 +974,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.code === 'Space') {
+    if (document.activeElement.matches('#library-fold, #library summary, #library button'))
+      return;
     space = true;
     e.preventDefault();
     redraw();
@@ -854,6 +1023,7 @@ await task('Loading editor…', async () => {
   state = await api('state');
   $('sources').value = state.sources.join('\n');
   $('output').value = state.output;
+  $('live-preview').checked = state.previewOnOpen;
   library();
   if (!state.helperReady)
     status('Build the DDS helper first: cmake --build build --config Release --target WindowsillTextureTool',
