@@ -49,7 +49,7 @@ Starting directly indoors provides no exterior snapshot until you go outside and
 
 ## Configuration
 
-Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim. The [shipped configuration](config/Windowsill.ini) documents all settings.
+Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim to set your startup values. The [shipped configuration](config/Windowsill.ini) documents all settings.
 
 | Settings | Purpose |
 | --- | --- |
@@ -65,6 +65,24 @@ Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim. The [shipped configuratio
 | `YawCorrectionDegrees`, `InteriorScale` | Calibrate entrance orientation and fallback scale; paired apertures set their own scale |
 | `MappingDiagnostics` | Save numeric correspondence snapshots beside the SKSE log (default enabled) |
 | `Diagnostics`, `DebugView` | Inspect materials and rendering |
+
+### Compare glass settings in game
+
+Face a working Windowsill window. With a compatible SKSE Menu Framework loaded, open its Mod Control Panel and choose **Windowsill → Glass**. Adjust the seven sliders and use **Compare with INI** to switch between your edits and the values loaded at startup. **Reset to INI values** discards the edits. Close the panel to see the result, or use **Options → Resume Game** if your framework version offers it. [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352)
+
+Skyrim's console also supports all seven controls. Use `setgs fWindowsillGlassOpacity 0.7`, then close the console to see the new appearance. Use `getgs fWindowsillGlassOpacity` to read the edited value.
+
+| INI key | Console setting | Range |
+| --- | --- | --- |
+| `GlassTint` | `fWindowsillGlassTint` | 0–1 |
+| `GlassOpacity` | `fWindowsillGlassOpacity` | 0–1 |
+| `GlassTransmission` | `fWindowsillGlassTransmission` | 0.5–1 |
+| `GlassReflection` | `fWindowsillGlassReflection` | 0–1 |
+| `GlassRoughness` | `fWindowsillGlassRoughness` | 0–1 |
+| `GlassNormalStrength` | `fWindowsillGlassNormalStrength` | 0–1 |
+| `GlassDistortionPixels` | `fWindowsillGlassDistortionPixels` | 0–3 |
+
+Run `setgs iWindowsillGlassCompare 1` to see the startup INI values and `setgs iWindowsillGlassCompare 0` to see your edits again. Preview edits last for the current Skyrim session. Copy values you want to keep into `Windowsill.ini`.
 
 Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays unchanged, check the `Window alignment` matched/interior/exterior counts and shell ID, texture discovery filters, aperture diagnostics, missing exterior capture or weather data, and shader initialization errors. `DebugView` selects normal rendering (`0`), aperture coverage (`1`), transformed UVs (`2`), or the exterior before glass shading (`3`).
 

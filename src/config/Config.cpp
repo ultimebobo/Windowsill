@@ -1,3 +1,4 @@
+// Load Windowsill's startup settings and optional aperture profiles.
 #include "config/Config.h"
 #include "core/AssetPath.h"
 
@@ -6,12 +7,14 @@ namespace ws
 Config config;
 namespace
 {
+// Normalize texture filter terms for case-insensitive matching.
 std::string Lowercase(std::string value)
 {
     std::transform(value.begin(), value.end(), value.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
 }
+// Read and normalize a comma-separated texture filter list.
 std::vector<std::string> Terms(const wchar_t* key, const std::vector<std::string>& defaults,
                                const std::wstring& path)
 {
@@ -60,6 +63,7 @@ std::vector<std::string> Terms(const wchar_t* key, const std::vector<std::string
     return result;
 }
 } // namespace
+// Load numeric settings, texture filters, and aperture overrides.
 void Config::Load()
 {
     auto path = std::filesystem::absolute(L"Data/SKSE/Plugins/Windowsill.ini").wstring();
@@ -83,7 +87,6 @@ void Config::Load()
     maxRetainedMiB =
         static_cast<unsigned>(read(L"MaxRetainedMiB", static_cast<float>(maxRetainedMiB), 64, 4096));
     brightness = read(L"Brightness", brightness, 0.05f, 3);
-    glassTint = read(L"GlassTint", glassTint, 0, 1);
     leadCutoff = read(L"LeadCutoff", leadCutoff, 0, 0.9f);
     depthTolerance = read(L"DepthTolerance", depthTolerance, 0.000001f, 0.005f);
     yawCorrection = read(L"YawCorrectionDegrees", 0, -180, 180) * 3.14159265f / 180;
@@ -97,12 +100,13 @@ void Config::Load()
     anisotropy = static_cast<unsigned>(read(L"Anisotropy", 16, 1, 16));
     exteriorSampleScale = static_cast<unsigned>(read(L"ExteriorSampleScale", 0, 0, 2));
     debugView = static_cast<unsigned>(read(L"DebugView", 0, 0, 3));
-    glassOpacity = read(L"GlassOpacity", glassOpacity, 0, 1);
-    glassTransmission = read(L"GlassTransmission", glassTransmission, 0.5f, 1);
-    glassReflection = read(L"GlassReflection", glassReflection, 0, 1);
-    glassRoughness = read(L"GlassRoughness", glassRoughness, 0, 1);
-    glassDistortion = read(L"GlassDistortionPixels", glassDistortion, 0, 3);
-    glassNormalStrength = read(L"GlassNormalStrength", glassNormalStrength, 0, 1);
+    for (const auto& setting : glassSettings)
+    {
+        const std::string_view key = setting.key;
+        const std::wstring iniKey(key.begin(), key.end());
+        auto& value = glass.*setting.value;
+        value = read(iniKey.c_str(), value, setting.minimum, setting.maximum);
+    }
     try
     {
         std::ifstream profiles(std::filesystem::path(path).parent_path() / L"Windowsill.apertures");

@@ -7,7 +7,8 @@ namespace ws
 {
 // Render the captured room and its mapped windows in isolated D3D state.
 void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Frame>& packet,
-                            RE::NiCamera& camera, ID3D11ShaderResourceView* gameDepth, double animationTime)
+                            RE::NiCamera& camera, ID3D11ShaderResourceView* gameDepth, double animationTime,
+                            const std::optional<GlassSettings>& glassPreview)
 {
     if (failed)
     {
@@ -47,10 +48,11 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
     {
         return;
     }
+    const auto& glass = glassPreview ? *glassPreview : settings.glass;
     FrameState state;
     state.viewport = {0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
     BindPipeline(state);
-    if (!PrepareFrame(state, *packet, camera, *back.Get(), animationTime))
+    if (!PrepareFrame(state, *packet, camera, *back.Get(), animationTime, glass))
     {
         return;
     }
@@ -108,7 +110,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
             top = std::min(top, y);
             bottom = std::max(bottom, y);
         }
-        const float padding = std::ceil(settings.glassDistortion) + 2;
+        const float padding = std::ceil(glass.distortionPixels) + 2;
         if (!crossesEye)
         {
             state.bounds = {LONG(std::clamp(std::floor(left) - padding, 0.f, float(gpu.width))),
@@ -146,7 +148,7 @@ void RenderPipeline::Render(IDXGISwapChain* swap, const std::shared_ptr<const Fr
 
 // Initialize the camera, exterior projection, and lighting constants.
 bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera,
-                                  ID3D11Texture2D& back, double animationTime)
+                                  ID3D11Texture2D& back, double animationTime, const GlassSettings& glass)
 {
     state.animationTime = animationTime;
     state.portal = frame.portal;
@@ -190,8 +192,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     state.params.exteriorDepth.x = SafeFloat(camera.GetNearPlane(), 5, 0.1f, 128);
     state.exteriorClip =
         ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * frame.portal;
-    state.params.settings = {settings.brightness, settings.glassTint, settings.glassReflection,
-                             settings.glassDistortion};
+    state.params.settings = {settings.brightness, glass.tint, glass.reflection, glass.distortionPixels};
     state.params.viewport = {1.0f / gpu.width, 1.0f / gpu.height, settings.depthTolerance, 0};
     state.params.camera = {camera.world.translate.x, camera.world.translate.y, camera.world.translate.z,
                            static_cast<float>(std::fmod(state.animationTime, 16384.0))};
@@ -216,10 +217,9 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     state.params.imageGrade = e.imageGrade;
     state.params.imageTint = e.imageTint;
     state.params.shadow.w = e.directionalLighting ? 1.f : 0.f;
-    state.params.glass = {settings.glassTransmission, settings.glassRoughness, settings.glassNormalStrength,
-                          settings.leadCutoff};
+    state.params.glass = {glass.transmission, glass.roughness, glass.normalStrength, settings.leadCutoff};
     state.params.reflection = frame.reflection;
-    state.params.reflection.w = settings.glassOpacity;
+    state.params.reflection.w = glass.opacity;
     D3D11_TEXTURE2D_DESC outputDesc{};
     back.GetDesc(&outputDesc);
     state.params.quality = {static_cast<float>(settings.debugView), 0, 1 / settings.interiorScale,

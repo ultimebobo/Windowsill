@@ -53,6 +53,7 @@ add_library(Windowsill SHARED
   src/config/Aperture.h
   src/config/Config.cpp
   src/config/Config.h
+  src/config/GlassSettings.h
   src/core/AssetPath.h
   src/core/GameTaskPump.h
   src/core/PCH.h
@@ -81,6 +82,9 @@ add_library(Windowsill SHARED
   src/geometry/GeometryRanges.h
   src/geometry/HostGeometry.h
   src/geometry/SurfacePolicy.h
+  src/plugin/GlassMenu.cpp
+  src/plugin/GlassTuning.cpp
+  src/plugin/GlassTuning.h
   src/plugin/Plugin.cpp
   src/plugin/Windowsill.h
   src/rendering/D3DHelpers.h

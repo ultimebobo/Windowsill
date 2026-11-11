@@ -1,22 +1,29 @@
+// Install the presentation hook and select the current room and glass settings for each frame.
 #include "rendering/Renderer.h"
 #include "rendering/RenderPipeline.h"
 #include "scene/Scene.h"
 #include "environment/EnvironmentSampling.h"
 #include "rendering/PresentationHooks.h"
+#include "plugin/GlassTuning.h"
 
 namespace ws
 {
+// Bind the engine-facing renderer to its configuration and captured frames.
 Renderer::Renderer(const Config& settings, FrameSource& frames)
     : frames(frames), pipeline(std::make_unique<RenderPipeline>(settings))
 {
 }
+// Release the owned pipeline where normal destruction is safe.
 Renderer::~Renderer() = default;
+
+// Keep the renderer and its engine resources alive until process exit.
 Renderer& Renderer::Get()
 {
     // Engine and GPU owners may be gone at DLL detach; see ProcessLifetime.h.
     static auto* instance = new Renderer(config, Scene::Get());
     return *instance;
 }
+// Attach rendering to the game's swap chain.
 bool Renderer::Install()
 {
     auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
@@ -33,6 +40,7 @@ bool Renderer::Install()
         swap, [](void* receiver, IDXGISwapChain* chain) { static_cast<Renderer*>(receiver)->Render(chain); },
         this);
 }
+// Validate the current scene and pass a consistent glass preview to the pipeline.
 void Renderer::Render(IDXGISwapChain* swap)
 {
     if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
@@ -70,6 +78,8 @@ void Renderer::Render(IDXGISwapChain* swap)
     {
         return;
     }
-    pipeline->Render(swap, packet, *camera, gameDepth, animationTime);
+    const auto preview = ReadGlassPreview();
+    const auto glass = preview && !preview->compareWithIni ? std::optional{preview->values} : std::nullopt;
+    pipeline->Render(swap, packet, *camera, gameDepth, animationTime, glass);
 }
 } // namespace ws
