@@ -121,6 +121,12 @@ inline const char* MappingPlacementMethod(WindowPlacementMethod method)
         return "curve";
     case WindowPlacementMethod::Neighborhood:
         return "neighborhood";
+    case WindowPlacementMethod::Projection:
+        return "projection";
+    case WindowPlacementMethod::Stack:
+        return "stack";
+    case WindowPlacementMethod::Corner:
+        return "corner";
     default:
         return "row";
     }
@@ -137,7 +143,7 @@ inline void WriteMappingSnapshot(
 {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v5\",\"cell\":" << cell << ",\"host\":" << host
+    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v7\",\"cell\":" << cell << ",\"host\":" << host
         << ",\"doorPortal\":";
     MappingMatrix(out, door);
     out << ",\"hostVolume\":{\"valid\":" << (volume.valid ? "true" : "false") << ",\"worldToBox\":";
@@ -343,6 +349,9 @@ inline void WriteMappingSnapshot(
         MappingNumber(out, p.cost);
         out << ",\"method\":\"" << MappingPlacementMethod(p.method) << "\",\"portal\":";
         MappingMatrix(out, p.portal);
+        out << ",\"facadeOffset\":";
+        MappingVector(out, p.facadeOffset);
+        out << ",\"facadeSupported\":" << (p.facadeSupported ? "true" : "false");
         out << '}';
     }
     out << "]}\n";

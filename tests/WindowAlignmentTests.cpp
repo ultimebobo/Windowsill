@@ -1,6 +1,7 @@
 // Exercise window correspondence, facade estimates, and their render transforms.
 #include "TestSupport.h"
 #include "windows/FacadeMapping.h"
+#include "windows/WindowFacadeClamp.h"
 #include <set>
 #include <cstring>
 using namespace ws;
@@ -944,6 +945,179 @@ void CheckOppositeWindowFaces()
     Require(placements[0].matched != placements[1].matched, "both faces claimed the same exterior opening");
 }
 
+// Keep an upper row above its measured lower window when exterior wings have different storey counts.
+void CheckStackedFacadeEvidence()
+{
+    const Vec3 outward{0, 1, 0}, inward{0, -1, 0};
+    const std::vector<WindowSurface> inside{
+        Surface({-300, 0, 650}, inward), Surface({0, 0, 650}, inward),
+        Surface({300, 0, 650}, inward), Surface({-300, 0, 300}, inward)};
+    const std::vector<WindowSurface> outside{
+        Surface({-300, 100, 300}), Surface({-150, 400, 570}), Surface({150, 400, 570}),
+        Surface({-150, 400, 820}), Surface({150, 400, 820}), Surface({-300, 240, 650}),
+        Surface({0, 240, 650}), Surface({300, 240, 650})};
+    const std::array<std::uint32_t, 8> owners{1, 1, 1, 1, 1, 2, 2, 2};
+    WindowMatchReport report;
+    report.interiorOpenings = WindowOpenings(inside);
+    report.exteriorOpenings = WindowOpenings(outside);
+    report.interiorRows = WindowRows(report.interiorOpenings, WindowLevels(report.interiorOpenings, 0, false), true);
+    report.exteriorRows = WindowRows(report.exteriorOpenings, WindowLevels(report.exteriorOpenings, 0, false), false);
+    auto projected = inside;
+    std::vector<WindowPlacement> placements;
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        projected[i].normal = outward;
+        const int target = i == 3 ? 0 : static_cast<int>(i + 5);
+        const auto portal = UprightWindowPortal(inside[i].center, outside[target].center, outward, outward, 1);
+        placements.push_back({portal, target, true, true});
+    }
+    placements.back().method = WindowPlacementMethod::Projection;
+    RefineWindowStackTops(report.interiorOpenings, projected, outside, owners, report, 1, placements);
+    Require(placements[0].exterior == 3 && placements[2].exterior == 4 && placements[3].exterior == 0,
+            "the top row borrowed another wing or took an intermediate exterior storey");
+    Mat4 inverse{};
+    Require(placements[1].estimated && Inverse(placements[1].portal, inverse),
+            "the missing middle bay lost its view");
+    Equal(Transform(inverse, inside[1].center), {0, 400, 820});
+}
+
+// Keep the same left-to-right order after independently proposed bays have crossed.
+void CheckFinalFacadeOrder()
+{
+    const Vec3 outward{0, 1, 0}, inward{0, -1, 0};
+    const std::vector<WindowSurface> inside{
+        Surface({200, 0, 200}, inward), Surface({0, 0, 200}, inward), Surface({-200, 0, 200}, inward)};
+    const std::vector<WindowSurface> outside{
+        Surface({220, 300, 200}), Surface({0, 300, 200}), Surface({-220, 300, 200})};
+    WindowMatchReport report;
+    report.interiorOpenings = WindowOpenings(inside);
+    report.exteriorOpenings = WindowOpenings(outside);
+    report.interiorRows = WindowRows(report.interiorOpenings, WindowLevels(report.interiorOpenings, 0, false), true);
+    report.exteriorRows = WindowRows(report.exteriorOpenings, WindowLevels(report.exteriorOpenings, 0, false), false);
+    auto projected = inside;
+    std::vector<WindowPlacement> placements;
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        projected[i].normal = outward;
+        const int target = static_cast<int>(inside.size() - 1 - i);
+        const auto portal = UprightWindowPortal(inside[i].center, outside[target].center, outward, outward, 1);
+        placements.push_back({portal, target, true, true});
+    }
+    OrderWindowFacades(projected, outside, report, 1, placements);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        Require(placements[i].exterior == static_cast<int>(i), "the last pass reversed a facade row");
+    }
+}
+
+// A single measured corner bay can host two windows without stacking their views.
+void CheckSharedCornerSlots()
+{
+    const Vec3 side{1, 0, 0}, front{0, 1, 0};
+    const std::vector<WindowSurface> inside{
+        Surface({100, 50, 150}, {-1, 0, 0}), Surface({100, 200, 150}, {-1, 0, 0}),
+        Surface({0, 0, 150}, {0, -1, 0})};
+    const std::vector<WindowSurface> outside{
+        Surface({900, 250, 400}, side), Surface({800, 200, 400}, front)};
+    WindowMatchReport report;
+    report.interiorOpenings = WindowOpenings(inside);
+    report.exteriorOpenings = WindowOpenings(outside);
+    report.interiorRows = WindowRows(report.interiorOpenings, WindowLevels(report.interiorOpenings, 0, false), true);
+    report.exteriorRows = WindowRows(report.exteriorOpenings, WindowLevels(report.exteriorOpenings, 0, false), false);
+    auto projected = inside;
+    projected[0].normal = projected[1].normal = side;
+    projected[2].normal = front;
+    std::vector<WindowPlacement> placements;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        placements.push_back({UprightWindowPortal(inside[i].center, inside[i].center, side, side, 1),
+                              -1, true, false, true});
+    }
+    placements.push_back({UprightWindowPortal(inside[2].center, outside[1].center, front, front, 1),
+                          1, true, true});
+    placements.back().method = WindowPlacementMethod::Projection;
+    const std::array<std::uint32_t, 2> owners{1, 1};
+    RefineAdjacentFacades(projected, outside, owners, report, 1, placements);
+    const std::vector<Vec3> wall{{900, 100, 0}, {900, 500, 0}, {900, 500, 600}, {900, 100, 600}};
+    const std::array<std::uint16_t, 6> indices{0, 1, 2, 0, 2, 3};
+    const auto triangles = ReadFacadeTriangles(wall, indices, std::array{IndexRange{0, 6}});
+    const std::array meshes{std::span<const FacadeTriangle>(triangles)};
+    ClampWindowFacades(report, placements, meshes);
+    for (size_t i = 0; i < 2; ++i)
+    {
+        Mat4 inverse{};
+        Require(placements[i].exterior == 0 && placements[i].facadeSupported &&
+                    Inverse(FacadeWindowPortal(placements[i]), inverse),
+                "the shared destination lost one window after facade clamping");
+        Equal(Transform(inverse, inside[i].center), {900, i == 0 ? 225.f : 275.f, 400});
+        Require(std::abs(TransformDirection(inverse, {0, 100, 0}).y) < 50,
+                "a shared view extends outside its slot");
+    }
+}
+
+// Check that measured glass and inferred openings use the finite exterior wall.
+void CheckFacadeClamp()
+{
+    const std::vector<Vec3> positions{{-100, 60, 0},  {100, 60, 0},  {100, 60, 300},  {-100, 60, 300},
+                                      {14, 85, 145},  {18, 85, 145}, {18, 85, 155},   {14, 85, 155},
+                                      {-100, 200, 0}, {100, 200, 0}, {100, 200, 300}, {-100, 200, 300}};
+    const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11};
+    // The final face is outside the retained ranges and must not affect the clamp.
+    const std::array ranges{IndexRange{0, 12}};
+    const auto walls = ReadFacadeTriangles(positions, indices, ranges);
+    const std::array meshes{std::span<const FacadeTriangle>(walls)};
+    const Vec3 facing{0, 1, 0};
+    const std::array<std::uint8_t, 6> glass{0, 0, 1, 1, 0, 0};
+    const auto solidOnly = ReadFacadeTriangles(positions, indices, ranges, glass);
+    const std::array solidMeshes{std::span<const FacadeTriangle>(solidOnly)};
+    Equal(WindowFacadeOffset({0, 0, 150}, facing, 100, 200, true, solidMeshes).value(), {0, 60, 0});
+    Equal(WindowFacadeOffset({0, 0, 150}, facing, 100, 200, true, meshes).value(), {0, 85, 0});
+    Equal(WindowFacadeOffset({0, 120, 150}, facing, 100, 200, true, meshes).value(), {});
+    Equal(WindowFacadeOffset({0, 120, 150}, facing, 100, 200, false, meshes).value(), {0, -60, 0});
+    Equal(WindowFacadeOffset({130, 0, 150}, facing, 40, 200, false, meshes).value(), {-50, 60, 0});
+    Require(!WindowFacadeOffset({130, 0, 150}, facing, 40, 200, false, meshes, {}, {-INFINITY, 20}),
+            "wall snapping crossed the neighboring window's boundary");
+    Require(!WindowFacadeOffset({0, 0, 600}, facing, 100, 200, false, meshes),
+            "a distant ledge was accepted as a wall for a full window");
+    Equal(WindowFacadeOffset({0, 0, 600}, facing, 100, 200, true, meshes).value(), {});
+    const std::array ledge{std::span<const FacadeTriangle>(walls).last(2)};
+    Require(!WindowFacadeOffset({16, 84, 150}, facing, 40, 100, false, ledge) &&
+                !WindowFacadeOffset({0, 59, 150}, {1, 0, 0}, 40, 100, false, meshes),
+            "a ledge or sideways face was accepted as a supporting wall");
+
+    const auto source = Surface({20, 30, 40}, {0, -1, 0});
+    const auto destination = Surface({0, 0, 150});
+    WindowMatchReport report;
+    report.interiorOpenings.push_back({source, {0, 1}});
+    report.exteriorOpenings.push_back({destination, {0}});
+    const WindowPlacement paired{UprightWindowPortal(source.center, destination.center, facing, facing, 2), 0,
+                                 true, true};
+    std::array placements{paired, paired};
+    ClampWindowFacades(report, placements, meshes);
+    for (const auto& placement : placements)
+    {
+        Mat4 inverse{};
+        Require(placement.exterior == 0 && Inverse(FacadeWindowPortal(placement), inverse),
+                "wall clamp lost the measured opening or its render portal");
+        Equal(Transform(inverse, source.center), {0, 85, 150});
+        Equal(TransformDirection(inverse, {0, 2, 0}), facing);
+    }
+    WindowRow row;
+    row.normal = facing;
+    row.openings = {0};
+    report.interiorRows.push_back(row);
+    placements.fill({UprightWindowPortal(source.center, {0, 120, 150}, facing, {0, -1, 0}, 1),
+                     -1, true, false, true});
+    ClampWindowFacades(report, placements, meshes);
+    Mat4 estimated{};
+    Require(placements.front().facadeSupported && Inverse(FacadeWindowPortal(placements.front()), estimated),
+            "a supported wall lost its view");
+    Equal(Transform(estimated, source.center), {0, 60, 150});
+    Equal(TransformDirection(estimated, facing), facing);
+    Require(std::abs(placements.front().facadeClearance - 25.f) < .01f,
+            "foreground trim moved the supported anchor or was not clipped");
+}
+
 // Exercise the cropped frustum used to render each window's scene.
 void CheckWindowCulling()
 {
@@ -977,5 +1151,9 @@ int main()
          {"partial glazed rings preserve order and unique bays", CheckGlazedArc},
          {"nearby windows share a local facade and height fit", CheckWindowNeighborhood},
          {"opposite faces share one exterior opening", CheckOppositeWindowFaces},
+         {"stacked windows stay on their measured building wing", CheckStackedFacadeEvidence},
+         {"independent refinements preserve facade order", CheckFinalFacadeOrder},
+         {"shared openings keep evenly spaced nonoverlapping views", CheckSharedCornerSlots},
+         {"wall geometry clamps all pieces of a window", CheckFacadeClamp},
          {"window frustum culling", CheckWindowCulling}});
 }

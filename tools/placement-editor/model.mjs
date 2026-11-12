@@ -51,6 +51,14 @@ export function portalPose(placement, center, roomNormal) {
   return {center: position, normal};
 }
 
+// Show the actual exterior anchor after the renderer moves it to the wall.
+export function facadePose(placement, center, roomNormal) {
+  if (placement?.facadeSupported === false) return null;
+  const pose = portalPose(placement, center, roomNormal);
+  return pose && isVector(placement.facadeOffset) ?
+      {...pose, center: add(pose.center, placement.facadeOffset)} : pose;
+}
+
 // Format runtime FormIDs in the same form as the log and capture filenames.
 export const formId = id => id.toString(16).padStart(8, '0').toUpperCase();
 

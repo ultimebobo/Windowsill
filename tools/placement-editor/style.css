@@ -81,7 +81,8 @@ progress::-webkit-progress-value { background: var(--teal); border-radius: 4px; 
 .view-title, .view-caption { display: flex; align-items: center; gap: 9px; padding: 7px 10px; }
 .view-title h2 { display: inline-flex; align-items: center; gap: 7px; }
 .view-count, .view-caption { color: var(--muted); font-size: 11px; }
-.view-caption { min-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.view-caption { min-height: 28px; flex-wrap: wrap; gap: 4px 9px; }
+.view-caption button { min-height: 27px; padding: 3px 7px; margin-left: auto; color: var(--teal); }
 .view-title .small { margin-left: auto; min-height: 27px; font-size: 11px; padding: 3px 7px; }
 .view-title select { margin-left: auto; min-height: 27px; max-width: 105px; font-size: 11px; }
 .view-title select + .small { margin-left: 0; }

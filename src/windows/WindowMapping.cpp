@@ -19,6 +19,11 @@ bool SameMesh(const Draw& a, const Draw& b)
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
 }
+// Only retained solid building geometry can supply a facade plane.
+bool IsOpaqueFacadeDraw(const Draw& draw)
+{
+    return draw.structure && draw.fullPrecision && draw.surface.x < 0;
+}
 // Queue an asynchronous copy into a bounded staging buffer.
 bool CopyBuffer(ID3D11Buffer* source, ComPtr<ID3D11Buffer>& target, RenderDevice& gpu)
 {
@@ -60,6 +65,7 @@ void WindowMapping::Reset()
     windows.clear();
     interior.clear();
     exterior.clear();
+    facades.clear();
     snapshot.reset();
     cell = host = 0;
     dirty = false;
@@ -73,20 +79,21 @@ void WindowMapping::Reset()
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
 bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
-                          bool canGenerateAperture)
+                          bool canGenerateAperture, bool facadeOnly)
 {
     Readback job;
     job.mesh = index;
+    job.facadeOnly = facadeOnly;
     const auto& draw = meshes[index].draw;
-    bool valid = draw.autoAperture || draw.aperture < settings.apertures.size();
+    bool valid = facadeOnly || draw.autoAperture || draw.aperture < settings.apertures.size();
     const auto cached = std::find_if(materialReadbacks.begin(), materialReadbacks.end(),
                                      [&](const auto& item) { return item.Matches(draw); });
-    if (draw.autoAperture && cached != materialReadbacks.end())
+    if (!facadeOnly && draw.autoAperture && cached != materialReadbacks.end())
     {
         job.mask = cached->mask;
         valid = static_cast<bool>(job.mask);
     }
-    else if (valid && draw.autoAperture)
+    else if (!facadeOnly && valid && draw.autoAperture)
     {
         ComPtr<ID3D11ShaderResourceView> mask;
         if (const auto prepared = bindings.FindAutomaticAperture(draw))
@@ -142,7 +149,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
     pending = std::move(job);
     return true;
 }
-// Poll staging without waiting for the GPU, then extract UV-backed window surfaces.
+// Poll staging without waiting for the GPU, then extract window surfaces or opaque wall triangles.
 bool WindowMapping::Finish(RenderDevice& gpu)
 {
     D3D11_MAPPED_SUBRESOURCE vertices{}, indices{}, mask{};
@@ -188,11 +195,15 @@ bool WindowMapping::Finish(RenderDevice& gpu)
             }
             const std::span<const std::uint16_t> triangles{static_cast<const std::uint16_t*>(indices.pData),
                                                            std::min(mesh.draw.count, id.ByteWidth / 2)};
+            if (job.facadeOnly)
+            {
+                mesh.walls = ReadFacadeTriangles(positions, triangles, mesh.draw.ranges);
+            }
             const auto* profile = mesh.draw.aperture < settings.apertures.size()
                                       ? &settings.apertures[mesh.draw.aperture]
                                       : nullptr;
             std::vector<std::uint8_t> glass;
-            if (mesh.draw.hasUV && mesh.draw.uvOffset + 4 <= mesh.draw.stride)
+            if (!job.facadeOnly && mesh.draw.hasUV && mesh.draw.uvOffset + 4 <= mesh.draw.stride)
             {
                 std::vector<UVPoint> uv(positions.size());
                 for (size_t i = 0; i < uv.size(); ++i)
@@ -228,11 +239,16 @@ bool WindowMapping::Finish(RenderDevice& gpu)
             }
             // Unprofiled/failed materials must not match opaque trim. GlassOnly
             // is the sole profile allowed to identify a surface without UVs.
-            if (!glass.empty() || (profile && profile->glassOnly && !mesh.draw.autoAperture))
+            if (!job.facadeOnly && (!glass.empty() || (profile && profile->glassOnly && !mesh.draw.autoAperture)))
             {
                 mesh.surfaces = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, glass);
                 if (std::find(exterior.begin(), exterior.end(), job.mesh) != exterior.end())
                 {
+                    if (IsOpaqueFacadeDraw(mesh.draw) && !glass.empty() && (job.mask || profile) &&
+                        !(profile && profile->glassOnly))
+                    {
+                        mesh.walls = ReadFacadeTriangles(positions, triangles, mesh.draw.ranges, glass);
+                    }
                     auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, true);
                     for (auto& pane : mesh.surfaces)
                     {
@@ -312,7 +328,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         dirty = mappingDirty = true;
         return meshes.size() - 1;
     };
-    std::vector<size_t> nextInterior, nextExterior;
+    std::vector<size_t> nextInterior, nextExterior, nextFacades;
     for (const auto& draw : frame.panes)
     {
         nextInterior.push_back(obtain(draw));
@@ -321,15 +337,22 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         for (const auto& draw : frame.exterior->geometry)
         {
-            if ((draw.owner == frame.host || std::find(frame.hostOwners.begin(), frame.hostOwners.end(),
-                                                       draw.owner) != frame.hostOwners.end()) &&
-                draw.windowCandidate)
+            const auto owner = std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner);
+            if (draw.owner != frame.host && owner == frame.hostOwners.end())
+            {
+                continue;
+            }
+            if (draw.windowCandidate)
             {
                 nextExterior.push_back(obtain(draw));
             }
+            else if (IsOpaqueFacadeDraw(draw))
+            {
+                nextFacades.push_back(obtain(draw));
+            }
         }
     }
-    if (nextInterior != interior || nextExterior != exterior ||
+    if (nextInterior != interior || nextExterior != exterior || nextFacades != facades ||
         std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
         facadeVolume.valid != frame.hostVolume.valid ||
         std::memcmp(&facadeVolume.worldToBox, &frame.hostVolume.worldToBox, sizeof(Mat4)) ||
@@ -338,6 +361,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         interior = std::move(nextInterior);
         exterior = std::move(nextExterior);
+        facades = std::move(nextFacades);
         doorPortal = frame.portal;
         facadeVolume = frame.hostVolume;
         entrance = frame.exteriorEntrance;
@@ -351,7 +375,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (!pending)
     {
         std::vector<bool> used(meshes.size());
-        for (const auto* list : {&interior, &exterior})
+        for (const auto* list : {&interior, &exterior, &facades})
         {
             for (auto index : *list)
             {
@@ -370,7 +394,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                     retained.push_back(std::move(meshes[i]));
                 }
             }
-            for (auto* list : {&interior, &exterior})
+            for (auto* list : {&interior, &exterior, &facades})
             {
                 for (auto& index : *list)
                 {
@@ -384,7 +408,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     // Do not publish partial assignments: adding a later window must not steal
     // an already visible correspondence during initial readback.
-    for (const auto* list : {&exterior, &interior})
+    for (const auto* list : {&exterior, &interior, &facades})
     {
         for (const auto index : *list)
         {
@@ -392,7 +416,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             {
                 if (!pending)
                 {
-                    Start(index, gpu, bindings, canGenerateAperture);
+                    Start(index, gpu, bindings, canGenerateAperture, list == &facades);
                 }
                 return windows;
             }
@@ -434,8 +458,37 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (mappingDirty)
     {
         matchReport = {};
-        placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume,
-                                  frame.exteriorEntrance, &matchReport, framedCircles);
+        std::vector<std::uint32_t> exteriorOwners;
+        exteriorOwners.reserve(outsideSources.size());
+        for (const auto& source : outsideSources)
+        {
+            exteriorOwners.push_back(source.owner);
+        }
+        placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume, frame.exteriorEntrance,
+                                  &matchReport, framedCircles, exteriorOwners);
+        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls;
+        // If a view misses the wall entirely, prefer pieces that actually carry
+        // the building's glazing. Connected shells can include nearby city walls.
+        for (const auto* list : {&facades, &exterior})
+        {
+            for (const auto index : *list)
+            {
+                if (!meshes[index].walls.empty())
+                {
+                    const auto& mesh = meshes[index];
+                    walls.emplace_back(mesh.walls);
+                    if (std::find(exteriorOwners.begin(), exteriorOwners.end(), mesh.draw.owner) != exteriorOwners.end())
+                    {
+                        glazingWalls.emplace_back(mesh.walls);
+                    }
+                    if (mesh.draw.owner == frame.host)
+                    {
+                        entranceWalls.emplace_back(mesh.walls);
+                    }
+                }
+            }
+        }
+        ClampWindowFacades(matchReport, placements, walls, glazingWalls.empty() ? entranceWalls : glazingWalls);
         mappingDirty = false;
     }
     const auto& report = matchReport;
@@ -488,7 +541,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     size_t paired = 0, estimated = 0;
     for (size_t i = 0; i < placements.size(); ++i)
     {
-        if (!placements[i].valid)
+        if (!placements[i].valid || !placements[i].facadeSupported)
         {
             continue;
         }
@@ -497,30 +550,37 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         pane.radius = inside[i].radius;
         pane.ranges = inside[i].ranges;
         const bool inherited = !placements[i].matched;
-        windows.push_back({std::move(pane), placements[i].portal, inherited, placements[i].estimated});
+        const auto portal = FacadeWindowPortal(placements[i]);
+        windows.push_back({std::move(pane), portal, inherited, placements[i].estimated});
         windows.back().roomNormal = WindowUnit(inside[i].normal);
         // Allow a little space past the measured window face for separate
         // decorations such as Haelga's one-unit exterior glow overlay.
         constexpr float glazingClearance = 4.f;
         const auto exteriorIndex = static_cast<size_t>(placements[i].exterior);
-        const float frameDepth = placements[i].matched && exteriorIndex < outside.size()
-                                     ? outside[exteriorIndex].frontDepth
-                                     : 0.f;
-        windows.back().exteriorClearance = frameDepth + glazingClearance;
+        const float frameDepth =
+            placements[i].matched && exteriorIndex < outside.size() ? outside[exteriorIndex].frontDepth : 0.f;
+        const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
+        // The portal already moved toward the wall; apply only the remaining frame depth.
+        const float remainingDepth =
+            frameDepth +
+            WindowDot(windows.back().roomNormal, TransformDirection(portal, placements[i].facadeOffset)) /
+                scale;
+        windows.back().exteriorClearance =
+            std::max({0.f, remainingDepth, placements[i].facadeClearance}) + glazingClearance;
         paired += placements[i].matched;
         estimated += placements[i].estimated;
         if (settings.diagnostics)
         {
             Mat4 inverse{};
-            if (Inverse(placements[i].portal, inverse))
+            if (Inverse(portal, inverse))
             {
                 const auto target = Transform(inverse, inside[i].center);
                 spdlog::info("Window placement {}: paired={}, exterior={}, inside=({:.1f},{:.1f},{:.1f}), "
                              "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, clearance={:.2f}, model={}, shape={}",
                              i, placements[i].matched, placements[i].exterior, inside[i].center.x,
                              inside[i].center.y, inside[i].center.z, target.x, target.y, target.z,
-                             std::sqrt(Distance2(TransformDirection(placements[i].portal, {1, 0, 0}), {})),
-                             windows.back().exteriorClearance, windows.back().pane.model, windows.back().pane.shape);
+                             scale, windows.back().exteriorClearance, windows.back().pane.model,
+                             windows.back().pane.shape);
             }
         }
     }

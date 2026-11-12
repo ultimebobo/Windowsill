@@ -6,7 +6,6 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {isMain, projectRoot} from './lib/project.mjs';
-import {readCapture} from './placement-editor/model.mjs';
 
 const staticRoot = fileURLToPath(new URL('./placement-editor/', import.meta.url));
 const files = new Map([
@@ -17,6 +16,14 @@ const capturePattern = /^Windowsill-mapping-([0-9a-f]{8})\.json$/i;
 const maxSceneBytes = 256 * 1024 * 1024;
 const defaultCaptureDirectory = path.join(os.homedir(), 'Documents', 'My Games', 'Skyrim Special Edition', 'SKSE');
 const defaultGeometryDirectory = path.join(projectRoot, 'build', 'placement-editor', 'geometry');
+const sceneSides = ['interior', 'exterior'];
+const knownScenes = new Map([
+  ['00016A02', 'Temple of the Divines'],
+  ['00016A04', 'Blue Palace'],
+  ['00016A09', 'Erikur’s House'],
+  ['00016A0C', 'Bards College'],
+  ['00016A0E', 'The Winking Skeever']
+]);
 
 // List only mapping captures written in the configured directory.
 async function listCaptures(directory, geometryDirectory) {
@@ -33,32 +40,39 @@ async function listCaptures(directory, geometryDirectory) {
   return captures.sort((a, b) => b.modified - a.modified || a.file.localeCompare(b.file));
 }
 
-// Describe a capture and any scenes prepared alongside it.
+// Name a capture even when its geometry has changed since the export.
 async function captureDetails(file, cell, directory, geometryDirectory) {
-  const capturePath = path.join(directory, file);
-  const capture = await fs.promises.stat(capturePath);
-  const context = await Promise.all(['interior', 'exterior'].map(async side => {
-    const folder = path.join(geometryDirectory, cell);
-    try {
-      const info = await fs.promises.lstat(path.join(folder, `${side}.glb`));
-      if (!info.isFile() || info.size > maxSceneBytes) return null;
-      const manifest = JSON.parse(await fs.promises.readFile(path.join(folder, `${side}.json`), 'utf8'));
-      return {side, ...manifest};
-    } catch {
-      return null;
-    }
-  }));
-  let inputFingerprint = null;
-  if (context.some(Boolean) && capture.size <= 16 * 1024 * 1024) {
-    try {
-      inputFingerprint = (await readCapture(JSON.parse(await fs.promises.readFile(capturePath, 'utf8')))).fingerprint;
-    } catch {
-      // The file can be temporarily incomplete while Skyrim writes it.
-    }
+  const [capture, scene] = await Promise.all([
+    fs.promises.stat(path.join(directory, file)),
+    knownScenes.has(cell) ? null : sceneDetails(geometryDirectory, cell, 'interior')
+  ]);
+  return {file, cell, modified: capture.mtimeMs, title: sceneTitle(cell, scene)};
+}
+
+// Describe a prepared scene without assuming it fits the capture being reviewed.
+async function sceneDetails(directory, cell, side) {
+  const folder = path.join(directory, cell);
+  try {
+    const info = await fs.promises.lstat(path.join(folder, `${side}.glb`));
+    if (!info.isFile() || info.size > maxSceneBytes) return null;
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(folder, `${side}.json`), 'utf8'));
+    if (typeof manifest.inputFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(manifest.inputFingerprint)) return null;
+    return {side, inputFingerprint: manifest.inputFingerprint,
+            editorId: typeof manifest.editorId === 'string' ? manifest.editorId : undefined};
+  } catch {
+    return null;
   }
-  const prepared = context.filter(scene => scene && scene.inputFingerprint === inputFingerprint);
-  return {file, cell, modified: capture.mtimeMs, geometry: prepared.map(scene => scene.side),
-          editorId: prepared.find(scene => scene.side === 'interior')?.editorId, inputFingerprint};
+}
+
+// Prefer readable names for the known cells and fall back to the exported editor ID.
+function sceneTitle(cell, interior) {
+  return knownScenes.get(cell) ?? interior?.editorId?.replace(/([a-z])([A-Z])/g, '$1 $2') ?? cell;
+}
+
+// Find both sides by cell so a capture opened from disk can use the same library.
+async function listScenes(directory, cell) {
+  const [interior, exterior] = await Promise.all(sceneSides.map(side => sceneDetails(directory, cell, side)));
+  return {title: sceneTitle(cell, interior), scenes: [interior, exterior].filter(Boolean)};
 }
 
 // Stream only known local files and cap the browser's maximum allocation.
@@ -108,6 +122,12 @@ export function createPlacementServer({
         const file = pathname.slice('/api/captures/'.length);
         await sendFile(response, path.join(captureDirectory, file), 'application/json', 16 * 1024 * 1024);
       } else {
+        const cell = /^\/api\/geometry\/([0-9A-F]{8})$/.exec(pathname);
+        if (cell) {
+          const context = await listScenes(geometryDirectory, cell[1]);
+          response.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(context));
+          return;
+        }
         const scene = /^\/api\/geometry\/([0-9A-F]{8})\/(interior|exterior)\.glb$/.exec(pathname);
         if (!scene) {
           response.writeHead(404).end('File not found.');

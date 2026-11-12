@@ -1,3 +1,4 @@
+# Build Windowsill, run its checks, and create the source and mod archives.
 param(
     [string]$CommonLibBundle,
     [string]$CommonLibSource = './external/CommonLibSSE-NG',
@@ -19,7 +20,8 @@ try {
         "-DDEPENDENCIES_ROOT=$DependenciesRoot"
     )
     Invoke-CheckedCommand cmake $configure 'CMake configure failed'
-    Invoke-CheckedCommand cmake @('--build', 'build', '--config', 'Release', '--parallel') 'Build failed'
+    # Let CMake use the generator default or the caller's CMAKE_BUILD_PARALLEL_LEVEL.
+    Invoke-CheckedCommand cmake @('--build', 'build', '--config', 'Release') 'Build failed'
     Invoke-CheckedCommand ctest @('--test-dir', 'build', '-C', 'Release', '--output-on-failure') 'Native checks failed'
 
     if (!$DependencyDownloads -and $VcpkgRoot) {

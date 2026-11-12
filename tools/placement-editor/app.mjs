@@ -1,20 +1,24 @@
 // Connect the placement review workflow to the capture model and viewports.
 import {
-  evaluateLabels, formId, labelDocument, openingTarget, portalPose, readCapture, readLabels, reviewOpenings,
+  evaluateLabels, facadePose, formId, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings,
   transformPoint
 } from './model.mjs';
-import {readGeometry} from './geometry.mjs';
+import {hasSceneAnchor, readGeometry} from './geometry.mjs';
 import {Viewport} from './viewport.mjs';
 
 const ui = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
 const launchOptions = new URLSearchParams(window.location.search);
 ui['show-current'].checked = launchOptions.get('current') === '1';
 const state = {capture: null, entries: [], labels: new Map(), selected: null, history: [], mode: 'opening',
-               request: 0, draft: null, caption: {}, evaluations: new Map()};
+               request: 0, draft: null, sceneLoads: {}, evaluations: new Map()};
 const inside = new Viewport(ui['inside-view'], 'interior', opening => {
   if (opening) selectOpening(opening);
 });
 const outside = new Viewport(ui['outside-view'], 'exterior', pickDestination);
+const scenePanels = {
+  interior: {view: inside, caption: ui['inside-context'], empty: ui['inside-empty'], suggestion: ui['interior-suggestion']},
+  exterior: {view: outside, caption: ui['outside-context'], empty: ui['outside-empty'], suggestion: ui['exterior-suggestion']}
+};
 const cameras = document.querySelectorAll('[data-camera]');
 for (const view of [inside, outside]) view.preset('orbit');
 
@@ -63,8 +67,7 @@ async function refreshLocal(autoSelect = false) {
     ui['capture-list'].replaceChildren(new Option('Choose a capture', ''));
     for (const entry of state.entries) {
       const date = new Date(entry.modified).toLocaleString([], {dateStyle: 'short', timeStyle: 'short'});
-      const title = entry.editorId?.replace(/([a-z])([A-Z])/g, '$1 $2') ?? entry.cell;
-      const option = new Option(`${title} · ${entry.geometry.length === 2 ? 'both scenes' : date}`, entry.file);
+      const option = new Option(`${entry.title} · ${date}`, entry.file);
       option.title = `${entry.cell} · ${date}`;
       ui['capture-list'].add(option);
     }
@@ -83,30 +86,20 @@ async function refreshLocal(autoSelect = false) {
   }
 }
 
-// Open a local capture and load any prepared scene files for that cell.
+// Open a capture selected from the local library.
 async function openLocal(entry) {
   const request = ++state.request;
   try {
     const capture = await readCapture(await localFile(`/api/captures/${entry.file}`, 'json'));
     if (request !== state.request) return;
-    openCapture(capture, entry.file);
-    if (!entry.geometry.length || entry.inputFingerprint !== capture.fingerprint) return;
-    feedback('Loading architectural context…');
-    const scenes = await Promise.allSettled(entry.geometry.map(async side => {
-      const bytes = await localFile(`/api/geometry/${entry.cell}/${side}.glb`, 'arrayBuffer');
-      if (request === state.request) attachScene(side, bytes);
-    }));
-    if (request !== state.request) return;
-    const errors = scenes.filter(scene => scene.status === 'rejected');
-    feedback(errors.length ? errors.map(error => error.reason.message).join(' ') :
-                 'Architectural context loaded. Select an interior opening to begin.', errors.length > 0);
+    await openCapture(capture, entry.file, request);
   } catch (error) {
     if (request === state.request) feedback(error.message, true);
   }
 }
 
-// Replace the working capture and recover its own draft, if one was saved.
-function openCapture(capture, filename) {
+// Replace the working capture, restore its draft and look for scene context.
+async function openCapture(capture, filename, request) {
   let labels = new Map(), draftError = '';
   try {
     const draft = localStorage.getItem(storageKey(capture));
@@ -118,7 +111,11 @@ function openCapture(capture, filename) {
   state.labels = labels;
   state.selected = null;
   state.history = [];
-  state.caption = {};
+  state.sceneLoads = {};
+  for (const {suggestion} of Object.values(scenePanels)) {
+    suggestion.hidden = true;
+    suggestion.disabled = false;
+  }
   ui.search.value = ui['status-filter'].value = '';
   ui.alternative.checked = false;
   const entrance = capture.snapshot.entrance;
@@ -145,17 +142,71 @@ function openCapture(capture, filename) {
   const cell = formId(capture.snapshot.cell);
   feedback(draftError ? `Opened ${cell}. Could not restore autosave. ${draftError}` :
                `Opened ${filename}. Labels are for offline validation.`, Boolean(draftError));
+  await findScenes(capture, request);
+}
+
+// Load exact matches and offer older context prepared for the same cell.
+async function findScenes(capture, request) {
+  const url = `/api/geometry/${formId(capture.snapshot.cell)}`;
+  const {title, scenes} = await localFile(url, 'json');
+  if (request !== state.request) return;
+  const exactLoads = [];
+  for (const {side, inputFingerprint} of scenes) {
+    if (state.sceneLoads[side]) continue;
+    // Fetch the large file only for an exact match or when the reviewer asks for it.
+    const readScene = () => localFile(`${url}/${side}.glb`, 'arrayBuffer');
+    if (inputFingerprint === capture.fingerprint) {
+      exactLoads.push(loadScene(side, readScene));
+    } else {
+      const {caption, suggestion} = scenePanels[side];
+      caption.textContent = `Suggested: ${title} · earlier export`;
+      suggestion.onclick = () => loadScene(side, readScene, {
+        suggestedTitle: title, successMessage: `Loaded suggested ${side} context for ${title}.`
+      });
+      suggestion.hidden = false;
+    }
+  }
+  await Promise.all(exactLoads);
+}
+
+// Keep old responses from replacing newer context or a different capture.
+function beginSceneLoad(side) {
+  const request = state.request;
+  const load = Symbol();
+  state.sceneLoads[side] = load;
+  return () => request === state.request && state.sceneLoads[side] === load;
+}
+
+// Load context from the library or a file without replacing a newer selection.
+async function loadScene(side, readBytes, {suggestedTitle, successMessage} = {}) {
+  const isCurrent = beginSceneLoad(side);
+  const {suggestion} = scenePanels[side];
+  suggestion.disabled = true;
+  try {
+    const bytes = await readBytes();
+    if (!isCurrent()) return;
+    attachScene(side, bytes, suggestedTitle);
+    if (successMessage) feedback(successMessage);
+  } catch (error) {
+    if (isCurrent()) feedback(`Could not load the ${side} scene. ${error.message}`, true);
+  } finally {
+    if (isCurrent()) suggestion.disabled = false;
+  }
 }
 
 // Attach a Navmesh Generator export in native coordinates to one viewport.
-function attachScene(side, bytes) {
+function attachScene(side, bytes, suggestedTitle) {
   const geometry = readGeometry(bytes);
-  const view = side === 'interior' ? inside : outside;
-  const panel = side === 'interior' ? 'inside' : 'outside';
+  if (suggestedTitle && !hasSceneAnchor(geometry, state.capture.snapshot[side])) {
+    throw Error('No captured window reference lines up with this export.');
+  }
+  const {view, empty, caption, suggestion} = scenePanels[side];
   view.setGeometry(geometry);
   if (!view.openings.length) view.fit();
-  ui[`${panel}-empty`].hidden = true;
-  ui[`${panel}-context`].textContent =
+  empty.hidden = true;
+  suggestion.hidden = true;
+  caption.textContent = suggestedTitle ?
+      `${suggestedTitle} · earlier export · ${geometry.triangleCount.toLocaleString()} triangles` :
       `Navmesh Generator scene · ${geometry.triangleCount.toLocaleString()} triangles`;
   if (side === 'exterior') updateInstructions();
 }
@@ -271,7 +322,7 @@ function renderCurrentMatches() {
   outside.prediction = null;
   outside.predictions = [];
   if (state.capture && ui['show-current'].checked) {
-    const pose = opening => portalPose(state.capture.snapshot.placements[opening.index], opening.center,
+    const pose = opening => facadePose(state.capture.snapshot.placements[opening.index], opening.center,
                                        opening.normal);
     outside.predictions = filteredOpenings().filter(opening => opening.id !== state.selected?.id)
                                            .map(pose).filter(Boolean);
@@ -483,16 +534,12 @@ fileControl(ui['capture-file'], async file => {
   const capture = await readCapture(JSON.parse(await file.text()));
   if (request !== state.request) return;
   ui['capture-list'].value = '';
-  openCapture(capture, file.name);
+  await openCapture(capture, file.name, request);
 });
-for (const side of ['interior', 'exterior']) {
+for (const side of Object.keys(scenePanels)) {
   fileControl(ui[`${side}-scene`], async file => {
     if (!state.capture) throw Error('Open a mapping capture first.');
-    const request = state.request;
-    const bytes = await file.arrayBuffer();
-    if (request !== state.request) return;
-    attachScene(side, bytes);
-    feedback(`Loaded ${side} architectural context.`);
+    await loadScene(side, () => file.arrayBuffer(), {successMessage: `Loaded ${side} architectural context.`});
   });
 }
 ui['label-file'].disabled = true;

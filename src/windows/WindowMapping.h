@@ -1,7 +1,7 @@
 // Analyze window meshes and match their interior and exterior surfaces.
 #pragma once
 #include "rendering/RenderDevice.h"
-#include "windows/FacadeMapping.h"
+#include "windows/WindowFacadeClamp.h"
 
 namespace ws
 {
@@ -57,6 +57,7 @@ class WindowMapping
         Draw draw;
         std::vector<WindowSurface> surfaces;
         std::vector<FramedWindowCircle> framedCircles;
+        std::vector<FacadeTriangle> walls;
         bool ready{};
     };
     struct Readback
@@ -64,6 +65,7 @@ class WindowMapping
         size_t mesh{};
         ComPtr<ID3D11Buffer> vertices, indices;
         ComPtr<ID3D11Texture2D> mask;
+        bool facadeOnly{};
     };
     struct MaterialReadback
     {
@@ -73,8 +75,9 @@ class WindowMapping
         // Reuse a staging mask for independent views of the same exposed pixels.
         bool Matches(const Draw& draw) const;
     };
-    // Queue readback of the next captured mesh and its aperture.
-    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool canGenerateAperture);
+    // Queue readback of a wall mesh or a window mesh and its aperture.
+    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool canGenerateAperture,
+               bool facadeOnly);
     // Poll staged resources and extract the mesh's opening surfaces.
     bool Finish(RenderDevice& gpu);
     std::vector<Mesh> meshes;
@@ -83,7 +86,7 @@ class WindowMapping
     std::vector<MappedWindow> windows;
     std::weak_ptr<const Snapshot> snapshot;
     RE::FormID cell{}, host{};
-    std::vector<size_t> interior, exterior;
+    std::vector<size_t> interior, exterior, facades;
     Mat4 doorPortal{};
     HostVolume facadeVolume;
     std::optional<Vec3> entrance;

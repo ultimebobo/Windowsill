@@ -2,6 +2,7 @@
 #pragma once
 #include "windows/WindowAlignment.h"
 #include "windows/WindowArcAlignment.h"
+#include "windows/WindowFacadeRefinement.h"
 #include "windows/WindowNeighborhood.h"
 #include "geometry/HostGeometry.h"
 #include <optional>
@@ -86,7 +87,10 @@ enum class WindowPlacementMethod
 {
     Row,
     Curve,
-    Neighborhood
+    Neighborhood,
+    Projection,
+    Stack,
+    Corner
 };
 struct WindowPlacement
 {
@@ -96,6 +100,10 @@ struct WindowPlacement
     int interiorRow{-1}, exteriorRow{-1}, interiorFloor{}, exteriorFloor{};
     float cost{};
     WindowPlacementMethod method{WindowPlacementMethod::Row};
+    Vec3 facadeOffset{}; // World-space shift from the assigned opening to the rendered facade.
+    Vec3 slotOffset{}; // Center of this window's slot within a shared exterior opening.
+    float facadeClearance{}; // Trim in front of a supported wall, clipped without moving its anchor.
+    bool facadeSupported{true};
 };
 // Check that a surface has finite dimensions and an upright facing direction.
 inline bool ValidWindowSurface(const WindowSurface& surface)
@@ -1488,7 +1496,8 @@ inline void RefineWindowNeighborhoods(std::span<const WindowSurface> inside, std
 inline std::vector<WindowPlacement>
 AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurface> outside,
              const Mat4& doorPortal, const HostVolume& host = {}, std::optional<Vec3> entrance = {},
-             WindowMatchReport* output = nullptr, std::span<const FramedWindowCircle> framedCircles = {})
+             WindowMatchReport* output = nullptr, std::span<const FramedWindowCircle> framedCircles = {},
+             std::span<const std::uint32_t> exteriorOwners = {})
 {
     std::vector<WindowPlacement> placements(inside.size());
     Mat4 inverse{};
@@ -1575,16 +1584,25 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
                 continue;
             }
             auto& match = arcMatches[i * curvedTargets.size() + j];
-            match = AlignWindowArc(source, target.circle, outward, target.surfaces);
+            match = target.measured ? AlignPrincipalWindowArc(source, target.circle, outward, target.surfaces)
+                                    : AlignWindowArc(source, target.circle, outward, target.surfaces);
             if (match.paired < 3 || match.paired * 2 < source.openings.size())
             {
                 continue;
             }
             const auto delta = layoutA.Position(source.center, true) -
                                structuralLayout.Position(target.circle.center, true);
-            const float shift = std::sqrt(Distance2(source.center, target.circle.center));
-            circleCosts[i * circleColumns + j] = 4 * WindowDot(delta, delta) + match.cost +
-                .15f * std::abs(std::log(radiusRatio)) + .12f * std::min(2.f, shift / target.circle.radius);
+            const auto shift = target.circle.center - source.center;
+            // A door places the interior in world space. Distinguish similar
+            // drums by that local position, even when city walls enlarge the host bounds.
+            const float location = entrance
+                ? .85f * std::log1p(std::hypot(shift.x, shift.y) / (source.radius + target.circle.radius)) +
+                      .25f * std::log1p(std::abs(shift.z) / (source.height + target.circle.height))
+                : .12f * std::min(2.f, std::sqrt(WindowDot(shift, shift)) / target.circle.radius);
+            const float layoutWeight = entrance ? 1.5f : 4.f;
+            circleCosts[i * circleColumns + j] =
+                layoutWeight * WindowDot(delta, delta) + match.cost +
+                .15f * std::abs(std::log(radiusRatio)) + location;
         }
     }
     const auto circlePairs = AssignWindowCosts(circleCosts, circles.size(), curvedTargets.size(), 5);
@@ -1655,7 +1673,12 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
     {
         for (size_t j = 0; j < m; ++j)
         {
-            if (a[i].floor != b[j].floor || WindowDot(a[i].normal, b[j].normal) < .985f)
+            const float heightError = std::abs(a[i].center.z - b[j].center.z) / (a[i].height + b[j].height);
+            const bool sameFloor = a[i].floor == b[j].floor;
+            // Exterior dormers and split sills can add levels that have no
+            // interior counterpart. A nearby physical height remains eligible.
+            if ((!sameFloor && (!entrance || heightError > 1.f)) ||
+                WindowDot(a[i].normal, b[j].normal) < .985f)
             {
                 costs[i * columns + j] = 1e6f;
                 continue;
@@ -1678,7 +1701,9 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
                     std::min(2.f, std::hypot(x.x / radiusA - y.x / radiusB, x.y / radiusA - y.y / radiusB));
             }
             const auto delta = layoutA.Position(a[i].center) - layoutB.Position(b[j].center);
-            costs[i * columns + j] = shape + sequence.cost + 4 * WindowDot(delta, delta) + .1f * location;
+            const float heightCost = entrance ? .4f * std::min(3.f, heightError) + (sameFloor ? 0.f : .15f) : 0;
+            costs[i * columns + j] =
+                shape + sequence.cost + 4 * WindowDot(delta, delta) + .1f * location + heightCost;
         }
     }
     const auto baseCosts = costs;
@@ -1954,7 +1979,8 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
             }
             else
             {
-                const float angle = WindowAzimuth(outward[openingIndex].center, circle.center) + arc.rotation;
+                const float angle = FitWindowArcAngle(WindowAzimuth(outward[openingIndex].center, circle.center),
+                                                      arc.cut, arc.angularScale) + arc.rotation;
                 const Vec3 radial{std::cos(angle), std::sin(angle), 0};
                 destination.center = target.circle.center + Vec3{radial.x * target.circle.radius,
                                                                  radial.y * target.circle.radius, 0};
@@ -1979,6 +2005,18 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
         }
     }
     RefineWindowNeighborhoods(outward, exteriorGlass, structural, curvedExterior, report, scale, entrance, placements);
+    if (entrance)
+    {
+        RefineProjectedWindowViews(outward, exteriorGlass, inside, *entrance, structural, curvedExterior, report, scale,
+                                   placements);
+        RefineRegularWindowRuns(outward, exteriorGlass, structural, report, scale, placements);
+        if (exteriorOwners.size() == outside.size())
+        {
+            RefineWindowStackTops(raw, outward, exteriorGlass, exteriorOwners, report, scale, placements);
+            RefineAdjacentFacades(outward, exteriorGlass, exteriorOwners, report, scale, placements);
+        }
+    }
+    OrderWindowFacades(outward, exteriorGlass, report, scale, placements, entrance.has_value());
     if (output)
     {
         report.framedCircles.assign(framedCircles.begin(), framedCircles.end());

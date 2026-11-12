@@ -68,7 +68,11 @@
             <canvas class="overlay" aria-label="Select an interior opening in the scene"></canvas>
             <div id="inside-empty" class="canvas-message">Open a mapping capture to begin</div>
           </div>
-          <div id="inside-context" class="view-caption">Captured opening geometry</div>
+          <footer class="view-caption">
+            <span id="inside-context">Captured opening geometry</span>
+            <button id="interior-suggestion" type="button" aria-label="Load suggested interior scene"
+                    aria-describedby="inside-context" hidden>Load suggested scene</button>
+          </footer>
         </section>
         <section class="view-card" aria-labelledby="outside-heading">
           <header class="view-title"><h2 id="outside-heading"><span class="dot exterior"></span>Exterior</h2>
@@ -81,7 +85,11 @@
             <canvas class="overlay" aria-label="Pick an expected exterior opening or wall"></canvas>
             <div id="outside-empty" class="canvas-message">Exterior destinations appear here</div>
           </div>
-          <div id="outside-context" class="view-caption">Captured openings and shell outlines</div>
+          <footer class="view-caption">
+            <span id="outside-context">Captured openings and shell outlines</span>
+            <button id="exterior-suggestion" type="button" aria-label="Load suggested exterior scene"
+                    aria-describedby="outside-context" hidden>Load suggested scene</button>
+          </footer>
         </section>
       </div>
 

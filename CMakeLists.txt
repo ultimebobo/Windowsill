@@ -57,6 +57,12 @@ embed_hlsl(tools/TexturePreview.hlsl TexturePreviewSource.h texturePreviewSource
 add_library(WindowsillShaderSources INTERFACE)
 target_include_directories(WindowsillShaderSources INTERFACE "${generated_include_dir}")
 
+add_library(WindowsillFacadeRefinement STATIC
+  src/windows/WindowFacadeRefinement.cpp
+  src/windows/WindowFacadeRefinement.h
+)
+target_include_directories(WindowsillFacadeRefinement PRIVATE src)
+
 add_library(Windowsill SHARED
   src/config/Aperture.h
   src/config/Config.cpp
@@ -130,6 +136,7 @@ add_library(Windowsill SHARED
   src/windows/TextureAperture.hlsl
   src/windows/WindowAlignment.h
   src/windows/WindowCircles.h
+  src/windows/WindowFacadeClamp.h
   src/windows/WindowArcAlignment.h
   src/windows/WindowNeighborhood.h
   src/windows/WindowMapping.cpp
@@ -139,6 +146,7 @@ add_library(Windowsill SHARED
 get_target_property(windowsill_sources Windowsill SOURCES)
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES ${windowsill_sources})
 target_include_directories(Windowsill PRIVATE src "${DEPENDENCIES_ROOT}/include")
+target_link_libraries(Windowsill PRIVATE WindowsillFacadeRefinement)
 target_compile_definitions(Windowsill PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _UNICODE UNICODE)
 target_compile_options(Windowsill PRIVATE /Zc:preprocessor /permissive- /EHsc /W3 /wd4005 /wd4200 /wd4201 /wd4265 /wd4996)
 # Preserve optimized-release symbols for diagnosing future in-game crash dumps.
@@ -171,6 +179,7 @@ set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY 
 if(BUILD_TESTING)
   add_executable(WindowsillWindowAlignmentTests tests/WindowAlignmentTests.cpp)
   target_include_directories(WindowsillWindowAlignmentTests PRIVATE src)
+  target_link_libraries(WindowsillWindowAlignmentTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME individual_window_alignment COMMAND WindowsillWindowAlignmentTests)
   add_executable(WindowsillTextureLifetimeTests tests/RetainedTextureTests.cpp)
   target_include_directories(WindowsillTextureLifetimeTests PRIVATE src)
@@ -204,7 +213,8 @@ if(BUILD_TESTING)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
     target_precompile_headers(WindowsillComponentTests PRIVATE src/core/PCH.h)
-    target_link_libraries(WindowsillComponentTests PRIVATE WindowsillShaderSources CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
+    target_link_libraries(WindowsillComponentTests PRIVATE
+      WindowsillFacadeRefinement WindowsillShaderSources CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
     add_test(NAME capture_and_render_components COMMAND WindowsillComponentTests)
     add_executable(WindowsillGeometryTests tests/GeometryTests.cpp)
     target_include_directories(WindowsillGeometryTests PRIVATE src)
@@ -227,7 +237,7 @@ if(BUILD_TESTING)
   )
   target_include_directories(WindowsillShaderTests PRIVATE src)
   target_compile_definitions(WindowsillShaderTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-  target_link_libraries(WindowsillShaderTests PRIVATE WindowsillShaderSources d3d11 d3dcompiler)
+  target_link_libraries(WindowsillShaderTests PRIVATE WindowsillFacadeRefinement WindowsillShaderSources d3d11 d3dcompiler)
   add_test(NAME shader_render_and_occlusion COMMAND WindowsillShaderTests "${CMAKE_SOURCE_DIR}/config/Windowsill.apertures")
   add_executable(WindowsillTextureApertureTests tests/TextureApertureTests.cpp)
   target_include_directories(WindowsillTextureApertureTests PRIVATE src)

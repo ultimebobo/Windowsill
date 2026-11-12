@@ -1,5 +1,5 @@
 // Read Navmesh Generator geometry and find wall intersections in Skyrim coordinates.
-import {add, cross, dot, scale, subtract, unit} from './model.mjs';
+import {add, cross, dot, formId, scale, subtract, unit} from './model.mjs';
 
 const positionType = 5126;
 const indexTypes = new Map([[5121, Uint8Array], [5123, Uint16Array], [5125, Uint32Array]]);
@@ -81,6 +81,32 @@ export function readGeometry(bytes) {
   }
   if (!triangleCount) throw Error('The scene has no render, collision or terrain geometry.');
   return {meshes, triangleCount};
+}
+
+// Normalize export and capture model paths for comparison.
+function modelPath(path) {
+  return typeof path === 'string' ? path.toLowerCase().replaceAll('\\', '/').replace(/^meshes\//, '') : '';
+}
+
+// Require a captured window reference and model at the expected Skyrim coordinates.
+export function hasSceneAnchor(geometry, surfaces) {
+  const meshesByOwner = new Map();
+  for (const mesh of geometry.meshes) {
+    const reference = mesh.provenance?.formId;
+    if (typeof reference !== 'string') continue;
+    const owner = reference.toUpperCase();
+    if (!meshesByOwner.has(owner)) meshesByOwner.set(owner, []);
+    meshesByOwner.get(owner).push(mesh);
+  }
+  const tolerance = 8; // Allow small differences between export and render bounds.
+  return surfaces.some(surface => {
+    const model = modelPath(surface.model);
+    if (!model || !Number.isInteger(surface.owner)) return false;
+    return meshesByOwner.get(formId(surface.owner))?.some(mesh =>
+      model === modelPath(mesh.provenance.model) &&
+      surface.center.every((value, axis) => value >= mesh.low[axis] - tolerance &&
+                                            value <= mesh.high[axis] + tolerance));
+  });
 }
 
 // Reject mesh bounds that a picking ray cannot intersect.

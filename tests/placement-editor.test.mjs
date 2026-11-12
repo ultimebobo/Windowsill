@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {
   evaluateLabels, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings
 } from '../tools/placement-editor/model.mjs';
-import {pickGeometry, readGeometry} from '../tools/placement-editor/geometry.mjs';
+import {hasSceneAnchor, pickGeometry, readGeometry} from '../tools/placement-editor/geometry.mjs';
 import {compactScene} from '../tools/placement-scene.mjs';
 
 // Produce two pieces of one opening and two competing exterior windows.
@@ -142,4 +142,15 @@ test('compact scene retains architecture and supports a wall pick in unshifted S
   assert.deepEqual(hit.center, [100, 5, 6]);
   assert.deepEqual(hit.normal, [1, 0, 0]);
   assert.equal(pickGeometry(geometry, [200, 5, 6], [-1, 0, 0], z => z < 0), null);
+});
+
+test('an earlier scene needs a captured reference with the same model at the same location', () => {
+  const geometry = {meshes: [
+    {provenance: {formId: '00000002', model: 'Custom/Wall.nif'}, low: [100, 0, 0], high: [100, 20, 30]}
+  ]};
+  const surface = {owner: 2, model: 'Meshes\\custom\\wall.nif', center: [101, 10, 15]};
+  assert.equal(hasSceneAnchor(geometry, [surface]), true);
+  assert.equal(hasSceneAnchor(geometry, [{...surface, owner: 3}]), false);
+  assert.equal(hasSceneAnchor(geometry, [{...surface, model: 'Custom/OtherWall.nif'}]), false);
+  assert.equal(hasSceneAnchor(geometry, [{...surface, center: [150, 10, 15]}]), false);
 });
