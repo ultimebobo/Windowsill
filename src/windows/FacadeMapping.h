@@ -7,6 +7,7 @@
 #include "geometry/HostGeometry.h"
 #include <optional>
 #include <set>
+#include <string>
 
 namespace ws
 {
@@ -90,7 +91,13 @@ enum class WindowPlacementMethod
     Neighborhood,
     Projection,
     Stack,
-    Corner
+    Corner,
+    Entrance
+};
+struct MappingSource
+{
+    std::uint32_t owner{};
+    std::string model, shape, texture;
 };
 struct WindowPlacement
 {
@@ -104,6 +111,7 @@ struct WindowPlacement
     Vec3 slotOffset{}; // Center of this window's slot within a shared exterior opening.
     float facadeClearance{}; // Trim in front of a supported wall, clipped without moving its anchor.
     bool facadeSupported{true};
+    bool registeredFacade{}; // Keep the measured slot or inferred bay fixed during facade fitting.
 };
 // Check that a surface has finite dimensions and an upright facing direction.
 inline bool ValidWindowSurface(const WindowSurface& surface)
@@ -153,7 +161,9 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
             const float horizontal =
                 std::abs(WindowDot(a.center - b.center, right)) - (a.width + b.width) * .5f;
             const float vertical = std::abs(a.center.z - b.center.z) - (a.height + b.height) * .5f;
-            const float horizontalGap = std::min(24 * scale, .5f * std::min(a.width, b.width));
+            // Allow a narrow leading bar between glass pieces. Wider piers
+            // can separate complete bays even when their planes nearly agree.
+            const float horizontalGap = std::min(24 * scale, .2f * std::min(a.width, b.width));
             const float verticalGap = std::min(24 * scale, .1f * std::min(a.height, b.height));
             if (horizontal <= horizontalGap && vertical <= verticalGap)
             {
@@ -239,6 +249,22 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
 inline float WindowOpeningScale(const WindowSurface& inside, const WindowSurface& outside)
 {
     return std::max(inside.width / outside.width, inside.height / outside.height);
+}
+
+struct WindowApertureSlot
+{
+    float scale;
+    Vec3 offset;
+};
+
+// Divide one exterior aperture into equal slots in signed facade order.
+inline WindowApertureSlot SharedWindowSlot(const WindowSurface& inside, const WindowSurface& outside,
+                                           size_t position, size_t count)
+{
+    const float width = outside.width / static_cast<float>(count);
+    const float shift = (static_cast<float>(position) + .5f) * width - .5f * outside.width;
+    return {std::max(inside.width / (.94f * width), inside.height / outside.height),
+            {-shift * outside.normal.y, shift * outside.normal.x, 0}};
 }
 // Return the middle sample, or a neutral scale when no samples exist.
 inline float WindowMedian(std::vector<float> values)
@@ -1160,7 +1186,8 @@ inline std::vector<WindowView> CurrentWindowViews(const WindowMatchReport& repor
         {
             for (size_t j = 0; j < report.exteriorOpenings.size(); ++j)
             {
-                if (report.exteriorOpenings[j].pieces.front() == static_cast<size_t>(current.exterior))
+                const auto& pieces = report.exteriorOpenings[j].pieces;
+                if (std::find(pieces.begin(), pieces.end(), static_cast<size_t>(current.exterior)) != pieces.end())
                 {
                     view.target = static_cast<int>(j);
                     break;
@@ -2013,10 +2040,28 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
         if (exteriorOwners.size() == outside.size())
         {
             RefineWindowStackTops(raw, outward, exteriorGlass, exteriorOwners, report, scale, placements);
-            RefineAdjacentFacades(outward, exteriorGlass, exteriorOwners, report, scale, placements);
         }
     }
     OrderWindowFacades(outward, exteriorGlass, report, scale, placements, entrance.has_value());
+    if (entrance)
+    {
+        const auto owners = exteriorOwners.size() == outside.size() ? exteriorOwners
+                                                                     : std::span<const std::uint32_t>{};
+        RefineFacadeTopology(outward, exteriorGlass, owners, *entrance, report, scale,
+                             circles.empty() && glazed.empty(), placements);
+    }
+    // Keep the entrance transform for windows with no usable exterior anchor.
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        auto& placement = placements[i];
+        if (!placement.valid && ValidWindowSurface(inside[i]))
+        {
+            placement.portal = doorPortal;
+            placement.valid = placement.estimated = true;
+            placement.facadeSupported = false;
+            placement.method = WindowPlacementMethod::Entrance;
+        }
+    }
     if (output)
     {
         report.framedCircles.assign(framedCircles.begin(), framedCircles.end());

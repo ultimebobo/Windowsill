@@ -59,7 +59,9 @@ void ShaderFixture::CreateShadersAndLayout()
         {"ShadowTransition", offsetof(Params, shadowTransition)},
         {"ExteriorDepthParams", offsetof(Params, exteriorDepth)},
         {"ExteriorClipPlane", offsetof(Params, exteriorClipPlane)},
-        {"DepthJitter", offsetof(Params, depthJitter)}};
+        {"DepthJitter", offsetof(Params, depthJitter)},
+        {"ApertureCenter", offsetof(Params, apertureCenter)},
+        {"ApertureRight", offsetof(Params, apertureRight)}};
     for (auto [name, offset] : offsets)
     {
         D3D11_SHADER_VARIABLE_DESC d{};

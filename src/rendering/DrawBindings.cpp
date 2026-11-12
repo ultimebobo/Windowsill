@@ -39,7 +39,7 @@ bool DrawBindings::Bind(const Draw& draw)
     if (draw.autoAperture)
     {
         const auto found = FindAutomaticAperture(draw);
-        // Pending/failed masks keep the original window. Never clear a whole mesh.
+        // Mapping supplies bounded geometry coverage when this mask is unavailable.
         if (!found || !*found)
         {
             return false;
@@ -105,11 +105,11 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
                   [&](const auto& item)
                   {
                       return std::none_of(panes.begin(), panes.end(), [&](const Draw& pane)
-                                          { return pane.autoAperture && item.Matches(pane); });
+                                          { return pane.autoAperture && pane.hasUV && item.Matches(pane); });
                   });
     for (const auto& pane : panes)
     {
-        if (pane.autoAperture && !FindAutomaticAperture(pane))
+        if (pane.autoAperture && pane.hasUV && !FindAutomaticAperture(pane))
         {
             TextureMask item{pane.diffuse, pane.normal, {}, pane.diffuseSRGB};
             const auto hr =
@@ -117,7 +117,7 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
                                     pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask);
             if (FAILED(hr))
             {
-                spdlog::warn("Texture aperture retained original window: {} ({:08X})", pane.texture,
+                spdlog::warn("Texture aperture generation failed: {} ({:08X})", pane.texture,
                              static_cast<unsigned>(hr));
             }
             else if (settings.diagnostics)

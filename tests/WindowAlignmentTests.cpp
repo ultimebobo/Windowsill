@@ -335,7 +335,17 @@ void CheckExposedFacadeAndFallback()
     invalid[0].center.x = std::numeric_limits<float>::quiet_NaN();
     Require(!AlignWindows(invalid, outside, identity, host)[0].valid,
             "invalid surface created a render portal");
-    Require(!AlignWindows(inside, {}, identity)[0].valid, "missing facade data invented an exterior");
+    const auto entrance = ExteriorToInterior({200, 300, 0}, .5f, {1000, 500, 40}, 1, 0, 2);
+    const auto entranceViews = AlignWindows(inside, {}, entrance);
+    for (size_t i = 0; i < inside.size(); ++i)
+    {
+        const auto& view = entranceViews[i];
+        Require(view.valid && view.estimated && !view.matched && !view.facadeSupported &&
+                    view.method == WindowPlacementMethod::Entrance,
+                "missing facade data dropped an eligible window");
+        Equal(Transform(view.portal, {1000, 500, 40}), Transform(entrance, {1000, 500, 40}));
+        Equal(TransformDirection(view.portal, {1, 0, 0}), TransformDirection(entrance, {1, 0, 0}));
+    }
 }
 // Preserve the entrance-relative sill height when estimating a placement.
 void CheckEntranceFallbackSill()
@@ -392,6 +402,14 @@ void CheckOpeningPiecesAndConnectedShells()
     Require(paired[0].matched && paired[1].matched &&
                 std::memcmp(&paired[0].portal, &paired[1].portal, sizeof(Mat4)) == 0,
             "glass sections of one physical opening received inconsistent portals");
+
+    // Adjacent cupola bays can have nearly parallel faces and a shallow setback.
+    const std::vector<WindowSurface> cupola{{{0, 0, 100}, {0, 1, 0}, 81, 182, 0, {}},
+                                            {{102, 1, 100}, {.007f, .9999755f, 0}, 81, 182, 0, {}}};
+    const auto bays = WindowOpenings(cupola);
+    Require(bays.size() == 2 && bays[0].pieces == std::vector<size_t>{0} &&
+                bays[1].pieces == std::vector<size_t>{1},
+            "a pier between neighboring cupola windows was treated as leading");
     struct Shell
     {
         unsigned owner;
@@ -1038,9 +1056,10 @@ void CheckSharedCornerSlots()
     placements.back().method = WindowPlacementMethod::Projection;
     const std::array<std::uint32_t, 2> owners{1, 1};
     RefineAdjacentFacades(projected, outside, owners, report, 1, placements);
-    const std::vector<Vec3> wall{{900, 100, 0}, {900, 500, 0}, {900, 500, 600}, {900, 100, 600}};
-    const std::array<std::uint16_t, 6> indices{0, 1, 2, 0, 2, 3};
-    const auto triangles = ReadFacadeTriangles(wall, indices, std::array{IndexRange{0, 6}});
+    const std::vector<Vec3> wall{{900, 100, 0},   {900, 500, 0},   {900, 500, 600}, {900, 100, 600},
+                                 {920, 200, 350}, {920, 248, 350}, {920, 248, 450}, {920, 200, 450}};
+    const std::array<std::uint16_t, 12> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    const auto triangles = ReadFacadeTriangles(wall, indices, std::array{IndexRange{0, 12}});
     const std::array meshes{std::span<const FacadeTriangle>(triangles)};
     ClampWindowFacades(report, placements, meshes);
     for (size_t i = 0; i < 2; ++i)
@@ -1052,6 +1071,8 @@ void CheckSharedCornerSlots()
         Equal(Transform(inverse, inside[i].center), {900, i == 0 ? 225.f : 275.f, 400});
         Require(std::abs(TransformDirection(inverse, {0, 100, 0}).y) < 50,
                 "a shared view extends outside its slot");
+        Require(std::abs(placements[i].facadeClearance - (i == 0 ? 20.f : 0.f)) < .01f,
+                "uneven trim moved the shared anchor or was omitted from the clip plane");
     }
 }
 
@@ -1061,7 +1082,7 @@ void CheckFacadeClamp()
     const std::vector<Vec3> positions{{-100, 60, 0},  {100, 60, 0},  {100, 60, 300},  {-100, 60, 300},
                                       {14, 85, 145},  {18, 85, 145}, {18, 85, 155},   {14, 85, 155},
                                       {-100, 200, 0}, {100, 200, 0}, {100, 200, 300}, {-100, 200, 300}};
-    const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11};
+    const std::vector<std::uint16_t> indices{0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11};
     // The final face is outside the retained ranges and must not affect the clamp.
     const std::array ranges{IndexRange{0, 12}};
     const auto walls = ReadFacadeTriangles(positions, indices, ranges);
@@ -1116,6 +1137,25 @@ void CheckFacadeClamp()
     Equal(TransformDirection(estimated, facing), facing);
     Require(std::abs(placements.front().facadeClearance - 25.f) < .01f,
             "foreground trim moved the supported anchor or was not clipped");
+
+    // The same wall must not support a view aimed into its back side.
+    report.interiorRows.front().normal = {0, -1, 0};
+    placements.fill({UprightWindowPortal(source.center, {0, 60, 150}, facing, {0, -1, 0}, 1),
+                     -1, true, false, true});
+    ClampWindowFacades(report, placements, solidMeshes);
+    Require(!placements[0].valid && !placements[1].valid, "a back-facing wall received a rendered view");
+
+    placements.fill({UprightWindowPortal(source.center, {0, 240, 150}, facing, {0, -1, 0}, 1),
+                     -1, true, false, true});
+    ClampWindowFacades(report, placements, solidMeshes);
+    Require(placements[0].valid && !placements[0].facadeSupported,
+            "a distant wall was mistaken for the back of the estimated opening");
+
+    report.exteriorOpenings.front().surface.normal = facing;
+    placements.fill({UprightWindowPortal(source.center, destination.center, facing, {0, -1, 0}, 1),
+                     0, true, true});
+    ClampWindowFacades(report, placements, {});
+    Require(!placements[0].valid && !placements[1].valid, "a measured opening rendered inward");
 }
 
 // Exercise the cropped frustum used to render each window's scene.

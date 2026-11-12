@@ -142,7 +142,7 @@ test('SKSE metadata reader checks the real Release DLL without executing it', ()
   const metadata =
       readSKSEMetadata(fs.readFileSync(path.join(projectRoot, 'build/bin/Release/Windowsill.dll')));
   assert.equal(metadata.name, 'Windowsill');
-  assert.equal(metadata.version, '0.2.45.0');
+  assert.equal(metadata.version, '0.2.46.0');
   assert.equal(metadata.addressLibraryV5, true);
   assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
 });

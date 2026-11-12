@@ -1,6 +1,6 @@
 # Build the SKSE plugin, native tests, and optional offline DDS helper.
 cmake_minimum_required(VERSION 3.25)
-project(Windowsill VERSION 0.2.45 LANGUAGES CXX)
+project(Windowsill VERSION 0.2.46 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
@@ -58,8 +58,12 @@ add_library(WindowsillShaderSources INTERFACE)
 target_include_directories(WindowsillShaderSources INTERFACE "${generated_include_dir}")
 
 add_library(WindowsillFacadeRefinement STATIC
+  src/windows/WindowFacadePlacement.h
   src/windows/WindowFacadeRefinement.cpp
   src/windows/WindowFacadeRefinement.h
+  src/windows/WindowFacadeTopology.cpp
+  src/windows/WindowPlacementRules.cpp
+  src/windows/WindowPlacementRules.h
 )
 target_include_directories(WindowsillFacadeRefinement PRIVATE src)
 
@@ -183,6 +187,10 @@ if(BUILD_TESTING)
   target_include_directories(WindowsillWindowAlignmentTests PRIVATE src)
   target_link_libraries(WindowsillWindowAlignmentTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME individual_window_alignment COMMAND WindowsillWindowAlignmentTests)
+  add_executable(WindowsillReviewedPlacementTests tests/ReviewedPlacementTests.cpp tests/fixtures/ReviewedPlacementCaptures.h)
+  target_include_directories(WindowsillReviewedPlacementTests PRIVATE src)
+  target_link_libraries(WindowsillReviewedPlacementTests PRIVATE WindowsillFacadeRefinement)
+  add_test(NAME reviewed_window_placements COMMAND WindowsillReviewedPlacementTests)
   add_executable(WindowsillTextureLifetimeTests tests/RetainedTextureTests.cpp)
   target_include_directories(WindowsillTextureLifetimeTests PRIVATE src)
   target_compile_definitions(WindowsillTextureLifetimeTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -8,11 +8,6 @@
 
 namespace ws
 {
-struct MappingSource
-{
-    std::uint32_t owner{};
-    std::string model, shape, texture;
-};
 struct MappingShell
 {
     std::uint32_t owner{};
@@ -127,6 +122,8 @@ inline const char* MappingPlacementMethod(WindowPlacementMethod method)
         return "stack";
     case WindowPlacementMethod::Corner:
         return "corner";
+    case WindowPlacementMethod::Entrance:
+        return "entrance";
     default:
         return "row";
     }
@@ -143,7 +140,7 @@ inline void WriteMappingSnapshot(
 {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v7\",\"cell\":" << cell << ",\"host\":" << host
+    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v8\",\"cell\":" << cell << ",\"host\":" << host
         << ",\"doorPortal\":";
     MappingMatrix(out, door);
     out << ",\"hostVolume\":{\"valid\":" << (volume.valid ? "true" : "false") << ",\"worldToBox\":";

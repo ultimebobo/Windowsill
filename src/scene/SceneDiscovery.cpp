@@ -278,8 +278,10 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                         {
                             draw->model = model;
                             ApplyWindowSelection(*draw, selected, settings);
-                            if (!draw->hasUV || (!draw->autoAperture && !settings.legacyTextureMask &&
-                                                 draw->aperture == UINT_MAX))
+                            const bool glassOnly = draw->aperture < settings.apertures.size() &&
+                                                   settings.apertures[draw->aperture].glassOnly;
+                            if ((!draw->hasUV && !draw->autoAperture && !glassOnly) ||
+                                (!draw->autoAperture && !settings.legacyTextureMask && draw->aperture == UINT_MAX))
                             {
                                 ++unprofiled;
                                 if (changed || settings.diagnostics)

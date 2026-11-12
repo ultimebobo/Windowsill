@@ -38,4 +38,10 @@ void RefineAdjacentFacades(std::span<const WindowSurface> inside, std::span<cons
 void OrderWindowFacades(std::span<const WindowSurface> inside, std::span<const WindowSurface> outside,
                         const WindowMatchReport& report, float scale,
                         std::vector<WindowPlacement>& placements, bool shareTrackCoordinates = false);
+
+// Reconcile flat facades using doorway, corner, band, and stack geometry.
+void RefineFacadeTopology(std::span<const WindowSurface> inside, std::span<const WindowSurface> outside,
+                          std::span<const std::uint32_t> exteriorOwners, Vec3 entrance,
+                          const WindowMatchReport& report, float scale, bool allowParallelBands,
+                          std::vector<WindowPlacement>& placements);
 } // namespace ws

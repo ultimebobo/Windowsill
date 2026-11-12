@@ -263,6 +263,8 @@ struct alignas(16) RenderParams
     Float4 depthJitter{};   // depth UV offset and active depth width/height (zero uses the full texture)
     Float4 particleShape{}, particleMotion{}, particleAtlas{}, particleVolume{}, particleVelocity{},
         particleCenter{};
+    Float4 apertureCenter{}; // Room-space center and estimated aperture half height.
+    Float4 apertureRight{};  // Room-space tangent and estimated aperture half width.
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

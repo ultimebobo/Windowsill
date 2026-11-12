@@ -154,7 +154,7 @@ inline std::vector<FacadeInterval> SupportedFacadeSlice(std::span<const FacadeTr
     for (const auto* wall : nearby)
     {
         if (wall->low.z > center.z + .01f || wall->high.z < center.z - .01f ||
-            std::abs(WindowDot(wall->normal, plane.normal)) < .985f ||
+            WindowDot(wall->normal, plane.normal) < .985f ||
             std::abs(WindowDot(wall->first - plane.first, plane.normal)) > 3 ||
             std::abs(WindowDot(wall->second - plane.first, plane.normal)) > 3 ||
             std::abs(WindowDot(wall->third - plane.first, plane.normal)) > 3)
@@ -229,23 +229,23 @@ inline std::optional<Vec3> FitFacadePatch(std::span<const FacadeTriangle* const>
 
 // Find a broad, nearly parallel wall near an estimate; isolated ledges cannot anchor a pane.
 inline std::optional<Vec3> NearestSupportedFacade(Vec3 center, Vec3 outward, float width, float height,
-                                                  FacadeMeshes meshes, FacadeInterval allowed)
+                                                  FacadeMeshes meshes, FacadeInterval allowed,
+                                                  float maximumReach = INFINITY)
 {
     struct Candidate
     {
         const FacadeTriangle* wall;
         float lowerBound;
     };
-    const float reach = std::clamp(4 * std::max(width, height), 192.f, 768.f);
+    const float reach = std::min(maximumReach, std::clamp(4 * std::max(width, height), 192.f, 768.f));
     std::vector<Candidate> candidates;
     std::vector<const FacadeTriangle*> nearby;
     for (const auto mesh : meshes)
     {
         for (const auto& wall : mesh)
         {
-            // Some meshes reverse their triangle winding. Use the projected
-            // exterior direction for the sign, and reject oblique faces.
-            if (std::abs(WindowDot(wall.normal, outward)) < .965f)
+            // The supporting face must point out along the view.
+            if (WindowDot(wall.normal, outward) < .965f)
             {
                 continue;
             }
@@ -287,7 +287,7 @@ inline std::optional<Vec3> NearestSupportedFacade(Vec3 center, Vec3 outward, flo
                             [&](const Trial& trial)
                             {
                                 return std::abs(trial.elevation - elevation) < 1.f &&
-                                       std::abs(WindowDot(trial.wall->normal, wall.normal)) > .998f &&
+                                       WindowDot(trial.wall->normal, wall.normal) > .998f &&
                                        std::abs(WindowDot(wall.first - trial.wall->first,
                                                           trial.wall->normal)) < 2.f;
                             }))
@@ -373,10 +373,6 @@ inline std::optional<Vec3> WindowFacadeOffset(Vec3 center, Vec3 outward, float w
 inline void ClampWindowFacades(const WindowMatchReport& report, std::span<WindowPlacement> placements,
                                FacadeMeshes meshes, FacadeMeshes preferred = {})
 {
-    if (meshes.empty())
-    {
-        return;
-    }
     const auto views = CurrentWindowViews(report, placements);
     std::vector<Vec3> outward(views.size());
     std::vector<FacadeInterval> orderLimits(views.size());
@@ -418,8 +414,33 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
         }
         const auto& opening = report.interiorOpenings[i];
         auto placement = placements[opening.pieces.front()];
-        auto normal = view.normal;
+        const float width = opening.surface.width / view.scale, height = opening.surface.height / view.scale;
         bool measured = view.target >= 0;
+        if (measured && WindowDot(view.normal, report.exteriorOpenings[view.target].surface.normal) < .965f)
+        {
+            for (const auto piece : opening.pieces)
+            {
+                placements[piece].valid = false;
+            }
+            continue;
+        }
+        if (placement.registeredFacade)
+        {
+            // The opening is interpolated on a measured facade. Keep its registration and clip forward trim.
+            placement.facadeClearance =
+                WindowDot(WindowFacadeClearance(origin(i), view.normal, width, height, meshes), view.normal);
+            for (const auto piece : opening.pieces)
+            {
+                placements[piece] = placement;
+            }
+            continue;
+        }
+        auto portal = placement.portal;
+        auto normal = view.normal;
+        if (meshes.empty())
+        {
+            continue;
+        }
         if (!measured && WindowDot(outward[i], outward[i]) > .5f)
         {
             // Two views of the same thin opening may already share its measured
@@ -445,14 +466,27 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
             {
                 normal = outward[i];
                 const auto& surface = opening.surface;
-                placement.portal =
-                    UprightWindowPortal(surface.center, view.center,
-                                        {-surface.normal.x, -surface.normal.y, 0}, normal, view.scale);
+                portal = UprightWindowPortal(surface.center, view.center,
+                                             {-surface.normal.x, -surface.normal.y, 0}, normal, view.scale);
             }
         }
-        const float width = opening.surface.width / view.scale, height = opening.surface.height / view.scale;
         const auto offset =
             WindowFacadeOffset(origin(i), normal, width, height, measured, meshes, preferred, orderLimits[i]);
+        if (offset)
+        {
+            placement.portal = portal;
+        }
+        else if (!measured)
+        {
+            // Only a back face near this anchor can contradict it. A wall across a courtyard cannot.
+            const float reach = std::max(16.f, .5f * std::min(width, height));
+            const Vec3 reverse{-normal.x, -normal.y, 0};
+            if (WindowDot(normal, view.normal) < 0 ||
+                NearestSupportedFacade(origin(i), reverse, width, height, meshes, {}, reach))
+            {
+                placement.valid = false;
+            }
+        }
         placement.facadeSupported = offset.has_value();
         placement.facadeOffset = placement.slotOffset + offset.value_or(Vec3{});
         placement.facadeClearance =

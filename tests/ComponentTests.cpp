@@ -772,7 +772,8 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     Config settings;
     DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
-    const auto make = [&](Vec3 center, unsigned owner, bool glass)
+    // Create a pane and, when requested, a perpendicular return using opaque atlas UVs.
+    const auto make = [&](Vec3 center, unsigned owner, bool glass, bool hasReturn = false)
     {
         auto draw = MakeWindow(*gpu.device.Get(), center, owner, owner == 10);
         struct Vertex
@@ -783,13 +784,26 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
         const Vertex vertices[]{{{-50, 0, -100}, {0x3400, 0x3400}},
                                 {{50, 0, -100}, {0x3a00, 0x3400}},
                                 {{50, 0, 100}, {0x3a00, 0x3a00}},
-                                {{-50, 0, 100}, {0x3400, 0x3a00}}};
+                                {{-50, 0, 100}, {0x3400, 0x3a00}},
+                                {{50, 0, -100}, {}}, {{50, 20, -100}, {}},
+                                {{50, 20, 100}, {}}, {{50, 0, 100}, {}}};
         D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = sizeof(vertices);
+        desc.ByteWidth = sizeof(Vertex) * (hasReturn ? 8 : 4);
         desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         D3D11_SUBRESOURCE_DATA data{vertices, 0, 0};
         draw.vertices.Reset();
         RequireD3D(gpu.device->CreateBuffer(&desc, &data, &draw.vertices));
+        if (hasReturn)
+        {
+            const std::uint16_t indices[]{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+            desc.ByteWidth = sizeof(indices);
+            desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+            data.pSysMem = indices;
+            draw.indices.Reset();
+            RequireD3D(gpu.device->CreateBuffer(&desc, &data, &draw.indices));
+            draw.count = static_cast<unsigned>(std::size(indices));
+            draw.ranges = {{0, draw.count}};
+        }
         draw.stride = sizeof(Vertex);
         draw.uvOffset = 12;
         draw.hasUV = true;
@@ -821,7 +835,7 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     // The nearest material surface is opaque. A valid but slightly farther
     // window must win using the generated mask's asynchronous readback.
     snapshot->geometry = {make({1000, 100, 200}, 10, true), make({801, 120, 220}, 10, false)};
-    frame.panes = {make({800, 120, 220}, 20, true)};
+    frame.panes = {make({800, 120, 220}, 20, true, true)};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
@@ -831,7 +845,7 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     const auto& windows = mapping.Update(frame, gpu, bindings);
     Require(windows.size() == 1 &&
                 Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
-            "automatic aperture readback matched opaque trim or failed to locate glass");
+            "automatic aperture readback matched opaque trim, promoted a return, or failed to locate glass");
     auto& pane = frame.panes[0];
     ComPtr<ID3D11Resource> resource;
     pane.diffuse->GetResource(&resource);
@@ -843,9 +857,36 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     const auto& refreshed = mapping.Update(frame, gpu, bindings);
     Require(refreshed.size() == 1 && refreshed[0].pane.diffuse == replacement,
             "independent SRV refresh left the mapped pane bound to an expired aperture-cache key");
+    pane = make({800, 120, 220}, 20, false);
     pane.diffuse = snapshot->geometry[1].diffuse;
     Require(mapping.Update(frame, gpu, bindings).empty(),
             "Same-name replacement kept the previous texture's window mapping");
+    const auto fallbackDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < fallbackDeadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& fallback = mapping.Update(frame, gpu, bindings);
+    Require(fallback.size() == 1 && !fallback[0].pane.autoAperture &&
+                fallback[0].apertureRight.w == 37.5f && fallback[0].apertureCenter.w == 75.f,
+            "window with an empty automatic mask did not receive an inset geometry aperture");
+
+    auto wall = MakeWindow(*gpu.device.Get(), {100000, 100, 200}, 10, true);
+    wall.windowCandidate = false;
+    wall.structure = true;
+    snapshot->geometry = {std::move(wall)};
+    frame.portal.m[0][3] = -100;
+    const auto wallDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < wallDeadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& unsupported = mapping.Update(frame, gpu, bindings);
+    Require(unsupported.size() == 1 && unsupported[0].estimated && unsupported[0].inferred &&
+                Distance2(Transform(unsupported[0].portal, {900, 120, 220}), {800, 120, 220}) < .01f,
+            "missing facade support discarded the entrance-based view");
     mapping.Reset();
     gpu.context->ClearState();
 }

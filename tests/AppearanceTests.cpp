@@ -418,6 +418,27 @@ void CheckShippedProfiles(const char* profilePath)
     }
 }
 
+// Verify the Riton atlas matches by contents and keeps cupola stone and leading opaque.
+void CheckRitonSolitudeProfile(const char* profilePath)
+{
+    std::ifstream input(profilePath);
+    const auto profiles = ReadApertures(input);
+    const auto digest = ReadTextureDigest("d73030fa1cbba73c9286716514db5b132a85457bee11c7bc1ae631df7f1bc7fa");
+    const auto selected = SelectWindow(profiles, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds", digest,
+                                       "architecture/solitude/sbluepalace.nif", "sbluepalaceroofmeshwindows",
+                                       {"window"}, {});
+    Require(selected.candidate && selected.aperture < profiles.size() &&
+                !UseTextureAperture(profiles, selected.aperture, 1),
+            "Riton Solitude did not use its verified glass mask");
+    const auto& profile = profiles[selected.aperture];
+    Require(profile.diffuseBytes == 5592580 && profile.Contains(280.f / 1024, 835.f / 1024) &&
+                profile.Contains(535.f / 1024, 175.f / 1024) && profile.Contains(791.f / 1024, 369.f / 1024),
+            "Riton Solitude mask lost cupola, upper or rose glazing");
+    Require(!profile.Contains(10.f / 1024, 260.f / 1024) && !profile.Contains(240.f / 1024, 830.f / 1024) &&
+                !profile.Contains(374.f / 1024, 890.f / 1024),
+            "Riton Solitude mask opened a stone return, surround or lead line");
+}
+
 // Verify non-square masks and suppression of a verified fake window.
 void CheckPixelMasks()
 {
@@ -457,5 +478,6 @@ int main(int argc, char** argv)
                        {
                            Require(argc == 2, "Expected shipped profile path");
                            CheckShippedProfiles(argv[1]);
+                           CheckRitonSolitudeProfile(argv[1]);
                        }}});
 }

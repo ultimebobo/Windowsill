@@ -20,6 +20,7 @@ struct WindowSurface
     float width{}, height{}, radius{};
     std::vector<IndexRange> ranges;
     float frontDepth{};
+    bool estimatedAperture{};
 };
 // Project a vector onto an axis.
 inline float WindowDot(Vec3 a, Vec3 b)

@@ -121,6 +121,8 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
         state.portal = window.portal;
         state.params.exteriorClipPlane = WindowExteriorClipPlane(
             state.portal, window.pane.center, window.roomNormal, window.exteriorClearance);
+        state.params.apertureCenter = window.apertureCenter;
+        state.params.apertureRight = window.apertureRight;
         // Shadows are built once in the common door coordinate system. Sample
         // that same exterior light-space from each independently mapped view.
         if (!AlignWindowParameters(state.params, packet->portal, state.portal))
@@ -289,7 +291,7 @@ void RenderPipeline::BindPipeline(const FrameState& state)
     auto* shadowSampling = gpu.shadowSampler.Get();
     gpu.context->PSSetSamplers(4, 1, &shadowSampling);
 }
-// Rasterize verified glass for the precipitation pass.
+// Rasterize glass coverage for the precipitation pass.
 void RenderPipeline::RenderWeatherAperture(FrameState& state)
 {
     const float noOpening[4]{};
@@ -301,8 +303,9 @@ void RenderPipeline::RenderWeatherAperture(FrameState& state)
     gpu.context->PSSetShader(gpu.entryPS.Get(), nullptr, 0);
     for (const auto* pane : state.visiblePanes)
     {
-        if ((pane->autoAperture || pane->aperture < settings.apertures.size()) &&
-            bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed))
+        const bool hasAperture =
+            pane->autoAperture || pane->aperture < settings.apertures.size() || state.params.apertureRight.w > 0;
+        if (hasAperture && bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed))
         {
             bindings.DrawRanges(*pane);
         }

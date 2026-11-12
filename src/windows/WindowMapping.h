@@ -15,6 +15,7 @@ struct MappedWindow
     bool estimated{};
     Vec3 roomNormal{};
     float exteriorClearance{};
+    Float4 apertureCenter{}, apertureRight{};
 };
 // Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
@@ -95,6 +96,6 @@ class WindowMapping
     WindowMatchReport matchReport;
     bool dirty{}, mappingDirty{true};
     const Config& settings;
-    std::array<size_t, 5> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
+    std::array<size_t, 6> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 };
 } // namespace ws

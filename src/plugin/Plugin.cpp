@@ -5,7 +5,7 @@
 #include "rendering/SceneRenderHook.h"
 
 SKSEPluginInfo(
-    .Version = {0, 2, 45, 0},
+    .Version = {0, 2, 46, 0},
     .Name = "Windowsill"sv,
     .Author = "Windowsill contributors"sv,
     // CommonLibSSE-NG selects engine layouts for each runtime. Declaring this Dependent
@@ -98,7 +98,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
         spdlog::flush_on(spdlog::level::info);
     }
     const auto version = skse->RuntimeVersion();
-    spdlog::info("Windowsill 0.2.45 experimental; runtime {}", version.string());
+    spdlog::info("Windowsill 0.2.46 experimental; runtime {}", version.string());
     const std::array supported{REL::Version{1, 5, 97, 0}, REL::Version{1, 6, 640, 0}, REL::Version{1, 6, 659, 0},
                                REL::Version{1, 6, 1170, 0}, REL::Version{1, 6, 1179, 0}, REL::Version{1, 7, 99, 0},
                                REL::Version{1, 7, 104, 0}};

@@ -4,6 +4,7 @@
 #include "rendering/RetainedTexture.h"
 #include "windows/TextureAperture.h"
 #include "windows/MappingSnapshot.h"
+#include "windows/WindowPlacementRules.h"
 #include <sstream>
 
 namespace ws
@@ -27,6 +28,30 @@ bool SameMesh(const Draw& a, const Draw& b)
 bool IsOpaqueFacadeDraw(const Draw& draw)
 {
     return draw.structure && draw.fullPrecision && draw.surface.x < 0;
+}
+// Recover a single planar pane when the automatic mask finds no glass.
+void AddEstimatedAperture(std::vector<WindowSurface>& surfaces, std::span<const Vec3> positions,
+                          std::span<const std::uint16_t> triangles, std::span<const IndexRange> ranges)
+{
+    if (!surfaces.empty())
+    {
+        return;
+    }
+    auto components = SplitWindowSurfaces(positions, triangles, ranges);
+    if (components.size() != 1)
+    {
+        return;
+    }
+    const auto countIndices = [](size_t total, const IndexRange& range) { return total + range.count; };
+    auto& pane = components.front();
+    // A small or sloped frame face can disappear during splitting. Require
+    // the entire draw to support the pane before rendering an estimated inset.
+    if (std::accumulate(pane.ranges.begin(), pane.ranges.end(), size_t{}, countIndices) ==
+        std::accumulate(ranges.begin(), ranges.end(), size_t{}, countIndices))
+    {
+        pane.estimatedAperture = true;
+        surfaces.push_back(std::move(pane));
+    }
 }
 // Queue an asynchronous copy into a bounded staging buffer.
 bool CopyBuffer(ID3D11Buffer* source, ComPtr<ID3D11Buffer>& target, RenderDevice& gpu)
@@ -79,7 +104,7 @@ void WindowMapping::Reset()
     facadeVolume = {};
     entrance.reset();
     mappingDigest.reset();
-    loggedCounts = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
+    loggedCounts = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
 bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
@@ -89,15 +114,16 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
     job.mesh = index;
     job.facadeOnly = facadeOnly;
     const auto& draw = meshes[index].draw;
+    const bool isInterior = std::find(interior.begin(), interior.end(), index) != interior.end();
     bool valid = facadeOnly || draw.autoAperture || draw.aperture < settings.apertures.size();
     const auto cached = std::find_if(materialReadbacks.begin(), materialReadbacks.end(),
                                      [&](const auto& item) { return item.Matches(draw); });
-    if (!facadeOnly && draw.autoAperture && cached != materialReadbacks.end())
+    if (!facadeOnly && draw.autoAperture && draw.hasUV && cached != materialReadbacks.end())
     {
         job.mask = cached->mask;
         valid = static_cast<bool>(job.mask);
     }
-    else if (!facadeOnly && valid && draw.autoAperture)
+    else if (!facadeOnly && draw.autoAperture && draw.hasUV)
     {
         ComPtr<ID3D11ShaderResourceView> mask;
         if (const auto prepared = bindings.FindAutomaticAperture(draw))
@@ -108,7 +134,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
         {
             // The interior pass owns its masks. Exterior-only materials can
             // spend this frame's budget once the interior generation is idle.
-            if (!canGenerateAperture || std::find(interior.begin(), interior.end(), index) != interior.end())
+            if (!canGenerateAperture || isInterior)
             {
                 return false;
             }
@@ -144,7 +170,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
         }
         materialReadbacks.push_back({draw.diffuse, draw.normal, job.mask, draw.diffuseSRGB});
     }
-    if (!valid || !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
+    if ((!valid && !(isInterior && draw.autoAperture)) || !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
         !CopyBuffer(draw.indices.Get(), job.indices, gpu))
     {
         meshes[index].ready = true;
@@ -182,7 +208,7 @@ bool WindowMapping::Finish(RenderDevice& gpu)
         return false;
     }
     auto& mesh = meshes[job.mesh];
-    if (SUCCEEDED(vr) && SUCCEEDED(ir) && SUCCEEDED(mr))
+    if (SUCCEEDED(vr) && SUCCEEDED(ir))
     {
         D3D11_BUFFER_DESC vd{}, id{};
         job.vertices->GetDesc(&vd);
@@ -203,11 +229,12 @@ bool WindowMapping::Finish(RenderDevice& gpu)
             {
                 mesh.walls = ReadFacadeTriangles(positions, triangles, mesh.draw.ranges);
             }
-            const auto* profile = mesh.draw.aperture < settings.apertures.size()
+            const auto* profile = !mesh.draw.autoAperture && mesh.draw.aperture < settings.apertures.size()
                                       ? &settings.apertures[mesh.draw.aperture]
                                       : nullptr;
             std::vector<std::uint8_t> glass;
-            if (!job.facadeOnly && mesh.draw.hasUV && mesh.draw.uvOffset + 4 <= mesh.draw.stride)
+            if (!job.facadeOnly && (mask.pData || profile) && mesh.draw.hasUV &&
+                mesh.draw.uvOffset + 4 <= mesh.draw.stride)
             {
                 std::vector<UVPoint> uv(positions.size());
                 for (size_t i = 0; i < uv.size(); ++i)
@@ -241,9 +268,7 @@ bool WindowMapping::Finish(RenderDevice& gpu)
                         return static_cast<const std::uint8_t*>(mask.pData)[y * mask.RowPitch + x] >= 128;
                     });
             }
-            // Unprofiled/failed materials must not match opaque trim. GlassOnly
-            // is the sole profile allowed to identify a surface without UVs.
-            if (!job.facadeOnly && (!glass.empty() || (profile && profile->glassOnly && !mesh.draw.autoAperture)))
+            if (!job.facadeOnly && (!glass.empty() || (profile && profile->glassOnly)))
             {
                 mesh.surfaces = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, glass);
                 if (std::find(exterior.begin(), exterior.end(), job.mesh) != exterior.end())
@@ -272,6 +297,11 @@ bool WindowMapping::Finish(RenderDevice& gpu)
                         mesh.framedCircles.push_back(std::move(framed));
                     }
                 }
+            }
+            if (!job.facadeOnly && mesh.draw.autoAperture &&
+                std::find(interior.begin(), interior.end(), job.mesh) != interior.end())
+            {
+                AddEstimatedAperture(mesh.surfaces, positions, triangles, mesh.draw.ranges);
             }
         }
     }
@@ -453,14 +483,6 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (mappingDirty)
     {
         matchReport = {};
-        std::vector<std::uint32_t> exteriorOwners;
-        exteriorOwners.reserve(outsideSources.size());
-        for (const auto& source : outsideSources)
-        {
-            exteriorOwners.push_back(source.owner);
-        }
-        placements = AlignWindows(inside, outside, doorPortal, frame.hostVolume, frame.exteriorEntrance,
-                                  &matchReport, framedCircles, exteriorOwners);
         std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls;
         // If a view misses the wall entirely, prefer pieces that actually carry
         // the building's glazing. Connected shells can include nearby city walls.
@@ -472,7 +494,8 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 {
                     const auto& mesh = meshes[index];
                     walls.emplace_back(mesh.walls);
-                    if (std::find(exteriorOwners.begin(), exteriorOwners.end(), mesh.draw.owner) != exteriorOwners.end())
+                    if (std::any_of(outsideSources.begin(), outsideSources.end(),
+                                    [&](const MappingSource& source) { return source.owner == mesh.draw.owner; }))
                     {
                         glazingWalls.emplace_back(mesh.walls);
                     }
@@ -483,7 +506,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 }
             }
         }
-        ClampWindowFacades(matchReport, placements, walls, glazingWalls.empty() ? entranceWalls : glazingWalls);
+        const WindowPlacementInput input{doorPortal, frame.hostVolume, frame.exteriorEntrance,
+                                         inside, outside, outsideSources, framedCircles};
+        placements = PlaceWindows(input, matchReport, walls, glazingWalls.empty() ? entranceWalls : glazingWalls);
         mappingDirty = false;
     }
     const auto& report = matchReport;
@@ -533,10 +558,10 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
-    size_t paired = 0, estimated = 0;
+    size_t paired = 0, estimated = 0, unsupportedFacades = 0;
     for (size_t i = 0; i < placements.size(); ++i)
     {
-        if (!placements[i].valid || !placements[i].facadeSupported)
+        if (!placements[i].valid)
         {
             continue;
         }
@@ -544,10 +569,23 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         pane.center = inside[i].center;
         pane.radius = inside[i].radius;
         pane.ranges = inside[i].ranges;
+        if (inside[i].estimatedAperture)
+        {
+            pane.autoAperture = false;
+            pane.aperture = UINT_MAX;
+        }
         const bool inherited = !placements[i].matched;
         const auto portal = FacadeWindowPortal(placements[i]);
         windows.push_back({std::move(pane), portal, inherited, placements[i].estimated});
         windows.back().roomNormal = WindowUnit(inside[i].normal);
+        if (inside[i].estimatedAperture)
+        {
+            // Inset each edge by one eighth of the surface's size to retain the border.
+            const auto center = inside[i].center;
+            const auto normal = windows.back().roomNormal;
+            windows.back().apertureCenter = {center.x, center.y, center.z, .375f * inside[i].height};
+            windows.back().apertureRight = {-normal.y, normal.x, 0, .375f * inside[i].width};
+        }
         // Allow a little space past the measured window face for separate
         // decorations such as Haelga's one-unit exterior glow overlay.
         constexpr float glazingClearance = 4.f;
@@ -564,6 +602,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             std::max({0.f, remainingDepth, placements[i].facadeClearance}) + glazingClearance;
         paired += placements[i].matched;
         estimated += placements[i].estimated;
+        unsupportedFacades += !placements[i].facadeSupported;
         if (settings.diagnostics)
         {
             Mat4 inverse{};
@@ -579,14 +618,15 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
-    const std::array counts{paired, estimated, inside.size(), outside.size(), frame.hostOwners.size()};
+    const std::array counts{paired, estimated, inside.size(), outside.size(), frame.hostOwners.size(),
+                            unsupportedFacades};
     if (counts != loggedCounts || settings.diagnostics)
     {
         spdlog::info(
             "Window alignment {:08X}: {} paired, {} facade estimates of {} interior surfaces; "
-            "{} exterior surfaces on {} connected shells (entrance shell {:08X}); {} without facade data",
+            "{} exterior surfaces on {} connected shells (entrance shell {:08X}); {} views without facade support",
             cell, paired, estimated, inside.size(), outside.size(),
-            std::max(size_t{1}, frame.hostOwners.size()), host, inside.size() - windows.size());
+            std::max(size_t{1}, frame.hostOwners.size()), host, unsupportedFacades);
     }
     loggedCounts = counts;
     return windows;

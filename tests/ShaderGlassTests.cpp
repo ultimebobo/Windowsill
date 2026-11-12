@@ -546,6 +546,23 @@ void ShaderFixture::CheckProfileMasks()
             "Close-up aperture still followed the narrow mask texel edge");
     Require(std::abs(readEntryAt(36)[2]) > .9f && readEntryAt(38)[2] == 0,
             "The weather aperture did not follow the feathered glass");
+
+    // With no texture mask, the inset in room space drives both passes.
+    const auto saved = params;
+    params.material.z = 0;
+    params.apertureCenter = {0, 0, .5f, .75f};
+    params.apertureRight = {1, 0, 0, .75f};
+    context->PSSetShaderResources(3, 1, &nullView);
+    UploadParameters();
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(4)[2] > 250 && ReadPixel(32)[2] < 10 && ReadPixel(60)[2] > 250,
+            "estimated aperture did not reveal the exterior only within the inset");
+    Require(readEntryAt(4)[2] == 0 && std::abs(readEntryAt(32)[2]) > .9f,
+            "precipitation did not use the estimated aperture");
+    Composite(tinted.srv.Get(), depthFront.srv.Get());
+    Require(ReadPixel(32)[2] > 250, "estimated aperture overwrote room foreground");
+    params = saved;
+    UploadParameters();
     context->PSSetShaderResources(3, 1, &apertureView);
 }
 

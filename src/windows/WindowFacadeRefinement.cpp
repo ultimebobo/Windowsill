@@ -1,5 +1,5 @@
 // Reconcile geometric evidence that the first pass misses when buildings have different layouts.
-#include "windows/FacadeMapping.h"
+#include "windows/WindowFacadePlacement.h"
 
 namespace ws
 {
@@ -17,6 +17,8 @@ float ProjectedWindowCost(const WindowSurface& source, const WindowSurface& targ
     const float setback = std::abs(WindowDot(delta, source.normal)) / (width + height);
     return lateral * lateral + vertical * vertical + .15f * std::log1p(setback);
 }
+
+} // namespace
 
 // Split a row where two rooms on the same plane are separated by an empty span or a step.
 std::vector<std::span<const size_t>> FacadeRuns(std::span<const WindowRow> rows,
@@ -52,7 +54,7 @@ std::vector<std::span<const size_t>> FacadeRuns(std::span<const WindowRow> rows,
 // Publish a geometry-based refinement for the complete physical opening.
 void StoreRefinedWindowView(size_t index, const WindowView& view, const WindowMatchReport& report,
                             std::span<WindowPlacement> placements,
-                            WindowPlacementMethod method = WindowPlacementMethod::Neighborhood)
+                            WindowPlacementMethod method, bool registeredFacade)
 {
     const auto& opening = report.interiorOpenings[index];
     const auto& source = opening.surface;
@@ -67,6 +69,7 @@ void StoreRefinedWindowView(size_t index, const WindowView& view, const WindowMa
     placement.exteriorRow = -1;
     placement.exteriorFloor = -1;
     placement.method = method;
+    placement.registeredFacade = registeredFacade;
     placement.facadeOffset = placement.slotOffset = {};
     for (size_t row = 0; placement.matched && row < report.exteriorRows.size(); ++row)
     {
@@ -85,6 +88,8 @@ void StoreRefinedWindowView(size_t index, const WindowView& view, const WindowMa
     }
 }
 
+namespace
+{
 // Extract regular runs on one wall plane, breaking at a setback or a missing bay.
 std::vector<std::span<const size_t>> RegularWindowRuns(std::span<const WindowRow> rows,
                                                        std::span<const WindowSurface> surfaces)
@@ -577,26 +582,23 @@ void RefineWindowStackTops(const std::vector<WindowOpening>& raw, std::span<cons
 }
 
 // Give repeated windows equal slots around the center of their shared exterior aperture.
-static void StoreSharedWindowSlots(std::span<const size_t> run, size_t target,
+void StoreSharedWindowSlots(std::span<const size_t> run, size_t target,
                                    std::span<const WindowSurface> outside, const WindowMatchReport& report,
                                    std::vector<WindowView>& views, std::span<WindowPlacement> placements)
 {
     const auto& pane = outside[target];
-    const Vec3 tangent{-pane.normal.y, pane.normal.x, 0};
-    const float slotWidth = pane.width / static_cast<float>(run.size());
     for (size_t position = 0; position < run.size(); ++position)
     {
         const auto index = run[position];
         const auto& opening = report.interiorOpenings[index];
         const auto& source = opening.surface;
-        const float scale = std::max(source.width / (.94f * slotWidth), source.height / pane.height);
-        views[index] = {pane.center, pane.normal, scale, static_cast<int>(target), true};
+        const auto slot = SharedWindowSlot(source, pane, position, run.size());
+        views[index] = {pane.center, pane.normal, slot.scale, static_cast<int>(target), true};
         StoreRefinedWindowView(index, views[index], report, placements, WindowPlacementMethod::Corner);
-        const float shift = (static_cast<float>(position) + .5f) * slotWidth - pane.width * .5f;
         for (const auto piece : opening.pieces)
         {
-            placements[piece].facadeOffset =
-                placements[piece].slotOffset = {shift * tangent.x, shift * tangent.y, 0};
+            placements[piece].facadeOffset = placements[piece].slotOffset = slot.offset;
+            placements[piece].registeredFacade = true;
         }
     }
 }
@@ -615,8 +617,28 @@ void RefineAdjacentFacades(std::span<const WindowSurface> inside, std::span<cons
     for (size_t i = 0; i < inside.size(); ++i)
     {
         const auto method = placements[report.interiorOpenings[i].pieces.front()].method;
-        if (views[i].target >= 0 &&
-            (method == WindowPlacementMethod::Stack || method == WindowPlacementMethod::Projection))
+        if (views[i].target < 0)
+        {
+            continue;
+        }
+        bool corroborated = method == WindowPlacementMethod::Stack || method == WindowPlacementMethod::Projection;
+        const auto& source = inside[i];
+        const auto shift = views[i].center - source.center;
+        for (size_t other = 0; !corroborated && other < inside.size(); ++other)
+        {
+            const auto& peer = inside[other];
+            const auto delta = source.center - peer.center;
+            if (views[other].target >= 0 && views[other].target != views[i].target &&
+                ownerOf(views[other].target) == ownerOf(views[i].target) &&
+                WindowDot(source.normal, peer.normal) > .995f && std::abs(delta.z) < .25f * source.height &&
+                std::abs(WindowDot(delta, source.normal)) < .15f * source.height &&
+                Distance2(source.center, peer.center) < 25 * source.height * source.height &&
+                Distance2(views[other].center - peer.center, shift) < source.width * source.width)
+            {
+                corroborated = true;
+            }
+        }
+        if (corroborated)
         {
             anchors.push_back(i);
         }
@@ -663,7 +685,7 @@ void RefineAdjacentFacades(std::span<const WindowSurface> inside, std::span<cons
         const auto error = [&](size_t index)
         {
             const auto delta = views[index].center - (inside[index].center + translation);
-            return !views[index].valid || WindowDot(views[index].normal, first.normal) < .95f ||
+            return !views[index].valid || views[index].target < 0 || WindowDot(views[index].normal, first.normal) < .95f ||
                    std::abs(delta.z) > .8f * first.height ||
                    std::abs(WindowDot(delta, first.normal)) > 2 * first.width;
         };

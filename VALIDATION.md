@@ -2,6 +2,12 @@
 
 Windowsill is experimental. Automated checks exercise isolated geometry and rendering behavior; they do not establish in-game visual quality or runtime compatibility.
 
+## 0.2.46 Blue Palace cupola openings
+
+The latest Blue Palace capture reports 283 interior and 1,105 exterior surfaces. The exterior markers around the cupola come from the `SBluePalaceRoofMesh:17.*` trim shapes. The automatic mask for the active Riton Solitude 2K `SWindow03` atlas marks much of its stone as glass. Interior dome meshes also contain front and back casing and perpendicular returns. The geometry fallback could promote those pieces when the automatic mask missed them. E50 and E51 each contain two real glazing surfaces joined across the pier between bays.
+
+The shipped mask applies to the verified Riton DDS and follows the individual glass islands and leading. The fallback requires one planar surface covering the submitted interior draw. Opening grouping allows a narrower gap for leading. An offline pass of the production splitter on the installed meshes rejects all 350 exterior roof trim surfaces and all 24 casing surfaces on each interior dome segment. It retains six glazing surfaces per interior segment and 24 individual exterior cupola openings. A cupola-only replay using the captured positions produces 24 distinct pairs and 24 markers on each side of the editor. A fresh in-game capture is still needed to verify the full palace with the active load order.
+
 ## 0.2.45 landmark coverage under capture pressure
 
 The Portable 0.2.44 run hit the 1,536 MiB retention limit in both city worldspaces. The first Windhelm snapshot retained 2,737 of 5,408 supported draws. The first Whiterun snapshot retained 2,430 of 8,243. The log did not identify which references survived in the final snapshot for either room.

@@ -51,6 +51,8 @@ cbuffer Params : register(b0)
     float4 ParticleVolume;
     float4 ParticleVelocity;
     float4 ParticleCenter;
+    float4 ApertureCenter;
+    float4 ApertureRight;
 };
 
 Texture2D<float4> Diffuse : register(t0);
@@ -375,9 +377,20 @@ void ShadowPS(Varying input)
     AlphaTest(Diffuse.Sample(SurfaceSampler, input.uv), input.color.a);
 }
 
-// Sample the authored or detected glass mask at the material UV.
-float Aperture(float2 uv, float3 diffuse)
+// Project a point onto the horizontal and vertical axes of an estimated opening.
+float2 AperturePosition(float3 world)
 {
+    float3 offset = world - ApertureCenter.xyz;
+    return float2(dot(offset, ApertureRight.xyz), offset.z);
+}
+
+// Sample glass coverage at a material UV or at a point on an estimated opening.
+float Aperture(float2 uv, float3 diffuse, float3 world)
+{
+    if (ApertureRight.w > 0)
+    {
+        return all(abs(AperturePosition(world)) <= float2(ApertureRight.w, ApertureCenter.w)) ? 1 : 0;
+    }
     if (Material.z > 1.5)
     {
         return 1;
@@ -415,11 +428,18 @@ float MagnifiedAperture(float2 uv, float2 maskSize)
 }
 
 // Filter aperture coverage at the projected display-pixel footprint.
-float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse)
+float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse, float3 world)
 {
+    if (ApertureRight.w > 0)
+    {
+        float2 position = AperturePosition(world);
+        float2 edge = float2(ApertureRight.w, ApertureCenter.w) - abs(position);
+        float2 coverage = saturate(edge / max(fwidth(position), 0.0001) + 0.5);
+        return coverage.x * coverage.y;
+    }
     if (Material.z <= 0.5 || Material.z > 1.5)
     {
-        return Aperture(uv, diffuse);
+        return Aperture(uv, diffuse, world);
     }
     uint width, height;
     ApertureMask.GetDimensions(width, height);
@@ -446,11 +466,11 @@ float ApertureCoverage(float2 uv, float2 uvDx, float2 uvDy, float3 diffuse)
 }
 
 static const float apertureCutoff = 0.001;
-// Mark the verified aperture for precipitation. Zero normal means no opening.
+// Mark the aperture for precipitation. Zero normal means no opening.
 float4 EntryPS(Varying input) : SV_TARGET
 {
-    clip(Material.z - 0.5);
-    clip(ApertureCoverage(input.uv, ddx(input.uv), ddy(input.uv), 0) - apertureCutoff);
+    clip(ApertureRight.w > 0 ? 1 : Material.z - 0.5);
+    clip(ApertureCoverage(input.uv, ddx(input.uv), ddy(input.uv), 0, input.world) - apertureCutoff);
     float3 n = normalize(cross(ddx(input.world), ddy(input.world)));
     return float4(n, -dot(n, input.world - Camera.xyz));
 }
@@ -667,11 +687,13 @@ float4 GlassPS(Varying input) : SV_TARGET
     float2 uv = input.pos.xy * Viewport.xy;
     float2 uvDx = ddx(input.uv);
     float2 uvDy = ddy(input.uv);
+    float3 worldDx = ddx(input.world);
+    float3 worldDy = ddy(input.world);
     float2 depthSlope = float2(ddx(input.pos.z), ddy(input.pos.z));
     float visibility = PaneVisibility(input.pos, depthSlope, 0);
     clip(visibility - 0.001);
     float4 diffuse = Diffuse.Sample(SurfaceSampler, input.uv);
-    float coverage = ApertureCoverage(input.uv, uvDx, uvDy, diffuse.rgb);
+    float coverage = ApertureCoverage(input.uv, uvDx, uvDy, diffuse.rgb, input.world);
     float aperture = coverage * visibility;
     clip(aperture - apertureCutoff);
     if (Quality.x == 1)
@@ -692,8 +714,9 @@ float4 GlassPS(Varying input) : SV_TARGET
     float2 warped = uv + n.xy * Settings.w * Viewport.xy;
     float2 warpOffset = (warped - uv) / Viewport.xy;
     float2 paneUV = input.uv + uvDx * warpOffset.x + uvDy * warpOffset.y;
+    float3 paneWorld = input.world + worldDx * warpOffset.x + worldDy * warpOffset.y;
     // Fade refraction into the unwarped view as the glass meets the trim.
-    float distortion = smoothstep(0.5, 1, min(coverage, Aperture(paneUV, diffuse.rgb)));
+    float distortion = smoothstep(0.5, 1, min(coverage, Aperture(paneUV, diffuse.rgb, paneWorld)));
     if (distortion > 0 && PaneVisibility(input.pos, depthSlope, warpOffset) > 0.99)
     {
         view = lerp(view, Exterior.SampleLevel(ScreenSampler, saturate(warped), 0).rgb, distortion);
