@@ -2,10 +2,13 @@
 ; Polygon and MaskRow entries contain authored geometry and no game texture pixels.
 ; MaskSize is width,height. MaskRow uses y followed by half-open x intervals.
 ; Optional Model and Shape keys restrict a profile to an exact model/shape.
-; Texture replacers must retain this UV layout. Put specific overrides before general profiles.
+; DiffuseSHA256 binds each mask to the source DDS. DiffuseBytes is an optional lookup hint.
+; Put specific overrides before general profiles for the same DDS.
 ; Use GlassOnly=1 only for verified geometry that contains glass and no opaque structure.
 
 [textures/architecture/farmhouse/farmwindowinterior01.dds]
+DiffuseSHA256=e0f4689f42a0aae22366fa16d68e749576b7c96fb54ac3f93d092ffc57fb2dab
+DiffuseBytes=699184
 Size=1024
 MaskSize=1024,1024
 MaskRow=29 186,329
@@ -705,6 +708,8 @@ MaskRow=846 186,328 869,996
 MaskRow=847 869,996
 
 [textures/architecture/riften/riftenwindows02.dds]
+DiffuseSHA256=658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5
+DiffuseBytes=1398240
 Size=1024
 MaskSize=1024,1024
 MaskRow=0 372,652 681,957
@@ -1645,6 +1650,8 @@ MaskRow=977 46,197 213,400 828,980
 MaskRow=978 828,980
 
 [textures/architecture/windhelm/whwindowmaps.dds]
+DiffuseSHA256=4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a
+DiffuseBytes=2796336
 Size=1024
 MaskSize=2048,2048
 MaskRow=68 84,166 196,208 238,320
@@ -3559,6 +3566,8 @@ MaskRow=1976 58,106 144,260 298,350
 MaskRow=1977 58,106 144,260 298,350
 
 [textures/architecture/solitude/swindow03.dds]
+DiffuseSHA256=6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545
+DiffuseBytes=5592544
 Size=1024
 MaskSize=2048,2048
 MaskRow=82 1127,1135 1159,1167
@@ -5400,6 +5409,8 @@ MaskRow=1966 544,612 624,696 720,788 800,868
 MaskRow=1967 544,612 624,696 720,788 800,868
 
 [textures/architecture/highhrothgar/hhwin01.dds]
+DiffuseSHA256=86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906
+DiffuseBytes=2796336
 Model=architecture/highhrothgar/hhlgromstrsol01.nif
 Shape=hhlgromstrsol01:3
 Size=256
@@ -5408,6 +5419,8 @@ Polygon=18.5,99 49.5,99 49.5,160.5 18.5,160.5
 Polygon=87.5,99 118,99 118,160.5 87.5,160.5
 
 [textures/architecture/highhrothgar/hhwin01.dds]
+DiffuseSHA256=86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906
+DiffuseBytes=2796336
 Model=architecture/highhrothgar/hhlgromstrsol02.nif
 Shape=hhlgromstrsol02:3
 Size=256
@@ -5416,6 +5429,8 @@ Polygon=18.5,99 49.5,99 49.5,160.5 18.5,160.5
 Polygon=87.5,99 118,99 118,160.5 87.5,160.5
 
 [textures/architecture/highhrothgar/hhwin01.dds]
+DiffuseSHA256=86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906
+DiffuseBytes=2796336
 Model=architecture/highhrothgar/highhrothgarentrance01.nif
 Shape=hhmaintower01:3
 Size=256
@@ -5424,6 +5439,8 @@ Polygon=18.5,99 49.5,99 49.5,160.5 18.5,160.5
 Polygon=87.5,99 118,99 118,160.5 87.5,160.5
 
 [textures/architecture/highhrothgar/hhwin01.dds]
+DiffuseSHA256=86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906
+DiffuseBytes=2796336
 Size=1024
 MaskSize=2048,2048
 MaskRow=278 153,398
@@ -6179,6 +6196,8 @@ MaskRow=1294 150,400 702,947
 MaskRow=1295 150,400 702,947
 
 [textures/architecture/highhrothgar/hhwin02.dds]
+DiffuseSHA256=aabdeaa9ed9220ad39960ca49dcdfbe8a60ae8cf6b79feed1d226f2d517b68a4
+DiffuseBytes=5592544
 ; High Hrothgar ornamental insert. Preserve the knotwork and surrounding stone.
 Size=512
 MaskSize=512,512
@@ -6425,6 +6444,8 @@ MaskRow=252 16,67 76,125
 MaskRow=253 17,68 75,124
 
 [textures/architecture/whiterun/wrwindows01.dds]
+DiffuseSHA256=19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481
+DiffuseBytes=2796336
 Size=1024
 MaskSize=2048,2048
 MaskRow=48 1423,1431 1540,1580 1692,1724 1848,1868
@@ -8413,6 +8434,8 @@ MaskRow=2030 216,224 336,340 468,476 852,856
 MaskRow=2031 216,224 336,340 468,476 852,856
 
 [textures/architecture/whiterun/wrwindows01_em.dds]
+DiffuseSHA256=ca8396ab70b4c53b5c5989157de7ab65d8ee68a106baabf9bb8478a517c3cce6
+DiffuseBytes=699184
 Size=1024
 MaskSize=1024,1024
 MaskRow=24 770,790 846,862 924,934
@@ -9409,6 +9432,8 @@ MaskRow=1014 108,112 168,170 234,238 426,428
 MaskRow=1015 108,112 168,170 234,238 426,428
 
 [textures/architecture/winterhold/winterholdwindow01.dds]
+DiffuseSHA256=23eb10f2d7961c409785f7182b45d9fa1351cb4a8667b3a5509c22a9877ff582
+DiffuseBytes=2796336
 Size=1024
 MaskSize=2048,2048
 MaskRow=12 208,220 244,248 252,268 364,456
@@ -11445,6 +11470,8 @@ MaskRow=2042 1344,2048
 MaskRow=2043 1344,2048
 
 [textures/architecture/winterhold/winterholdwindow02.dds]
+DiffuseSHA256=a9f6a388eaef4d754ac39e3e38479f4bc810f8ca99f846f1d5ea2d73cecfe48f
+DiffuseBytes=2796336
 ; College of Winterhold. Include the four-column grid, Eye, arch and clear square.
 Size=512
 MaskSize=512,512
@@ -11958,6 +11985,8 @@ MaskRow=509 56,57 58,59 130,146 178,179 181,182 183,185 186,193 250,251 253,255 
 MaskRow=510 336,512
 
 [textures/architecture/winterhold/winterholdwindow02_em.dds]
+DiffuseSHA256=2d723f3090491d96ada070f2e7f0d32b3beaff738ee8a157f124bd06c187e9bb
+DiffuseBytes=2796336
 ; College of Winterhold. Include the four-column grid, Eye, arch and clear square.
 Size=512
 MaskSize=512,512
@@ -12471,6 +12500,8 @@ MaskRow=509 56,57 58,59 130,146 178,179 181,182 183,185 186,193 250,251 253,255 
 MaskRow=510 336,512
 
 [textures/architecture/solitude/swindow01.dds]
+DiffuseSHA256=1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253
+DiffuseBytes=2796336
 Size=1024
 MaskSize=2048,2048
 MaskRow=64 304,320 744,760 1196,1212
@@ -14154,6 +14185,8 @@ MaskRow=2011 1266,1388 1411,1524
 MaskRow=2012 1411,1524
 
 [textures/architecture/solitude/swindow02.dds]
+DiffuseSHA256=7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940
+DiffuseBytes=5592544
 Size=1024
 MaskSize=2048,2048
 MaskRow=64 304,320 744,760 1196,1212
@@ -15742,6 +15775,8 @@ MaskRow=1994 252,488 818,1052
 MaskRow=1995 252,488 817,1052
 
 [textures/architecture/solitude/swindow04.dds]
+DiffuseSHA256=fe73f8a16f69cf896c27a3ac93c58312a72e37feb4635a1965a0c7678d80efe3
+DiffuseBytes=5592544
 Size=1024
 MaskSize=2048,2048
 MaskRow=80 1127,1135 1159,1167
@@ -17583,6 +17618,8 @@ MaskRow=1964 544,612 624,696 720,788 800,868
 MaskRow=1965 544,612 624,696 720,788 800,868
 
 [textures/dungeons/ships/shipwindow01.dds]
+DiffuseSHA256=2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072
+DiffuseBytes=349664
 Size=512
 MaskSize=512,512
 MaskRow=42 108,112 124,128
@@ -18053,6 +18090,8 @@ MaskRow=510 38,44 46,58 62,86 90,102 106,130 134,144 148,174 178,190 192,200 362
 MaskRow=511 38,44 46,58 62,86 90,102 106,130 134,144 148,174 178,190 192,200 362,398 400,436 458,494 496,512
 
 [textures/architecture/windhelm/whwindow03.dds]
+DiffuseSHA256=231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210
+DiffuseBytes=1398240
 Size=1024
 MaskSize=1024,1024
 MaskRow=0 0,223 256,313 422,744 770,1024
@@ -19081,6 +19120,8 @@ MaskRow=1022 260,842 876,1024
 MaskRow=1023 260,842 876,1024
 
 [textures/architecture/windhelm/whwindow1.dds]
+DiffuseSHA256=e188269187b0495291603b04c8dfffd7d7c39a08afb45fa73db75e5551b26ca7
+DiffuseBytes=1398240
 Size=1024
 MaskSize=1024,1024
 MaskRow=24 24,26
@@ -19965,6 +20006,8 @@ MaskRow=988 24,304 322,576 594,804 822,994
 MaskRow=989 24,304 322,576 594,804 822,994
 
 [textures/dlc02/architecture/thirsk/meadhall/dlc2thirskwindow01.dds]
+DiffuseSHA256=dc3a68bf291c4b4a5d2005f97a3abb5ea8efcb0d105ecd0ba5b52fbd421671a5
+DiffuseBytes=349656
 Size=1024
 MaskSize=512,1024
 MaskRow=34 205,213 291,302
@@ -20915,30 +20958,42 @@ MaskRow=1008 44,137 204,297 366,459
 MaskRow=1009 44,137 204,297 366,459
 
 [textures/clutter/dbwindow01.dds]
+DiffuseSHA256=8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e
+DiffuseBytes=1398240
 Size=1024
 MaskSize=1024,1024
 
 [textures/architecture/markarth/mrkinnwindows01.dds]
+DiffuseSHA256=5bf21e94c2a1670dfb188517b90ee270d24109fa4b1daa7b472a6716ef531418
+DiffuseBytes=699184
 ; Markarth stone and timber atlas. It contains no glass.
 Size=16
 MaskSize=1,1
 
 [textures/architecture/riften/riftenwindowinner01.dds]
+DiffuseSHA256=12c8a92afb045753ac80723b3f32f65a3365f31abd0315cb10aad6905beed710
+DiffuseBytes=174896
 ; Riften exterior fake-room backdrop. The front panes are in riftenwindows02.
 Size=16
 MaskSize=1,1
 
 [textures/architecture/windhelm/whwindowinner02.dds]
+DiffuseSHA256=f9fb9cfd4bf546495f42f8b93bf9d34ab261278ee312c94cdf5d90cd46c53c29
+DiffuseBytes=699184
 ; Windhelm fake-room backdrop. Keep it outside the glass mask.
 Size=16
 MaskSize=1,1
 
 [textures/architecture/whiterun/wrlodwindows01.dds]
+DiffuseSHA256=bcee214de4d12a8e887211dc124061d56336c7d489d0d0cdaefdd1b2eec4bdfb
+DiffuseBytes=43824
 ; Whiterun distant glow cards. They do not define physical openings.
 Size=16
 MaskSize=1,1
 
 [textures/architecture/windhelm/window.dds]
+DiffuseSHA256=9ba9d6c577ba74d85fc9d169408046063f4904e1514798619932e6f5da3ef441
+DiffuseBytes=87520
 Size=256
 MaskSize=256,256
 MaskRow=0 0,256

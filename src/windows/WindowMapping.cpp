@@ -2,7 +2,6 @@
 #include "windows/WindowMapping.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/RetainedTexture.h"
-#include "windows/WindowPolicy.h"
 #include "windows/TextureAperture.h"
 #include "windows/MappingSnapshot.h"
 #include <sstream>
@@ -11,10 +10,15 @@ namespace ws
 {
 namespace
 {
-// Identify repeated captures of the same positioned geometry.
+// Reuse positioned geometry only while its coverage inputs still match.
 bool SameMesh(const Draw& a, const Draw& b)
 {
     return a.vertices == b.vertices && a.indices == b.indices && a.owner == b.owner && a.stride == b.stride &&
+           a.windowCandidate == b.windowCandidate && a.aperture == b.aperture && a.autoAperture == b.autoAperture &&
+           a.hasUV == b.hasUV && a.uvOffset == b.uvOffset && a.clampMode == b.clampMode &&
+           std::memcmp(&a.uvTransform, &b.uvTransform, sizeof(Float4)) == 0 &&
+           (!a.autoAperture || (a.diffuseSRGB == b.diffuseSRGB && SameTexture2DView(a.diffuse.Get(), b.diffuse.Get()) &&
+                                SameTexture2DView(a.normal.Get(), b.normal.Get()))) &&
            std::memcmp(&a.world, &b.world, sizeof(Mat4)) == 0 && a.ranges.size() == b.ranges.size() &&
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
@@ -304,27 +308,18 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         const auto found = std::find_if(meshes.begin(), meshes.end(),
                                         [&](const auto& item) { return SameMesh(item.draw, draw); });
-        if (found != meshes.end() && found->draw.diffuse == draw.diffuse && found->draw.normal == draw.normal)
-        {
-            return static_cast<size_t>(found - meshes.begin());
-        }
-        auto source = draw;
-        const auto selected = SelectWindow(settings.apertures, source.texture, source.model, source.shape,
-                                           settings.include, settings.exclude);
-        source.aperture = selected.aperture;
-        source.autoAperture = UseTextureAperture(settings.apertures, source.aperture, settings.autoApertures);
         if (found != meshes.end())
         {
             // Discovery publishes fresh independent SRVs every second. Reuse
             // the numeric geometry analysis while binding the current views.
-            if (found->draw.diffuse != source.diffuse || found->draw.normal != source.normal)
+            if (found->draw.diffuse != draw.diffuse || found->draw.normal != draw.normal)
             {
-                found->draw = std::move(source);
+                found->draw = draw;
                 dirty = true;
             }
             return static_cast<size_t>(found - meshes.begin());
         }
-        meshes.push_back({std::move(source)});
+        meshes.push_back({draw});
         dirty = mappingDirty = true;
         return meshes.size() - 1;
     };

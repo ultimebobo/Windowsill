@@ -26,7 +26,7 @@ Use the **Authored aperture** view to review the shipped profiles. Select **Text
 
 ## Save and install
 
-Choose an **Output mod directory** and click **Save aperture** or press **Ctrl+S**. The default output is `build/aperture-editor-output`. The first save starts with the shipped profiles. Subsequent saves replace only the selected texture, model, and shape scope and back up the previous profile file.
+Choose an **Output mod directory** and click **Save aperture** or press **Ctrl+S**. The default output is `build/aperture-editor-output`. The first save starts with the shipped profiles. Subsequent saves update the profile for the selected DDS contents, model, and shape scope and back up the previous profile file. Different DDS files at the same game path can each have a profile.
 
 ```text
 My Aperture Mod/
@@ -36,4 +36,4 @@ My Aperture Mod/
 
 Build and install the Windowsill DLL from this checkout before installing edited pixel masks. Enable the output as a higher-priority mod in your mod manager and restart Skyrim. Use the default `AutoApertures=1` to see the authored masks in game. Scoped overrides and empty masks also apply in mode 2.
 
-Pixel masks use `MaskSize=width,height`. Each `MaskRow=y left,right ...` line declares half-open horizontal spans. Unlisted pixels remain opaque. `Size` determines the resolution of the uploaded runtime mask. Polygon profiles remain supported.
+Pixel masks use `MaskSize=width,height`. Each `MaskRow=y left,right ...` line declares half-open horizontal spans. Unlisted pixels remain opaque. `Size` determines the resolution of the uploaded runtime mask. Pixel and polygon profiles apply only to the DDS whose file hash matches `DiffuseSHA256`. To migrate a name-only profile, add the SHA-256 of its original DDS. For loose files, PowerShell's `Get-FileHash -Algorithm SHA256` reports the value.

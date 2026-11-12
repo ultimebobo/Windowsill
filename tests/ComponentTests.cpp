@@ -322,6 +322,7 @@ Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior
     draw.radius = 112;
     draw.ranges = {{0, 6}};
     draw.count = 6;
+    draw.aperture = 0;
     draw.windowCandidate = true;
     return draw;
 }
@@ -794,6 +795,8 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
         draw.hasUV = true;
         draw.normal.Reset();
         draw.texture = "textures/test/window.dds";
+        draw.aperture = UINT_MAX;
+        draw.autoAperture = true;
         std::array<unsigned, 64 * 64> pixels{};
         if (glass)
         {
@@ -819,7 +822,6 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     // window must win using the generated mask's asynchronous readback.
     snapshot->geometry = {make({1000, 100, 200}, 10, true), make({801, 120, 220}, 10, false)};
     frame.panes = {make({800, 120, 220}, 20, true)};
-    frame.panes[0].autoAperture = true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
     {
@@ -841,6 +843,9 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     const auto& refreshed = mapping.Update(frame, gpu, bindings);
     Require(refreshed.size() == 1 && refreshed[0].pane.diffuse == replacement,
             "independent SRV refresh left the mapped pane bound to an expired aperture-cache key");
+    pane.diffuse = snapshot->geometry[1].diffuse;
+    Require(mapping.Update(frame, gpu, bindings).empty(),
+            "Same-name replacement kept the previous texture's window mapping");
     mapping.Reset();
     gpu.context->ClearState();
 }
@@ -913,6 +918,7 @@ void CheckLargeWindowMapping(RenderDevice& gpu)
 }
 
 // Run the GPU-backed component regression cases.
+// Run the component checks on a software Direct3D device.
 int main()
 {
     try

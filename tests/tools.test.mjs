@@ -15,7 +15,7 @@ import {BsaArchive} from '../tools/lib/bsa.mjs';
 import {decodeLz4} from '../tools/lib/lz4.mjs';
 import {summarizeBsa} from '../tools/list-bsa.mjs';
 import {inspectBsa} from '../tools/inspect-bsa.mjs';
-import {decodeRows, readMask} from '../tools/aperture-editor/model.mjs';
+import {decodeRows, findProfile, readMask} from '../tools/aperture-editor/model.mjs';
 import {inspectWindowMapping} from '../tools/window-mapping-report.mjs';
 import {unzip, records} from './support/package-inspection.mjs';
 import {
@@ -76,9 +76,11 @@ test('shipped Farmhouse and Riften masks match their authored labels', () => {
   const labelNames = ['bc4503ff590a2e66f4b6.expected.json', '6253134a53105135e88c.expected.json'];
   for (const labelName of labelNames) {
     const label = fs.readFileSync(path.join(labelDirectory, labelName), 'utf8');
-    const {texture, width, height, rows} = JSON.parse(label);
+    const {texture, diffuseSHA256, width, height, rows} = JSON.parse(label);
     const expected = decodeRows(rows, width, height);
-    const actual = readMask(shipped, texture, width, height);
+    const profile = findProfile(shipped, diffuseSHA256);
+    assert.equal(profile?.name, texture);
+    const actual = readMask(profile, width, height);
     assert.equal(Buffer.compare(actual, expected), 0, `Shipped aperture pixels differ for ${texture}`);
   }
 });

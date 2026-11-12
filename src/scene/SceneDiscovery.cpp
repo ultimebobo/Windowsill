@@ -1,11 +1,33 @@
 // Discover loaded entrances, exterior shells, and interior panes for the captured scene.
 #include "scene/SceneDiscovery.h"
 #include "scene/SceneTraversal.h"
+#include "scene/TextureIdentity.h"
 #include "geometry/GeometryCapture.h"
+#include "rendering/RetainedTexture.h"
 #include "windows/WindowPolicy.h"
 
 namespace ws
 {
+namespace
+{
+// Use the material's active diffuse texture when verifying authored coverage.
+RE::NiSourceTexture* WindowDiffuse(RE::BSGeometry* geometry)
+{
+    const auto* property = geometry->lightingShaderProp_cast();
+    return property && property->material
+               ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material)->diffuseTexture.get()
+               : nullptr;
+}
+
+// Keep the same verified aperture selection for rendering and geometry analysis.
+void ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Config& settings)
+{
+    draw.windowCandidate = selection.candidate;
+    draw.aperture = selection.aperture;
+    draw.autoAperture = UseTextureAperture(settings.apertures, draw.aperture, settings.autoApertures);
+}
+} // namespace
+
 // Read the interior destination and transforms of an exterior load door.
 std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
 {
@@ -71,9 +93,11 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                 root, ref->GetFormID(),
                 [&](RE::BSGeometry* geometry, RE::FormID)
                 {
-                    const auto selected = SelectWindow(settings.apertures, TextureName(geometry), model,
-                                                       geometry->name.empty() ? "" : geometry->name.c_str(),
-                                                       settings.include, settings.exclude);
+                    const auto* diffuse = WindowDiffuse(geometry);
+                    const auto digest = IdentifyDiffuseTexture(diffuse, settings.apertures);
+                    const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
+                    const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest,
+                                                       model, shape, settings.include, settings.exclude);
                     if (selected.candidate)
                     {
                         glass = true;
@@ -81,28 +105,33 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                         // side of the facade was camera/occlusion culled. These
                         // draws pass through the ordinary retention budget.
                         auto* data = geometry->GetGeometryRuntimeData().rendererData;
+                        auto* view = diffuse && diffuse->rendererTexture
+                                         ? reinterpret_cast<ID3D11ShaderResourceView*>(
+                                               diffuse->rendererTexture->resourceView)
+                                         : nullptr;
                         const auto world = ToMatrix(geometry->world);
                         const auto found =
                             std::find_if(snapshot.geometry.begin(), snapshot.geometry.end(),
                                          [&](const Draw& draw)
                                          {
-                                             return data && draw.owner == ref->GetFormID() &&
+                                             return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
                                                     draw.vertices.Get() ==
                                                         reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
                                                     draw.indices.Get() ==
                                                         reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
-                                                    std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0;
+                                                    std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
+                                                    SameTexture2DView(draw.diffuse.Get(), view);
                                          });
                         if (found != snapshot.geometry.end())
                         {
-                            found->windowCandidate = true;
+                            ApplyWindowSelection(*found, selected, settings);
                             found->model = model;
                         }
                         else if (snapshot.geometry.size() < settings.maxDraws * 4)
                         {
                             if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior))
                             {
-                                draw->windowCandidate = true;
+                                ApplyWindowSelection(*draw, selected, settings);
                                 draw->model = model;
                                 snapshot.geometry.push_back(std::move(*draw));
                             }
@@ -238,7 +267,8 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                 [&](RE::BSGeometry* geometry, RE::FormID owner)
                 {
                     const auto name = TextureName(geometry);
-                    const auto selected = SelectWindow(settings.apertures, name, model,
+                    const auto digest = IdentifyDiffuseTexture(WindowDiffuse(geometry), settings.apertures);
+                    const auto selected = SelectWindow(settings.apertures, name, digest, model,
                                                        geometry->name.empty() ? "" : geometry->name.c_str(),
                                                        settings.include, settings.exclude);
                     if (selected.candidate)
@@ -247,9 +277,7 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                         if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass))
                         {
                             draw->model = model;
-                            draw->aperture = selected.aperture;
-                            draw->autoAperture = UseTextureAperture(settings.apertures, draw->aperture,
-                                                                    settings.autoApertures);
+                            ApplyWindowSelection(*draw, selected, settings);
                             if (!draw->hasUV || (!draw->autoAperture && !settings.legacyTextureMask &&
                                                  draw->aperture == UINT_MAX))
                             {

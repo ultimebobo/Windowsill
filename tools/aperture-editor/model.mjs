@@ -1,4 +1,5 @@
 // Parse, serialize, and edit authored masks in the browser and local service.
+// Normalize a texture path for display and asset discovery.
 export function assetPath(value) {
   const name = String(value).replaceAll('\\', '/').toLowerCase();
   if (!name.startsWith('textures/') || !name.endsWith('.dds') ||
@@ -6,10 +7,12 @@ export function assetPath(value) {
     throw Error('Use a game-relative texture path: textures/.../name.dds');
   return name;
 }
+// Check the supported dimensions of an authored mask.
 export function dimensions(width, height) {
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 8192))
     throw Error('Mask dimensions must be integers between 1 and 8192');
 }
+// Encode painted pixels as horizontal runs.
 export function encodeRows(mask, width, height) {
   dimensions(width, height);
   if (mask.length !== width * height)
@@ -32,6 +35,7 @@ export function encodeRows(mask, width, height) {
   }
   return rows;
 }
+// Validate and expand horizontal runs into a mask.
 export function decodeRows(rows, width, height) {
   dimensions(width, height);
   if (!Array.isArray(rows) || rows.length > 32768)
@@ -49,29 +53,50 @@ export function decodeRows(rows, width, height) {
   }
   return mask;
 }
+// Locate each profile and retain its texture identity and source range.
 export function sections(text) {
   const matches = [...text.matchAll(/^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:;[^\r\n]*)?\r?$/gm) ];
-  return matches.map((match, i) => ({
-                       name : match[1].trim().replaceAll('\\', '/').toLowerCase(),
-                       start : match.index,
-                       end : matches[i + 1]?.index ?? text.length,
-                       text : text.slice(match.index, matches[i + 1]?.index ?? text.length)
-                     }));
+  return matches.map((match, i) => {
+    const end = matches[i + 1]?.index ?? text.length;
+    const section = text.slice(match.index, end);
+    const digest = section.match(/^[ \t]*DiffuseSHA256[ \t]*=[ \t]*([a-fA-F0-9]{64})[ \t]*(?:;[^\r\n]*)?\r?$/m);
+    return {
+      name : match[1].trim().replaceAll('\\', '/').toLowerCase(),
+      start : match.index,
+      end,
+      text : section,
+      diffuseSHA256 : digest?.[1].toLowerCase()
+    };
+  });
 }
+// Normalize scopes the same way as the runtime profile reader.
+function scopeValue(value) {
+  return value.trim().replaceAll('\\', '/').toLowerCase().replace(/^data\/(?=textures\/|meshes\/)/, '');
+}
+
+// Read the authored model and shape restrictions for one section.
 export function scope(section) {
   const key = name =>
       (section.match(new RegExp(`^[ \\t]*${name}[ \\t]*=[ \\t]*([^;\\r\\n]*)`, 'm'))?.[1] ?? '').trim();
   return {
-    model : key('Model').replaceAll('\\', '/').toLowerCase(),
-    shape : key('Shape').replaceAll('\\', '/').toLowerCase()
+    model : scopeValue(key('Model')),
+    shape : scopeValue(key('Shape'))
   };
 }
-export function serializeMask({texture, width, height, rows, model = '', shape = ''}) {
+// Serialize the mask and the exact diffuse DDS it was painted on.
+export function serializeMask({texture, diffuseSHA256, diffuseBytes, width, height, rows, model = '', shape = ''}) {
   texture = assetPath(texture);
+  if (typeof diffuseSHA256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(diffuseSHA256))
+    throw Error('Invalid DiffuseSHA256');
+  if (diffuseBytes !== undefined && (!Number.isInteger(diffuseBytes) || diffuseBytes <= 0 || diffuseBytes > 0xffffffff))
+    throw Error('Invalid DiffuseBytes');
   decodeRows(rows, width, height);
   if ([ model, shape ].some(s => typeof s !== 'string' || /[\r\n;\[\]]/.test(s)))
     throw Error('Invalid scope');
-  const lines = [ `[${texture}]`, `Size=${Math.min(1024, Math.max(16, width, height))}` ];
+  const lines = [ `[${texture}]`, `DiffuseSHA256=${diffuseSHA256.toLowerCase()}` ];
+  if (diffuseBytes !== undefined)
+    lines.push(`DiffuseBytes=${diffuseBytes}`);
+  lines.push(`Size=${Math.min(1024, Math.max(16, width, height))}`);
   if (model)
     lines.push(`Model=${model}`);
   if (shape)
@@ -87,12 +112,11 @@ export function serializeMask({texture, width, height, rows, model = '', shape =
     }
   return lines.join('\n') + '\n';
 }
+// Update only the matching DDS and scope, preserving all other texture variants.
 export function mergeMask(text, profile) {
   const block = serializeMask(profile);
-  const same = sections(text).filter(
-      s => s.name === assetPath(profile.texture) &&
-           scope(s.text).model === (profile.model ?? '').replaceAll('\\', '/').toLowerCase() &&
-           scope(s.text).shape === (profile.shape ?? '').replaceAll('\\', '/').toLowerCase());
+  const variants = sections(text).filter(section => section.diffuseSHA256 === profile.diffuseSHA256.toLowerCase());
+  const same = variants.filter(section => matchesScope(section, profile.model ?? '', profile.shape ?? ''));
   if (same.length) {
     const insert = same[0].start;
     for (const s of same.reverse())
@@ -101,18 +125,26 @@ export function mergeMask(text, profile) {
   }
   // Specific scopes must precede general sections. A new general mask follows
   // any specific sections for this texture instead of hiding them.
-  const insert =
-      sections(text)
-          .find(s => s.name === assetPath(profile.texture) && !scope(s.text).model && !scope(s.text).shape)
-          ?.start ??
-      text.length;
+  const insert = variants.find(section => matchesScope(section, '', ''))?.start ?? text.length;
   return text.slice(0, insert).trimEnd() + '\n\n' + block + '\n' + text.slice(insert);
 }
-export function readMask(text, texture, width, height, model = '', shape = '') {
-  const section =
-      sections(text).find(s => s.name === assetPath(texture) &&
-                               scope(s.text).model === model.trim().replaceAll('\\', '/').toLowerCase() &&
-                               scope(s.text).shape === shape.trim().replaceAll('\\', '/').toLowerCase());
+
+// Match the exact editor scope so editing a new scope leaves the general mask intact.
+function matchesScope(section, model, shape) {
+  const authored = scope(section.text);
+  return authored.model === scopeValue(model) && authored.shape === scopeValue(shape);
+}
+
+// Locate the saved mask for the selected texture bytes and editor scope.
+export function findProfile(text, diffuseSHA256, model = '', shape = '') {
+  if (!diffuseSHA256)
+    return undefined;
+  return sections(text).find(section => section.diffuseSHA256 === diffuseSHA256 &&
+                                      matchesScope(section, model, shape));
+}
+
+// Rasterize an authored section at the dimensions of the selected texture.
+export function readMask(section, width, height) {
   if (!section)
     return new Uint8Array(width * height);
   const size = Number(section.text.match(/^[ \t]*Size[ \t]*=[ \t]*(\d+)/m)?.[1] ?? 1024);
@@ -156,6 +188,7 @@ export function readMask(text, texture, width, height, model = '', shape = '') {
   }
   return out;
 }
+// Measure the overlap of authored and automatic coverage at different resolutions.
 export function compareMasks(expected, width, height, actual, aw, ah) {
   let tp = 0, fp = 0, fn = 0;
   for (let y = 0; y < height; y++)
@@ -187,11 +220,13 @@ export function paintBounds(width, height, start, end = start, radius = 0) {
   };
 }
 
+// Clip a pasted selection to the texture bounds.
 export function pasteBounds(width, height, origin, area) {
   return paintBounds(width, height, origin, {x : origin.x + area.width - 1, y : origin.y + area.height - 1});
 }
 
 export class MaskHistory {
+  // Initialize editable pixels and empty undo and redo histories.
   constructor(width, height, pixels = new Uint8Array(width * height)) {
     this.width = width;
     this.height = height;
@@ -200,9 +235,11 @@ export class MaskHistory {
     this.redoStack = [];
     this.stroke = null;
   }
+  // Begin recording a single brush stroke.
   begin() {
     this.stroke = new Map();
   }
+  // Paint a clipped brush footprint and remember the original pixels.
   paint(x, y, value, radius = 0) {
     const bounds = paintBounds(this.width, this.height, {x, y}, {x, y}, radius);
     for (let py = bounds.top; py < bounds.bottom; py++)
@@ -215,6 +252,7 @@ export class MaskHistory {
         this.pixels[i] = value;
       }
   }
+  // Interpolate brush stamps between consecutive pointer positions.
   line(a, b, value, radius = 0) {
     const steps = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
     for (let i = 0; i <= steps; i++) {
@@ -222,6 +260,7 @@ export class MaskHistory {
       this.paint(Math.round(a.x + (b.x - a.x) * t), Math.round(a.y + (b.y - a.y) * t), value, radius);
     }
   }
+  // Commit the completed stroke as a single undo action.
   end() {
     if (this.stroke?.size) {
       const indices = Uint32Array.from(this.stroke.keys());
@@ -232,6 +271,7 @@ export class MaskHistory {
     this.trim();
     this.stroke = null;
   }
+  // Bound the retained undo history by byte size and action count.
   trim() {
     let bytes =
         this.undoStack.reduce((sum, edit) => sum + edit.indices.byteLength + edit.values.byteLength, 0);
@@ -240,6 +280,7 @@ export class MaskHistory {
       bytes -= edit.indices.byteLength + edit.values.byteLength;
     }
   }
+  // Restore an action and store its inverse in the opposite history.
   swap(from, to) {
     const edit = from.pop();
     if (!edit)
@@ -252,15 +293,19 @@ export class MaskHistory {
     }
     to.push({indices : edit.indices, values});
   }
+  // Restore the pixels before the last edit.
   undo() {
     this.swap(this.undoStack, this.redoStack);
   }
+  // Restore the pixels after the last undone edit.
   redo() {
     this.swap(this.redoStack, this.undoStack);
   }
+  // Fill a clipped rectangular selection in one undoable edit.
   rectangle(a, b, value) {
     return this.writeArea(paintBounds(this.width, this.height, a, b), () => value);
   }
+  // Copy the pixels inside a selected rectangle.
   copyArea({left, top, right, bottom}) {
     const width = right - left, height = bottom - top;
     const pixels = new Uint8Array(width * height);
@@ -270,16 +315,19 @@ export class MaskHistory {
     }
     return {width, height, pixels};
   }
+  // Paste a selection at the requested origin, clipping at the edges.
   pasteArea(origin, area) {
     const bounds = pasteBounds(this.width, this.height, origin, area);
     return this.writeArea(bounds, (x, y) => area.pixels[(y - origin.y) * area.width + x - origin.x]);
   }
+  // Apply a full replacement mask as one undoable edit.
   replace(mask) {
     if (mask.length !== this.pixels.length)
       throw Error('Incorrect mask length');
     return this.writeArea({left : 0, top : 0, right : this.width, bottom : this.height},
                           (x, y) => mask[y * this.width + x]);
   }
+  // Write changed pixels in a bounded area and record their previous values.
   writeArea({left, top, right, bottom}, valueAt) {
     // Count changes first to allocate a compact undo record, even for a large paste.
     let count = 0;

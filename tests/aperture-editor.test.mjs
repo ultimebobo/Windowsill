@@ -13,6 +13,7 @@ import {
   decodeRows,
   serializeMask,
   mergeMask,
+  findProfile,
   readMask,
   compareMasks,
   MaskHistory,
@@ -22,6 +23,8 @@ import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
 import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
 import {createEditorServer} from '../tools/aperture-editor.mjs';
 const workspace = temporaryWorkspace(projectRoot);
+const originalDigest = 'a'.repeat(64);
+const replacementDigest = 'b'.repeat(64);
 // Create an uncompressed DDS with a consistent tint for native helper tests.
 function dds(width = 16, height = 8) {
   const body = Buffer.alloc(128 + width * height * 4);
@@ -51,9 +54,10 @@ test('pixel masks preserve single pixels, holes, empty masks, non-square images 
       mask[i] = i % 2;
     const rows = encodeRows(mask, w, h);
     assert.deepEqual(decodeRows(rows, w, h), mask);
-    const text = serializeMask({texture : 'textures/custom/glass.dds', width : w, height : h, rows});
+    const text = serializeMask({texture : 'textures/custom/glass.dds', diffuseSHA256 : originalDigest,
+                                width : w, height : h, rows});
     assert.ok(text.split('\n').every(line => line.length < 16384));
-    assert.deepEqual(readMask(text, 'textures/custom/glass.dds', w, h), mask);
+    assert.deepEqual(readMask(findProfile(text, originalDigest), w, h), mask);
   }
   assert.deepEqual(decodeRows([], 3, 2), new Uint8Array(6));
   assert.throws(() => decodeRows([ [ 0, 2, 1 ] ], 3, 2), /Invalid/);
@@ -62,8 +66,11 @@ test('pixel masks preserve single pixels, holes, empty masks, non-square images 
 });
 test('saving updates only the matching scope and preserves specific precedence and unrelated profiles', () => {
   const old =
-      '; Header\n[textures/custom/glass.dds]\nModel=meshes/a.nif\nSize=16\nPolygon=0,0 16,0 16,16\n\n[textures/custom/glass.dds]\nSize=16\nGlassOnly=1\n\n[textures/other.dds]\nGlassOnly=1\n';
-  const profile = {texture : 'textures/custom/glass.dds', width : 16, height : 8, rows : [ [ 0, 0, 1 ] ]};
+      `; Header\n[textures/custom/glass.dds]\nDiffuseSHA256=${originalDigest}\nModel=meshes/a.nif\nSize=16\nPolygon=0,0 16,0 16,16\n\n` +
+      `[textures/custom/glass.dds]\nDiffuseSHA256=${originalDigest}\nSize=16\nGlassOnly=1\n\n` +
+      '[textures/other.dds]\nGlassOnly=1\n';
+  const profile = {texture : 'textures/custom/glass.dds', diffuseSHA256 : originalDigest,
+                   width : 16, height : 8, rows : [ [ 0, 0, 1 ] ]};
   const text = mergeMask(old, profile), parsed = sections(text);
   assert.equal(parsed.length, 3);
   assert.match(parsed[0].text, /Model=meshes\/a.nif/);
@@ -72,15 +79,21 @@ test('saving updates only the matching scope and preserves specific precedence a
   const scoped = mergeMask(text, {...profile, model : 'meshes/a.nif'});
   assert.match(sections(scoped)[0].text, /Model=meshes\/a.nif/);
   assert.equal(sections(mergeMask(scoped, profile)).length, 3);
+  const replacement = mergeMask(scoped, {...profile, diffuseSHA256 : replacementDigest, rows : []});
+  assert.equal(sections(replacement).length, 4);
+  assert.equal(readMask(findProfile(replacement, originalDigest), 16, 8)[0], 1);
+  assert.equal(readMask(findProfile(replacement, replacementDigest), 16, 8)[0], 0);
 });
 test('editor import accepts runtime whitespace, inline comments and space-separated polygon coordinates', () => {
   const text =
-      ' ; header\n [ Textures/Custom/Glass.dds ] ; material\n Size = 16 ; UV size\n Polygon = 0, 0  8, 0  8, 16  0, 16 ; left half\n';
-  const mask = readMask(text, 'textures/custom/glass.dds', 16, 8);
+      ` ; header\n [ Textures/Custom/Glass.dds ] ; material\n DiffuseSHA256 = ${originalDigest.toUpperCase()} ; DDS\n` +
+      ' Size = 16 ; UV size\n Polygon = 0, 0  8, 0  8, 16  0, 16 ; left half\n';
+  const mask = readMask(findProfile(text, originalDigest), 16, 8);
   assert.equal(mask.reduce((a, b) => a + b), 64);
-  const merged = mergeMask(text, {texture : 'textures/custom/glass.dds', width : 16, height : 8, rows : []});
+  const merged = mergeMask(text, {texture : 'textures/renamed.dds', diffuseSHA256 : originalDigest,
+                                  width : 16, height : 8, rows : []});
   assert.equal(sections(merged).length, 1);
-  assert.deepEqual(readMask(merged, 'textures/custom/glass.dds', 16, 8), new Uint8Array(128));
+  assert.deepEqual(readMask(findProfile(merged, originalDigest), 16, 8), new Uint8Array(128));
 });
 test('brush strokes interpolate skipped events; erase, undo, redo and redo invalidation retain pixel values',
      () => {
@@ -217,7 +230,11 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        const root = path.join(workspace, 'integration'), output = path.join(workspace, 'output');
        const diffuse = dds();
        writeFixture(root, 'textures/custom/window.dds', diffuse);
-       const service = new EditorService({sources : [ root ], output});
+       const replacement = Buffer.from(diffuse);
+       replacement[128]++;
+       const replacementRoot = path.join(workspace, 'replacement');
+       writeFixture(replacementRoot, 'textures/custom/window.dds', replacement);
+       const service = new EditorService({sources : [root, replacementRoot], output});
        service.scan();
        const id = service.entries[0].id, opened = await service.texture(id);
        assert.equal(opened.width, 16);
@@ -240,7 +257,12 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        assert.ok(fs.existsSync(saved.file));
        assert.ok(fs.existsSync(saved.label));
        const reopened = await service.texture(id);
+       assert.equal(reopened.hasProfile, true);
        assert.deepEqual(reopened.rows, profile.rows);
+       const replacementId = service.entries[1].id;
+       const openedReplacement = await service.texture(replacementId);
+       assert.equal(openedReplacement.hasProfile, false);
+       assert.deepEqual(openedReplacement.rows, []);
        await assert.rejects(service.save(profile), /changed on disk/);
        const second = await service.save({...profile, expectedRevision : reopened.revision, rows : []});
        assert.ok(fs.readFileSync(second.file + '.bak', 'utf8').includes('MaskRow=0 0,1'));
@@ -248,6 +270,10 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        const label = JSON.parse(fs.readFileSync(saved.label, 'utf8'));
        assert.equal(label.texture, 'textures/custom/window.dds');
        assert.deepEqual(label.rows, []);
+       const savedReplacement = await service.save({...profile, id : replacementId, expectedRevision : second.revision});
+       assert.notEqual(savedReplacement.label, saved.label);
+       assert.deepEqual((await service.texture(replacementId)).rows, profile.rows);
+       assert.deepEqual((await service.texture(id)).rows, []);
      });
 
 test('binary texture responses preserve pixels and canceled previews release the request queue', async () => {

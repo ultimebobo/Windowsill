@@ -2,11 +2,13 @@
 #pragma once
 #include "core/AssetPath.h"
 #include <algorithm>
+#include <array>
 #include <bit>
-#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <istream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -14,6 +16,28 @@
 
 namespace ws
 {
+using TextureDigest = std::array<std::uint8_t, 32>;
+
+// Decode the SHA-256 of the source DDS as stored in an aperture profile.
+inline TextureDigest ReadTextureDigest(const std::string& value)
+{
+    TextureDigest digest{};
+    if (value.size() != digest.size() * 2)
+    {
+        throw std::runtime_error("Invalid aperture DiffuseSHA256");
+    }
+    for (size_t i = 0; i < digest.size(); ++i)
+    {
+        const char* start = value.data() + i * 2;
+        const auto [end, error] = std::from_chars(start, start + 2, digest[i], 16);
+        if (error != std::errc{} || end != start + 2)
+        {
+            throw std::runtime_error("Invalid aperture DiffuseSHA256");
+        }
+    }
+    return digest;
+}
+
 struct UVPoint
 {
     float x{}, y{};
@@ -21,12 +45,15 @@ struct UVPoint
 struct ApertureProfile
 {
     std::string texture, model, shape;
+    std::optional<TextureDigest> diffuseDigest;
+    std::uint32_t diffuseBytes{};
     unsigned size{1024};
     bool glassOnly{};
     std::vector<std::vector<UVPoint>> polygons;
     unsigned maskWidth{}, maskHeight{};
     std::vector<std::uint8_t> mask;
     bool maskHasGlass{};
+    // Test whether a UV point is inside an authored polygon.
     static bool InsidePolygon(const std::vector<UVPoint>& poly, float u, float v)
     {
         bool inside = false;
@@ -40,6 +67,7 @@ struct ApertureProfile
         }
         return inside;
     }
+    // Sample authored glass coverage at a UV coordinate.
     bool Contains(float u, float v) const
     {
         if (!mask.empty())
@@ -61,11 +89,14 @@ struct ApertureProfile
         }
         return false;
     }
-    bool Matches(const std::string& t, const std::string& m, const std::string& s) const
+    // Require verified diffuse contents and any authored model or shape restriction.
+    bool Matches(const std::optional<TextureDigest>& digest, const std::string& modelName,
+                 const std::string& shapeName) const
     {
-        return texture == NormalizeAssetPath(t) && (model.empty() || model == NormalizeAssetPath(m)) &&
-               (shape.empty() || shape == NormalizeAssetPath(s));
+        return digest && diffuseDigest == digest && (model.empty() || model == NormalizeAssetPath(modelName)) &&
+               (shape.empty() || shape == NormalizeAssetPath(shapeName));
     }
+    // Convert the authored coverage to a square mask for rendering.
     std::vector<std::uint8_t> Rasterize(unsigned resolution = 1024) const
     {
         if (resolution < 16 || resolution > 2048)
@@ -148,6 +179,7 @@ struct ApertureProfile
         return pixels;
     }
 };
+// Load bounded aperture profiles, preserving legacy masks for manual migration.
 inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
 {
     std::vector<ApertureProfile> result;
@@ -200,7 +232,19 @@ inline std::vector<ApertureProfile> ReadApertures(std::istream& input)
         }
         auto key = trim(line.substr(0, equal)), value = trim(line.substr(equal + 1));
         auto& p = result.back();
-        if (key == "Model")
+        if (key == "DiffuseSHA256")
+        {
+            p.diffuseDigest = ReadTextureDigest(value);
+        }
+        else if (key == "DiffuseBytes")
+        {
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), p.diffuseBytes);
+            if (error != std::errc{} || end != value.data() + value.size() || p.diffuseBytes == 0)
+            {
+                throw std::runtime_error("Invalid aperture DiffuseBytes");
+            }
+        }
+        else if (key == "Model")
         {
             p.model = NormalizeAssetPath(value);
         }

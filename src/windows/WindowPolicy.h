@@ -10,8 +10,7 @@ struct WindowSelection
     bool candidate{};
     unsigned aperture{std::numeric_limits<unsigned>::max()};
 };
-// Mode 1 extends verified coverage; mode 2 also regenerates general atlas
-// profiles from a replacer's pixels. Specific user overrides always win.
+// Mode 1 fills in missing masks. Mode 2 also regenerates general nonempty masks.
 inline bool UseTextureAperture(const std::vector<ApertureProfile>& profiles, unsigned aperture, unsigned mode)
 {
     if (!mode)
@@ -26,9 +25,9 @@ inline bool UseTextureAperture(const std::vector<ApertureProfile>& profiles, uns
     return mode >= 2 && profile.model.empty() && profile.shape.empty() &&
            (profile.mask.empty() || profile.maskHasGlass);
 }
-// An explicit material/mesh profile is sufficient evidence of a candidate,
-// even for assets with no "window" in their name. Exclusions always win.
+// A verified profile can identify any texture name. Exclusions always win.
 inline WindowSelection SelectWindow(const std::vector<ApertureProfile>& profiles, const std::string& texture,
+                                    const std::optional<TextureDigest>& digest,
                                     const std::string& model, const std::string& shape,
                                     const std::vector<std::string>& include,
                                     const std::vector<std::string>& exclude)
@@ -48,7 +47,7 @@ inline WindowSelection SelectWindow(const std::vector<ApertureProfile>& profiles
     for (unsigned i = 0; i < profiles.size(); ++i)
     {
         const auto& profile = profiles[i];
-        if (profile.texture == name && profile.Matches(name, model, shape))
+        if (profile.Matches(digest, model, shape))
         {
             // An empty authored mask suppresses discovery and avoids geometry capture.
             result.candidate = profile.mask.empty() || profile.maskHasGlass;

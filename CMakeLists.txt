@@ -130,6 +130,8 @@ add_library(Windowsill SHARED
   src/scene/SceneDiscovery.h
   src/scene/SceneTraversal.h
   src/scene/SceneTypes.h
+  src/scene/TextureIdentity.cpp
+  src/scene/TextureIdentity.h
   src/windows/FacadeMapping.h
   src/windows/MappingSnapshot.h
   src/windows/TextureAperture.h

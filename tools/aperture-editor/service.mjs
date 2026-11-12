@@ -7,7 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {projectRoot} from '../lib/project.mjs';
 import {discoverTextures, readAsset, findNormal, steamDataFolders} from './assets.mjs';
-import {sections, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs';
+import {sections, findProfile, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs';
 
 const execute = promisify(execFile);
 export const defaultHelper = path.join(projectRoot, 'build/bin/Release/WindowsillTextureTool.exe');
@@ -111,7 +111,7 @@ export class EditorService {
       throw Error('Select a texture from the scanned list');
     const diffuse = readAsset(entry), preview = await textureOperation(this.helper, 'preview', diffuse);
     const normalEntry = findNormal(entry), normal = normalEntry ? readAsset(normalEntry) : null;
-    this.cache = {id, entry, diffuse, normal, preview};
+    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, preview};
     return this.cache;
   }
   // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
@@ -139,6 +139,8 @@ export class EditorService {
     const pixels = decodeRows(rows, width, height);
     const profile = {
       texture : current.entry.texture,
+      diffuseSHA256 : current.diffuseSHA256,
+      diffuseBytes : current.diffuse.length,
       width,
       height,
       rows : encodeRows(pixels, width, height),
@@ -169,12 +171,11 @@ export class EditorService {
     const label = {
       ...profile,
       schema : 1,
-      diffuseSHA256 : hash(current.diffuse),
       normalSHA256 : current.normal ? hash(current.normal) : null,
       detector,
       detectorSHA256 : detectorHash()
     };
-    const labelFile = path.join(labelDir, hash(profile.texture + '\n' + model + '\n' + shape).slice(0, 20) +
+    const labelFile = path.join(labelDir, hash(profile.diffuseSHA256 + '\n' + model + '\n' + shape).slice(0, 20) +
                                               '.expected.json');
     fs.writeFileSync(labelFile, JSON.stringify(label, null, 2) + '\n');
     return {file : this.apertureFile, label : labelFile, revision : hash(text)};
@@ -183,13 +184,14 @@ export class EditorService {
   async texture(id, model = '', shape = '', {binary = false} = {}) {
     const current = await this.load(id), {width, height, pixels} = current.preview;
     const text = this.profileText;
+    const profile = findProfile(text, current.diffuseSHA256, model, shape);
     return {
       width,
       height,
       rgba : binary ? pixels : pixels.toString('base64'),
-      hasProfile : sections(text).some(section => section.name === current.entry.texture),
+      hasProfile : !!profile,
       normal : !!current.normal,
-      rows : encodeRows(readMask(text, current.entry.texture, width, height, model, shape), width, height),
+      rows : encodeRows(readMask(profile, width, height), width, height),
       revision : hash(text)
     };
   }
