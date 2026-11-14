@@ -130,9 +130,45 @@ struct WindowOpening
     WindowSurface surface;
     std::vector<size_t> pieces;
 };
+// Identify short lights separated by a narrow horizontal mullion in one upright opening.
+inline bool StackedWindowLights(const WindowSurface& a, const WindowSurface& b, float horizontalGap,
+                               float verticalGap)
+{
+    const float height = std::min(a.height, b.height);
+    const float width = std::min(a.width, b.width);
+    return width >= .7f * height && std::max(a.width, b.width) <= .5f * (a.height + b.height) &&
+           std::max(a.height, b.height) <= 1.15f * height &&
+           std::max(a.width, b.width) <= 1.15f * width &&
+           verticalGap >= 0 && verticalGap <= .15f * height &&
+           horizontalGap <= -.9f * width;
+}
+
+// Use the projected interior to disambiguate grids that can be joined vertically or horizontally.
+inline bool PreferStackedWindowLights(const WindowSurface& exterior,
+                                      std::span<const WindowOpening> projectedInterior)
+{
+    bool upright = false;
+    for (const auto& opening : projectedInterior)
+    {
+        const auto& source = opening.surface;
+        if (WindowDot(source.normal, exterior.normal) > -.985f)
+        {
+            continue;
+        }
+        if (source.width >= source.height && source.height >= .5f * exterior.height &&
+            source.height <= 1.5f * exterior.height)
+        {
+            return false;
+        }
+        upright |= source.width <= .65f * source.height && source.height >= 1.6f * exterior.height;
+    }
+    return upright;
+}
+
 // Group glass pieces that belong to the same physical opening.
 inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> surfaces, float scale = 1,
-                                                std::span<const std::uint8_t> ignored = {})
+                                                std::span<const std::uint8_t> ignored = {},
+                                                std::span<const WindowOpening> projectedInterior = {})
 {
     const auto usable = [&](size_t index)
     { return (ignored.size() != surfaces.size() || !ignored[index]) && ValidWindowSurface(surfaces[index]); };
@@ -146,32 +182,47 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
         }
         return i;
     };
-    for (size_t i = 0; i < surfaces.size(); ++i)
+    std::vector<bool> stacked(surfaces.size());
+    for (const bool findLights : {true, false})
     {
-        if (!usable(i))
+        if (findLights && projectedInterior.empty())
         {
             continue;
         }
-        const auto& a = surfaces[i];
-        const Vec3 right{-a.normal.y, a.normal.x, 0};
-        for (size_t j = 0; j < i; ++j)
+        for (size_t i = 0; i < surfaces.size(); ++i)
         {
-            const auto& b = surfaces[j];
-            if (!usable(j) || WindowDot(a.normal, b.normal) < .999f ||
-                std::abs(WindowDot(a.center - b.center, a.normal)) > 4 * scale)
+            if (!usable(i) || (findLights && !PreferStackedWindowLights(surfaces[i], projectedInterior)) ||
+                (!findLights && stacked[i]))
             {
                 continue;
             }
-            const float horizontal =
-                std::abs(WindowDot(a.center - b.center, right)) - (a.width + b.width) * .5f;
-            const float vertical = std::abs(a.center.z - b.center.z) - (a.height + b.height) * .5f;
-            // Allow a narrow leading bar between glass pieces. Wider piers
-            // can separate complete bays even when their planes nearly agree.
-            const float horizontalGap = std::min(24 * scale, .2f * std::min(a.width, b.width));
-            const float verticalGap = std::min(24 * scale, .1f * std::min(a.height, b.height));
-            if (horizontal <= horizontalGap && vertical <= verticalGap)
+            const auto& a = surfaces[i];
+            const Vec3 right{-a.normal.y, a.normal.x, 0};
+            for (size_t j = 0; j < i; ++j)
             {
-                parents[root(i)] = root(j);
+                const auto& b = surfaces[j];
+                if (!usable(j) || (!findLights && stacked[j]) || WindowDot(a.normal, b.normal) < .999f ||
+                    std::abs(WindowDot(a.center - b.center, a.normal)) > 4 * scale)
+                {
+                    continue;
+                }
+                const float horizontal =
+                    std::abs(WindowDot(a.center - b.center, right)) - (a.width + b.width) * .5f;
+                const float vertical = std::abs(a.center.z - b.center.z) - (a.height + b.height) * .5f;
+                if (findLights)
+                {
+                    if (StackedWindowLights(a, b, horizontal, vertical))
+                    {
+                        parents[root(i)] = root(j);
+                        stacked[i] = stacked[j] = true;
+                    }
+                }
+                else if (horizontal <= std::min(24 * scale, .2f * std::min(a.width, b.width)) &&
+                         vertical <= std::min(24 * scale, .1f * std::min(a.height, b.height)))
+                {
+                    // Wider piers separate complete bays even when their planes nearly agree.
+                    parents[root(i)] = root(j);
+                }
             }
         }
     }
@@ -1540,7 +1591,6 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
     }
     WindowMatchReport report;
     report.interiorOpenings = WindowOpenings(inside, scale, ignoredInterior);
-    report.exteriorOpenings = WindowOpenings(outside);
     auto raw = report.interiorOpenings;
     for (auto& opening : raw)
     {
@@ -1550,6 +1600,7 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
         s.width /= scale;
         s.height /= scale;
     }
+    report.exteriorOpenings = WindowOpenings(outside, 1, {}, raw);
     const float entranceZ = entrance ? entrance->z : 0;
     report.interiorLevels = WindowLevels(raw, entranceZ, entrance.has_value());
     report.exteriorLevels = WindowLevels(report.exteriorOpenings, entranceZ, entrance.has_value());
@@ -1622,8 +1673,10 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
             {
                 continue;
             }
-            const auto delta = layoutA.Position(source.center, true) -
-                               structuralLayout.Position(target.circle.center, true);
+            // An interior cell can contain only part of the building's vertical range.
+            // Use its door-registered elevation when available.
+            const auto delta = layoutA.Position(source.center, !entrance) -
+                               structuralLayout.Position(target.circle.center, !entrance);
             const auto shift = target.circle.center - source.center;
             // A door places the interior in world space. Distinguish similar
             // drums by that local position, even when city walls enlarge the host bounds.

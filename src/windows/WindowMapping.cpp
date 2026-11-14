@@ -34,6 +34,15 @@ bool IsOpaqueFacadeDraw(const Draw& draw)
 {
     return draw.structure && draw.fullPrecision && draw.surface.x < 0;
 }
+// Limit detail readback to small statics whose bounds can reach an actual opening.
+bool IsNearExteriorOpening(const Draw& draw, const WindowSurface& pane)
+{
+    const auto offset = draw.center - pane.center;
+    const Vec3 tangent{-pane.normal.y, pane.normal.x, 0};
+    return std::abs(WindowDot(offset, pane.normal)) <= draw.radius + 64 &&
+           std::abs(WindowDot(offset, tangent)) <= draw.radius + .5f * pane.width &&
+           std::abs(offset.z) <= draw.radius + .5f * pane.height;
+}
 // Recover a single planar pane when the automatic mask finds no glass.
 void AddEstimatedAperture(std::vector<WindowSurface>& surfaces, std::span<const Vec3> positions,
                           std::span<const std::uint16_t> triangles, std::span<const IndexRange> ranges)
@@ -103,6 +112,7 @@ void WindowMapping::Reset()
     interior.clear();
     exterior.clear();
     facades.clear();
+    facadeDetails.clear();
     snapshot.reset();
     cell = host = 0;
     dirty = false;
@@ -389,7 +399,33 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
+    std::vector<size_t> nextDetails;
+    if (!nextExterior.empty() && std::all_of(nextExterior.begin(), nextExterior.end(),
+                                            [&](size_t index) { return meshes[index].ready; }))
+    {
+        for (const auto& draw : frame.exterior->geometry)
+        {
+            if (!draw.facadeDetail || draw.radius > 256 || !draw.fullPrecision ||
+                draw.owner == frame.host ||
+                std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner) != frame.hostOwners.end())
+            {
+                continue;
+            }
+            const bool nearOpening = std::any_of(nextExterior.begin(), nextExterior.end(),
+                [&](size_t index)
+                {
+                    const auto& surfaces = meshes[index].surfaces;
+                    return std::any_of(surfaces.begin(), surfaces.end(),
+                                       [&](const auto& pane) { return IsNearExteriorOpening(draw, pane); });
+                });
+            if (nearOpening)
+            {
+                nextDetails.push_back(obtain(draw));
+            }
+        }
+    }
     if (nextInterior != interior || nextExterior != exterior || nextFacades != facades ||
+        nextDetails != facadeDetails ||
         std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
         facadeVolume.valid != frame.hostVolume.valid ||
         std::memcmp(&facadeVolume.worldToBox, &frame.hostVolume.worldToBox, sizeof(Mat4)) ||
@@ -399,6 +435,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         interior = std::move(nextInterior);
         exterior = std::move(nextExterior);
         facades = std::move(nextFacades);
+        facadeDetails = std::move(nextDetails);
         doorPortal = frame.portal;
         facadeVolume = frame.hostVolume;
         entrance = frame.exteriorEntrance;
@@ -412,7 +449,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (!pending)
     {
         std::vector<bool> used(meshes.size());
-        for (const auto* list : {&interior, &exterior, &facades})
+        for (const auto* list : {&interior, &exterior, &facades, &facadeDetails})
         {
             for (auto index : *list)
             {
@@ -431,7 +468,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                     retained.push_back(std::move(meshes[i]));
                 }
             }
-            for (auto* list : {&interior, &exterior, &facades})
+            for (auto* list : {&interior, &exterior, &facades, &facadeDetails})
             {
                 for (auto& index : *list)
                 {
@@ -445,7 +482,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     // Do not publish partial assignments: adding a later window must not steal
     // an already visible correspondence during initial readback.
-    for (const auto* list : {&exterior, &interior, &facades})
+    for (const auto* list : {&exterior, &interior, &facades, &facadeDetails})
     {
         for (const auto index : *list)
         {
@@ -453,7 +490,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             {
                 if (!pending)
                 {
-                    Start(index, gpu, bindings, canGenerateAperture, list == &facades);
+                    Start(index, gpu, bindings, canGenerateAperture, list == &facades || list == &facadeDetails);
                 }
                 return windows;
             }
@@ -495,7 +532,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (mappingDirty)
     {
         matchReport = {};
-        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls;
+        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls, details;
         // If a view misses the wall entirely, prefer pieces that actually carry
         // the building's glazing. Connected shells can include nearby city walls.
         for (const auto* list : {&facades, &exterior})
@@ -518,9 +555,17 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 }
             }
         }
+        for (const auto index : facadeDetails)
+        {
+            if (!meshes[index].walls.empty())
+            {
+                details.emplace_back(meshes[index].walls);
+            }
+        }
         const WindowPlacementInput input{doorPortal, frame.hostVolume, frame.exteriorEntrance,
                                          inside, outside, insideSources, outsideSources, framedCircles};
-        placements = PlaceWindows(input, matchReport, walls, glazingWalls.empty() ? entranceWalls : glazingWalls);
+        placements = PlaceWindows(input, matchReport, walls, glazingWalls.empty() ? entranceWalls : glazingWalls,
+                                  details);
         mappingDirty = false;
     }
     const auto& report = matchReport;

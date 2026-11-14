@@ -342,6 +342,54 @@ Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior
     draw.windowCandidate = true;
     return draw;
 }
+// Verify separate window trim moves the rendered portal without using a distant static as a facade.
+void CheckAttachedFacadeReadback(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile glass;
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    auto& draws = snapshot->geometry;
+    draws = {MakeWindow(*gpu.device.Get(), {500, 100, 200}, 10, true),
+             MakeWindow(*gpu.device.Get(), {500, 124, 200}, 20, true),
+             MakeWindow(*gpu.device.Get(), {500, 220, 200}, 21, true)};
+    for (auto& detail : std::span(draws).subspan(1))
+    {
+        detail.windowCandidate = false;
+        detail.facadeDetail = true;
+    }
+    frame.panes = {MakeWindow(*gpu.device.Get(), {0, 0, 200}, 30)};
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu, bindings);
+    Require(windows.size() == 1 && !windows[0].inferred, "attached geometry stole the measured opening");
+    const auto& window = windows.front();
+    Require(Distance2(Transform(window.portal, {500, 124, 200}), frame.panes.front().center) < .01f,
+            "the retained trim did not move the view to the front of the window");
+    const auto clip = WindowExteriorClipPlane(window.portal, window.pane.center, window.roomNormal,
+                                              window.exteriorClearance);
+    const auto distance = [&](Vec3 exterior)
+    {
+        const auto point = Transform(window.portal, exterior);
+        return WindowDot({clip[0], clip[1], clip[2]}, point) + clip[3];
+    };
+    Require(distance({500, 124, 200}) < 0 && distance({500, 220, 200}) > 0,
+            "the cut must remove attached trim and let the scene beyond it render");
+}
+
 // Exercise asynchronous geometry readback and correspondence refresh.
 void CheckWindowMapping(RenderDevice& gpu)
 {
@@ -991,6 +1039,7 @@ int main()
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},
             {"large facade keeps the last exterior match", [&] { CheckLargeWindowMapping(gpu); }},
             {"neighboring building ownership and courtyard readback",
              [&] { CheckIndependentBuildingReadback(gpu); }},

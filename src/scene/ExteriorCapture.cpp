@@ -1,3 +1,4 @@
+// Capture the exterior scene and retain the geometry used to resolve window facades.
 #include "scene/ExteriorCapture.h"
 #include "scene/CaptureBudget.h"
 #include "environment/EnvironmentSampling.h"
@@ -37,7 +38,8 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     std::unordered_set<RE::BSGeometry*> seen;
     std::unordered_set<RE::FormID> structureRefs;
     auto& selection = result.selection;
-    auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure)
+    auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure,
+                       bool staticDetail = false)
     {
         if (fresh->geometry.size() >= settings.maxDraws * 4 || seen.contains(geometry))
         {
@@ -54,6 +56,8 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
             draw->distant |= distant;
             draw->structure = structure && !draw->distant && !draw->alphaBlend && !draw->decal &&
                               !draw->objectLODProxy && draw->effect.x == 0 && draw->radius >= 48;
+            draw->facadeDetail = staticDetail && !draw->distant && !draw->decal &&
+                                 !draw->objectLODProxy && draw->effect.x == 0;
             fresh->geometry.push_back(std::move(*draw));
         }
     };
@@ -65,7 +69,13 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     VisitGeometry(tes.objLODWaterRoot, 0, collectLOD);
     // Visit known references first. Root-only walks can retain static geometry
     // without a reference owner, making the host-shell exclusion ineffective.
-    std::vector<std::pair<RE::NiPointer<RE::NiAVObject>, RE::FormID>> detailRefs;
+    struct ExteriorDetail
+    {
+        RE::NiPointer<RE::NiAVObject> root;
+        RE::FormID owner;
+        bool staticDetail;
+    };
+    std::vector<ExteriorDetail> detailRefs;
     tes.ForEachReferenceInRange(&player, settings.captureRadius,
                                 [&](RE::TESObjectREFR* ref)
                                 {
@@ -90,15 +100,19 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
                                     }
                                     else
                                     {
-                                        detailRefs.emplace_back(root, owner);
+                                        const bool staticDetail = base->Is(RE::FormType::Static,
+                                                                           RE::FormType::MovableStatic);
+                                        detailRefs.push_back({RE::NiPointer<RE::NiAVObject>{root}, owner,
+                                                              staticDetail});
                                     }
                                     return RE::BSContainer::ForEachResult::kContinue;
                                 });
     const auto collectDetail = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { collect(geometry, owner, false, false); };
-    for (const auto& [root, owner] : detailRefs)
+    for (const auto& [root, owner, staticDetail] : detailRefs)
     {
-        VisitGeometry(root.get(), owner, collectDetail);
+        VisitGeometry(root.get(), owner, [&](RE::BSGeometry* geometry, RE::FormID id)
+                      { collect(geometry, id, false, false, staticDetail); });
     }
     // Add terrain and other unreferenced scene geometry without duplicating it.
     VisitGeometry(tes.objRoot, 0, collectDetail);

@@ -44,7 +44,7 @@ async function listCaptures(directory, geometryDirectory) {
 async function captureDetails(file, cell, directory, geometryDirectory) {
   const [capture, scene] = await Promise.all([
     fs.promises.stat(path.join(directory, file)),
-    knownScenes.has(cell) ? null : sceneDetails(geometryDirectory, cell, 'interior')
+    sceneDetails(geometryDirectory, cell, 'interior')
   ]);
   return {file, cell, modified: capture.mtimeMs, title: sceneTitle(cell, scene)};
 }
@@ -57,16 +57,18 @@ async function sceneDetails(directory, cell, side) {
     if (!info.isFile() || info.size > maxSceneBytes) return null;
     const manifest = JSON.parse(await fs.promises.readFile(path.join(folder, `${side}.json`), 'utf8'));
     if (typeof manifest.inputFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(manifest.inputFingerprint)) return null;
-    return {side, inputFingerprint: manifest.inputFingerprint,
+    const title = typeof manifest.title === 'string' ? manifest.title.trim() : '';
+    return {side, inputFingerprint: manifest.inputFingerprint, title,
             editorId: typeof manifest.editorId === 'string' ? manifest.editorId : undefined};
   } catch {
     return null;
   }
 }
 
-// Prefer readable names for the known cells and fall back to the exported editor ID.
+// Prefer a readable scene title and fall back to the exported editor ID.
 function sceneTitle(cell, interior) {
-  return knownScenes.get(cell) ?? interior?.editorId?.replace(/([a-z])([A-Z])/g, '$1 $2') ?? cell;
+  const editorTitle = interior?.editorId?.replace(/([a-z])([A-Z])/g, '$1 $2');
+  return interior?.title || knownScenes.get(cell) || editorTitle || cell;
 }
 
 // Find both sides by cell so a capture opened from disk can use the same library.

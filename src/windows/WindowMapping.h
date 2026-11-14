@@ -87,7 +87,7 @@ class WindowMapping
     std::vector<MappedWindow> windows;
     std::weak_ptr<const Snapshot> snapshot;
     RE::FormID cell{}, host{};
-    std::vector<size_t> interior, exterior, facades;
+    std::vector<size_t> interior, exterior, facades, facadeDetails;
     Mat4 doorPortal{};
     HostVolume facadeVolume;
     std::optional<Vec3> entrance;

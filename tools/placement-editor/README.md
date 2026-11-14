@@ -76,3 +76,6 @@ you can still review the captured window markers and host outlines.
 node tools/placement-scene.mjs <mapping.json> <interior-scene.glb> interior
 node tools/placement-scene.mjs <mapping.json> <exterior-scene.glb> exterior
 ```
+
+To name a capture in the editor, pass the geometry directory and a quoted
+display name after the `interior` argument.

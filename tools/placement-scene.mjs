@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {isMain} from './lib/project.mjs';
-import {readGeometry} from './placement-editor/geometry.mjs';
+import {readGeometry, sceneAnchorMeshes} from './placement-editor/geometry.mjs';
 import {formId, readCapture} from './placement-editor/model.mjs';
 
 // Preserve relevant architecture, including custom models used by captured references.
@@ -63,22 +63,36 @@ export function compactScene(geometry, owners) {
   return Buffer.concat([header, json, jsonPadding, chunk, ...binary]);
 }
 
+// Verify that an export aligns with the capture before marking it for automatic loading.
+export function prepareSceneGeometry(geometry, snapshot, side) {
+  const surfaces = snapshot[side];
+  const owners = new Set(surfaces.map(surface => surface.owner).filter(Number.isInteger).map(formId));
+  if (side === 'exterior') {
+    for (const owner of snapshot.buildingSelection?.owners ?? []) {
+      if (Number.isInteger(owner)) owners.add(formId(owner));
+    }
+  }
+  if (surfaces.some(surface => surface.model && Number.isInteger(surface.owner))) {
+    const anchors = sceneAnchorMeshes(geometry, surfaces);
+    if (!anchors.size) {
+      throw Error('No captured window reference lines up with this export. Check the exported cell and mod profile.');
+    }
+    for (const mesh of anchors) owners.add(mesh.provenance.formId.toUpperCase());
+  } else if (owners.size && !geometry.meshes.some(mesh => owners.has(mesh.provenance?.formId?.toUpperCase()))) {
+    throw Error('No reference IDs overlap this capture. Check the exported cell and mod profile.');
+  }
+  return compactScene(geometry, owners);
+}
+
 // Prepare one interior or exterior context for the editor's local capture library.
-async function main([captureFile, inputFile, side, directory = 'build/placement-editor/geometry']) {
+async function main([captureFile, inputFile, side, directory = 'build/placement-editor/geometry', title]) {
   if (!captureFile || !inputFile || !['interior', 'exterior'].includes(side)) {
-    throw Error('Usage: node tools/placement-scene.mjs <mapping JSON> <Navmesh Generator scene.glb> <interior|exterior> [geometry directory]');
+    throw Error('Usage: node tools/placement-scene.mjs <mapping JSON> <scene.glb> <interior|exterior> [geometry directory] [title]');
   }
   const capture = await readCapture(JSON.parse(fs.readFileSync(captureFile, 'utf8')));
   const bytes = fs.readFileSync(inputFile);
   const geometry = readGeometry(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-  const known = capture.snapshot[side].map(surface => surface.owner);
-  if (side === 'exterior') known.push(...(capture.snapshot.buildingSelection?.owners ?? []));
-  const owners = new Set(known.filter(Number.isInteger).map(formId));
-  const geometryOwners = new Set(geometry.meshes.map(mesh => mesh.provenance?.formId?.toUpperCase()));
-  if (owners.size && ![...owners].some(owner => geometryOwners.has(owner))) {
-    throw Error('No reference IDs overlap this capture. Check the exported cell and mod profile.');
-  }
-  const output = compactScene(geometry, owners);
+  const output = prepareSceneGeometry(geometry, capture.snapshot, side);
   const folder = path.join(directory, formId(capture.snapshot.cell));
   fs.mkdirSync(folder, {recursive: true});
   const file = path.join(folder, `${side}.glb`);
@@ -87,7 +101,7 @@ async function main([captureFile, inputFile, side, directory = 'build/placement-
   const metadataPath = inputFile + '.metadata.json';
   const metadata = fs.existsSync(metadataPath) ? JSON.parse(fs.readFileSync(metadataPath, 'utf8')) : null;
   const scene = metadata?.metadata?.selected_cell;
-  const manifest = {inputFingerprint: capture.fingerprint, editorId: scene?.editor_id};
+  const manifest = {inputFingerprint: capture.fingerprint, editorId: scene?.editor_id, title: title?.trim()};
   const manifestPath = path.join(folder, `${side}.json`);
   fs.writeFileSync(manifestPath + '.tmp', JSON.stringify(manifest) + '\n');
   fs.renameSync(manifestPath + '.tmp', manifestPath);

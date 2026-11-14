@@ -5,7 +5,7 @@ import {
   evaluateLabels, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings
 } from '../tools/placement-editor/model.mjs';
 import {hasSceneAnchor, pickGeometry, readGeometry} from '../tools/placement-editor/geometry.mjs';
-import {compactScene} from '../tools/placement-scene.mjs';
+import {compactScene, prepareSceneGeometry} from '../tools/placement-scene.mjs';
 
 // Produce two pieces of one opening and two competing exterior windows.
 function fixture() {
@@ -166,4 +166,28 @@ test('an earlier scene needs a captured reference with the same model at the sam
   assert.equal(hasSceneAnchor(geometry, [{...surface, owner: 3}]), false);
   assert.equal(hasSceneAnchor(geometry, [{...surface, model: 'Custom/OtherWall.nif'}]), false);
   assert.equal(hasSceneAnchor(geometry, [{...surface, center: [150, 10, 15]}]), false);
+});
+
+test('scene preparation retains a light reference only when its local ID, model and position align', () => {
+  const window = {
+    positions: new Float32Array([100, 0, 0, 100, 20, 0, 100, 0, 30]),
+    indices: new Uint16Array([0, 1, 2]),
+    low: [100, 0, 0], high: [100, 20, 30], layer: 'Render fallback',
+    provenance: {formId: 'FE012834', model: 'Custom/Glazing.nif'}
+  };
+  const surface = {owner: 0xfe056834, model: 'Meshes\\custom\\glazing.nif', center: [100, 10, 15]};
+  const geometry = {meshes: [window]};
+  const packed = prepareSceneGeometry(geometry, {interior: [surface]}, 'interior');
+  const prepared = readGeometry(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength));
+  assert.equal(prepared.triangleCount, 1);
+  assert.equal(hasSceneAnchor(prepared, [surface]), true);
+
+  for (const incompatible of [
+    {...surface, owner: 0xfe056835},
+    {...surface, model: 'Custom/Different.nif'},
+    {...surface, center: [150, 10, 15]}
+  ]) {
+    assert.throws(() => prepareSceneGeometry(geometry, {interior: [incompatible]}, 'interior'),
+                  /No captured window reference lines up/);
+  }
 });

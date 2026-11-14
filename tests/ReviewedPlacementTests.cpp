@@ -47,6 +47,7 @@ struct PlacementCapture
 
 #include "fixtures/ReviewedPlacementCaptures.h"
 #include "fixtures/CandlehearthPlacementCapture.h"
+#include "fixtures/FacadePlacementCaptures.h"
 
 struct ReplayPanes
 {
@@ -84,7 +85,7 @@ void CheckReviewedPose(const ExpectedPlacement& label, const WindowSurface& pane
                        const WindowPlacement& placement, int counterpart, Mat4& rendered)
 {
     Require(placement.valid, "reviewed window has no placement");
-    Require(placement.matched == (counterpart >= 0) && placement.exterior == counterpart,
+    Require(placement.matched == (counterpart >= 0) && (placement.exterior >= 0) == placement.matched,
             "reviewed window has the wrong exterior opening");
     Mat4 assigned{};
     Require(Inverse(placement.portal, assigned) && Inverse(FacadeWindowPortal(placement), rendered),
@@ -249,8 +250,20 @@ void CheckCapture(const PlacementCapture& capture)
                         : static_cast<int>(ReplayIndex(label.exterior, outside.surfaces.size(), reverse));
                 try
                 {
-                    CheckReviewedPose(label, inside.surfaces[interior], placements[interior], exterior,
-                                      rendered[label.interior]);
+                    const auto& placement = placements[interior];
+                    if (exterior >= 0)
+                    {
+                        Require(std::any_of(report.exteriorOpenings.begin(), report.exteriorOpenings.end(),
+                                            [&](const WindowOpening& opening)
+                                            {
+                                                return std::find(opening.pieces.begin(), opening.pieces.end(),
+                                                                 static_cast<size_t>(exterior)) != opening.pieces.end() &&
+                                                       std::find(opening.pieces.begin(), opening.pieces.end(),
+                                                                 static_cast<size_t>(placement.exterior)) != opening.pieces.end();
+                                            }),
+                                "reviewed window was assigned to another exterior opening");
+                    }
+                    CheckReviewedPose(label, inside.surfaces[interior], placement, exterior, rendered[label.interior]);
                     rendered[label.interior] = inverse * rendered[label.interior];
                 }
                 catch (const std::exception& error)
@@ -266,6 +279,162 @@ void CheckCapture(const PlacementCapture& capture)
     }
 }
 
+// Build a vertical wall section from its corners in the tested facade frame.
+void AddWallSection(std::vector<FacadeTriangle>& walls, Vec3 center, Vec3 outward,
+                    float left, float right, float bottom, float top, float depth)
+{
+    const Vec3 tangent{-outward.y, outward.x, 0};
+    const auto point = [&](float lateral, float height)
+    {
+        return center + Vec3{tangent.x * lateral + outward.x * depth,
+                             tangent.y * lateral + outward.y * depth, height};
+    };
+    const std::array vertices{point(left, bottom), point(right, bottom), point(right, top), point(left, top)};
+    const std::array<std::uint16_t, 6> indices{0, 1, 2, 0, 2, 3};
+    const auto triangles = ReadFacadeTriangles(vertices, indices, std::array{IndexRange{0, 6}});
+    walls.insert(walls.end(), triangles.begin(), triangles.end());
+}
+
+// Ensure attached exterior windows and their trim sit behind the rendered Mistveil portal.
+void CheckKeepAttachedWindows()
+{
+    const auto& capture = keepFacadeCapture;
+    const auto inside = ReadPanes(capture.inside, capture.meshes, false);
+    const auto outside = ReadPanes(capture.outside, capture.meshes, false);
+    const WindowPlacementInput input{capture.doorPortal, capture.hostVolume, capture.entrance,
+                                     inside.surfaces, outside.surfaces, inside.sources, outside.sources, {}};
+    std::vector<FacadeTriangle> walls, details;
+    for (const auto& label : capture.expected)
+    {
+        const auto& pane = capture.outside[label.exterior];
+        AddWallSection(walls, pane.center, pane.normal, -15, 15, -30, 100, 8);
+        AddWallSection(details, pane.center, pane.normal, -15, 15, -30, 100, 20.77f);
+        AddWallSection(details, pane.center, pane.normal, -15, 15, -30, 100, 110);
+    }
+    const std::array wallMeshes{std::span<const FacadeTriangle>(walls)};
+    const std::array detailMeshes{std::span<const FacadeTriangle>(details)};
+    WindowMatchReport report;
+    const auto placements = PlaceWindows(input, report, wallMeshes, wallMeshes, detailMeshes);
+    for (const auto& label : capture.expected)
+    {
+        const auto& insidePane = inside.surfaces[label.interior];
+        const auto& exteriorPane = outside.surfaces[label.exterior];
+        Mat4 rendered{};
+        CheckReviewedPose(label, insidePane, placements[label.interior], label.exterior, rendered);
+        const auto anchor = Transform(rendered, insidePane.center);
+        const float depth = WindowDot(anchor - exteriorPane.center, exteriorPane.normal);
+        Require(std::abs(depth - 20.77f) < .1f,
+                "the rendered window must clear attached glazing without moving to distant scenery");
+    }
+}
+
+// Verify that paired rows of glazing at the inn use the corresponding measured exterior lights.
+void CheckInnWindowRows()
+{
+    const auto& capture = innFacadeCapture;
+    const auto inside = ReadPanes(capture.inside, capture.meshes, false);
+    const auto outside = ReadPanes(capture.outside, capture.meshes, false);
+    const WindowPlacementInput input{capture.doorPortal, capture.hostVolume, capture.entrance,
+                                     inside.surfaces, outside.surfaces, inside.sources, outside.sources, {}};
+    WindowMatchReport report;
+    const auto placements = PlaceWindows(input, report, {});
+    constexpr std::array pairs{std::array{0, 1, 0, 1}, std::array{4, 5, 4, 5},
+                               std::array{14, 15, 8, 9}, std::array{22, 23, 12, 13},
+                               std::array{9, 10, 16, 17}};
+    for (const auto& pair : pairs)
+    {
+        for (size_t level = 0; level < 2; ++level)
+        {
+            const auto& placement = placements[pair[level]];
+            Require(placement.valid && placement.matched, "a corresponding exterior light became an estimate");
+            const auto& target = outside.surfaces[placement.exterior];
+            const auto& expected = outside.surfaces[pair[level + 2]];
+            Require(std::abs(target.center.z - expected.center.z) < .1f &&
+                        WindowDot(target.normal, expected.normal) > .999f,
+                    "a paired light moved to a different row or facade");
+        }
+    }
+}
+
+// Replay the captured tower and check the lower ring and two types of wall obstruction.
+void CheckCollegeFacades()
+{
+    const auto& capture = collegeFacadeCapture;
+    const auto inside = ReadPanes(capture.inside, capture.meshes, false);
+    const auto outside = ReadPanes(capture.outside, capture.meshes, false);
+    const WindowPlacementInput input{capture.doorPortal, capture.hostVolume, capture.entrance,
+                                     inside.surfaces, outside.surfaces, inside.sources, outside.sources,
+                                     capture.framedCircles};
+    WindowMatchReport report;
+    const auto placements = PlaceWindows(input, report, {});
+    const auto views = CurrentWindowViews(report, placements);
+    size_t smallWindows = 0;
+    for (size_t index = 0; index < views.size(); ++index)
+    {
+        const auto& surface = report.interiorOpenings[index].surface;
+        const auto& placement = placements[report.interiorOpenings[index].pieces.front()];
+        if (placement.method == WindowPlacementMethod::Curve && surface.height < surface.width)
+        {
+            ++smallWindows;
+            Require(std::abs(views[index].center.z - capture.framedCircles.front().circle.center.z) < 1.f,
+                    "an upper window in this interior cell skipped to a higher exterior storey");
+        }
+    }
+    Require(smallWindows >= 10, "the small curved windows lost their facade registration");
+
+    for (const size_t pane : {12, 17, 24, 39})
+    {
+        const auto opening = std::find_if(report.interiorOpenings.begin(), report.interiorOpenings.end(),
+                                          [&](const WindowOpening& item) { return item.pieces.front() == pane; });
+        Require(opening != report.interiorOpenings.end(), "the captured long window is missing");
+        const auto view = views[opening - report.interiorOpenings.begin()];
+        Require(view.valid && view.target < 0 && placements[pane].method == WindowPlacementMethod::Curve,
+                "the captured long window lost its inferred bay");
+
+        const float width = opening->surface.width / view.scale;
+        const float height = opening->surface.height / view.scale;
+        const auto interiorCenter = opening->surface.center;
+        const bool blockedCenter = pane == 12 || pane == 24;
+        std::vector<FacadeTriangle> walls;
+        if (blockedCenter)
+        {
+            // A faceted projection covers the center, but offers no single wall across the aperture.
+            AddWallSection(walls, view.center, view.normal, -.6f * width, 0, -height, height, width);
+            AddWallSection(walls, view.center, view.normal, 0, .6f * width, -height, height, .9f * width);
+        }
+        else
+        {
+            AddWallSection(walls, view.center, view.normal, -2 * width, 2 * width, -height, height, 12);
+            const float side = pane == 17 ? -1.f : 1.f;
+            const float edge = side * .2f * width, end = side * 2 * width;
+            AddWallSection(walls, view.center, view.normal, std::min(edge, end), std::max(edge, end),
+                           -height, height, width);
+        }
+        const std::array meshes{std::span<const FacadeTriangle>(walls)};
+        const auto fitted = PlaceWindows(input, report, meshes, meshes);
+        const auto& result = fitted[pane];
+        Mat4 inverse{};
+        Require(result.valid && result.facadeSupported && Inverse(FacadeWindowPortal(result), inverse),
+                "the obstructed curved bay did not find a usable facade");
+        const auto actual = Transform(inverse, interiorCenter);
+        const auto offset = actual - view.center;
+        const Vec3 tangent{-view.normal.y, view.normal.x, 0};
+        if (blockedCenter)
+        {
+            Require(WindowDot(offset, view.normal) >= width - .1f &&
+                        std::abs(WindowDot(offset, tangent)) < 1.f,
+                    "the near-door bay remained behind the projecting wall");
+        }
+        else
+        {
+            Require(std::abs(WindowDot(offset, view.normal) - 12.f) < 1.f &&
+                        std::abs(WindowDot(offset, tangent)) >= .3f * width - 1.f &&
+                        result.facadeClearance < 1.f,
+                    "the next curved bay did not move beside the projecting wall");
+        }
+    }
+}
+
 } // namespace
 
 // Run the reviewed placement captures.
@@ -273,5 +442,9 @@ int main()
 {
     return test::Run({{"Jorrvaskr reviewed windows", [] { CheckCapture(jorrvaskrCapture); }},
                       {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }},
-                      {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }}});
+                      {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }},
+                      {"Mistveil reviewed stacked lights", [] { CheckCapture(keepFacadeCapture); }},
+                      {"Mistveil attached exterior windows", CheckKeepAttachedWindows},
+                      {"Inn measured glazing rows stay aligned", CheckInnWindowRows},
+                      {"College curved windows and wall obstructions", CheckCollegeFacades}});
 }

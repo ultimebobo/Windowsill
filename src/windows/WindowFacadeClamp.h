@@ -117,6 +117,8 @@ struct FacadeInterval
     float low{-INFINITY}, high{INFINITY};
 };
 
+inline constexpr float CurvedFacadeObstructionAlignment = .25f;
+
 // Intersect a wall triangle with a horizontal line and return its lateral span.
 inline std::optional<FacadeInterval> FacadeSlice(const FacadeTriangle& wall, Vec3 center, Vec3 tangent)
 {
@@ -313,11 +315,12 @@ inline std::optional<Vec3> NearestSupportedFacade(Vec3 center, Vec3 outward, flo
 }
 
 // Clamp against the entire aperture footprint, including partial wall obstructions.
-inline Vec3 WindowFacadeClearance(Vec3 center, Vec3 outward, float width, float height, FacadeMeshes meshes)
+inline Vec3 WindowFacadeClearance(Vec3 center, Vec3 outward, float width, float height, FacadeMeshes meshes,
+                                  float minimumAlignment = .75f, float maximumReach = INFINITY)
 {
     const Vec3 tangent{-outward.y, outward.x, 0};
     const float halfWidth = .5f * width, halfHeight = .5f * height;
-    const float limit = std::clamp(2 * std::max(width, height), 128.f, 384.f);
+    const float limit = std::min(maximumReach, std::clamp(2 * std::max(width, height), 128.f, 384.f));
     const float reachX = limit * std::abs(outward.x) + halfWidth * std::abs(tangent.x);
     const float reachY = limit * std::abs(outward.y) + halfWidth * std::abs(tangent.y);
     std::optional<float> front;
@@ -328,7 +331,7 @@ inline Vec3 WindowFacadeClearance(Vec3 center, Vec3 outward, float width, float 
             if (wall.high.x < center.x - reachX || wall.low.x > center.x + reachX ||
                 wall.high.y < center.y - reachY || wall.low.y > center.y + reachY ||
                 wall.high.z < center.z - halfHeight || wall.low.z > center.z + halfHeight ||
-                std::abs(WindowDot(wall.normal, outward)) < .75f)
+                std::abs(WindowDot(wall.normal, outward)) < minimumAlignment)
             {
                 continue;
             }
@@ -345,6 +348,14 @@ inline Vec3 WindowFacadeClearance(Vec3 center, Vec3 outward, float width, float 
         return {outward.x * *front, outward.y * *front, 0};
     }
     return {};
+}
+
+// Clear separate glazing and trim mounted directly in front of the mapped opening.
+inline Vec3 WindowFacadeDetailOffset(Vec3 center, Vec3 outward, float width, float height,
+                                     FacadeMeshes details)
+{
+    const float revealDepth = std::clamp(.5f * std::max(width, height), 24.f, 64.f);
+    return WindowFacadeClearance(center, outward, width, height, details, .75f, revealDepth);
 }
 
 // Place estimates only on a supported wall; measured glass already provides its own footprint.
@@ -369,9 +380,101 @@ inline std::optional<Vec3> WindowFacadeOffset(Vec3 center, Vec3 outward, float w
     return *supported - center;
 }
 
+// Find the exterior wall at the center of a proposed bay, allowing for a faceted seam.
+inline std::optional<float> CurvedFacadeDepth(Vec3 center, Vec3 outward, float reach, FacadeMeshes meshes)
+{
+    const Vec3 tangent{-outward.y, outward.x, 0};
+    const float reachX = reach * std::abs(outward.x) + 1.f;
+    const float reachY = reach * std::abs(outward.y) + 1.f;
+    std::optional<float> nearest;
+    for (const auto mesh : meshes)
+    {
+        for (const auto& wall : mesh)
+        {
+            if (wall.high.x < center.x - reachX || wall.low.x > center.x + reachX ||
+                wall.high.y < center.y - reachY || wall.low.y > center.y + reachY ||
+                wall.high.z < center.z - 1.f || wall.low.z > center.z + 1.f ||
+                WindowDot(wall.normal, outward) < .9f)
+            {
+                continue;
+            }
+            const auto depth = FacadeDepth(wall, center, tangent, outward, 1.f, 1.f, reach, reach);
+            if (depth && (!nearest || std::abs(*depth) < std::abs(*nearest)))
+            {
+                nearest = depth;
+            }
+        }
+    }
+    return nearest;
+}
+
+// Keep a missing bay on its curved facade while avoiding a projecting wall beside it.
+inline std::optional<Vec3> FitCurvedFacadeBay(Vec3 center, Vec3 outward, float width, float height,
+                                             FacadeMeshes walls, FacadeMeshes preferred,
+                                             FacadeInterval allowed, std::optional<Vec3> fitted)
+{
+    const auto anchor = center + fitted.value_or(Vec3{});
+    const auto clearanceAt = [&](Vec3 point, float span)
+    {
+        return WindowDot(WindowFacadeClearance(point, outward, span, height, walls,
+                                               CurvedFacadeObstructionAlignment),
+                         outward);
+    };
+    const float trimAllowance = .3f * width;
+    const float clearance = clearanceAt(anchor, width);
+    if (fitted && clearance <= trimAllowance)
+    {
+        return fitted;
+    }
+
+    const Vec3 tangent{-outward.y, outward.x, 0};
+    if (fitted)
+    {
+        // A small shift along the wall can clear a pier without moving the view onto its front.
+        const float initialShift = WindowDot(*fitted, tangent);
+        for (int step = 1; step <= 8; ++step)
+        {
+            std::optional<Vec3> best;
+            for (const float direction : {-1.f, 1.f})
+            {
+                const float shift = step * width * direction / 8;
+                if (initialShift + shift < allowed.low || initialShift + shift > allowed.high)
+                {
+                    continue;
+                }
+                const auto seed = anchor + Vec3{shift * tangent.x, shift * tangent.y, 0};
+                const auto depth =
+                    CurvedFacadeDepth(seed, outward, trimAllowance, preferred.empty() ? walls : preferred);
+                if (!depth)
+                {
+                    continue;
+                }
+                const auto candidate = seed + Vec3{*depth * outward.x, *depth * outward.y, 0};
+                if (clearanceAt(candidate, width) <= trimAllowance &&
+                    (!best || Distance2(candidate, center) < Distance2(*best, center)))
+                {
+                    best = candidate;
+                }
+            }
+            if (best)
+            {
+                return *best - center;
+            }
+        }
+    }
+
+    // A convex or faceted projection can block the bay without offering a single flat patch.
+    // Require structure in front of the center before moving the whole aperture outside it.
+    if (clearanceAt(anchor, .2f * width) > trimAllowance)
+    {
+        return anchor - center + Vec3{clearance * outward.x, clearance * outward.y, 0};
+    }
+    return fitted;
+}
+
 // Keep grouped panes on the same wall, regardless of the solver that paired them.
 inline void ClampWindowFacades(const WindowMatchReport& report, std::span<WindowPlacement> placements,
-                               FacadeMeshes meshes, FacadeMeshes preferred = {})
+                               FacadeMeshes meshes, FacadeMeshes preferred = {}, FacadeMeshes details = {})
 {
     const auto views = CurrentWindowViews(report, placements);
     std::vector<Vec3> outward(views.size());
@@ -429,6 +532,13 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
             // The opening is interpolated on a measured facade. Keep its registration and clip forward trim.
             placement.facadeClearance =
                 WindowDot(WindowFacadeClearance(origin(i), view.normal, width, height, meshes), view.normal);
+            if (measured)
+            {
+                placement.facadeClearance =
+                    std::max(placement.facadeClearance,
+                             WindowDot(WindowFacadeDetailOffset(origin(i), view.normal, width, height, details),
+                                       view.normal));
+            }
             for (const auto piece : opening.pieces)
             {
                 placements[piece] = placement;
@@ -437,7 +547,7 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
         }
         auto portal = placement.portal;
         auto normal = view.normal;
-        if (meshes.empty())
+        if (meshes.empty() && details.empty())
         {
             continue;
         }
@@ -470,8 +580,18 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
                                              {-surface.normal.x, -surface.normal.y, 0}, normal, view.scale);
             }
         }
-        const auto offset =
+        auto offset =
             WindowFacadeOffset(origin(i), normal, width, height, measured, meshes, preferred, orderLimits[i]);
+        const bool estimatedCurve = !measured && placement.method == WindowPlacementMethod::Curve;
+        if (estimatedCurve)
+        {
+            offset = FitCurvedFacadeBay(origin(i), normal, width, height, meshes, preferred, orderLimits[i],
+                                        offset);
+        }
+        if (measured && offset)
+        {
+            *offset = *offset + WindowFacadeDetailOffset(origin(i) + *offset, normal, width, height, details);
+        }
         if (offset)
         {
             placement.portal = portal;
@@ -489,9 +609,12 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
         }
         placement.facadeSupported = offset.has_value();
         placement.facadeOffset = placement.slotOffset + offset.value_or(Vec3{});
+        const float obstructionAlignment = estimatedCurve ? CurvedFacadeObstructionAlignment : .75f;
         placement.facadeClearance =
             !measured && offset
-                ? WindowDot(WindowFacadeClearance(origin(i) + *offset, normal, width, height, meshes), normal)
+                ? WindowDot(WindowFacadeClearance(origin(i) + *offset, normal, width, height, meshes,
+                                                   obstructionAlignment),
+                            normal)
                 : 0;
         for (const auto piece : opening.pieces)
         {

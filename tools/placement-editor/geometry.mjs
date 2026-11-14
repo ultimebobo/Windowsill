@@ -88,25 +88,41 @@ function modelPath(path) {
   return typeof path === 'string' ? path.toLowerCase().replaceAll('\\', '/').replace(/^meshes\//, '') : '';
 }
 
-// Require a captured window reference and model at the expected Skyrim coordinates.
-export function hasSceneAnchor(geometry, surfaces) {
-  const meshesByOwner = new Map();
+// Ignore the load-order slot of a light reference while retaining its local record ID.
+function sceneReferenceKey(reference) {
+  return /^FE[0-9A-F]{6}$/.test(reference) ? `FE:${reference.slice(-3)}` : reference;
+}
+
+// Find meshes anchored by reference, model and position even when light slots differ between loaders.
+export function sceneAnchorMeshes(geometry, surfaces) {
+  const meshesByReference = new Map();
   for (const mesh of geometry.meshes) {
     const reference = mesh.provenance?.formId;
     if (typeof reference !== 'string') continue;
-    const owner = reference.toUpperCase();
-    if (!meshesByOwner.has(owner)) meshesByOwner.set(owner, []);
-    meshesByOwner.get(owner).push(mesh);
+    const key = sceneReferenceKey(reference.toUpperCase());
+    if (!meshesByReference.has(key)) meshesByReference.set(key, []);
+    meshesByReference.get(key).push(mesh);
   }
   const tolerance = 8; // Allow small differences between export and render bounds.
-  return surfaces.some(surface => {
+  const anchors = new Set();
+  for (const surface of surfaces) {
     const model = modelPath(surface.model);
-    if (!model || !Number.isInteger(surface.owner)) return false;
-    return meshesByOwner.get(formId(surface.owner))?.some(mesh =>
-      model === modelPath(mesh.provenance.model) &&
-      surface.center.every((value, axis) => value >= mesh.low[axis] - tolerance &&
-                                            value <= mesh.high[axis] + tolerance));
-  });
+    if (!model || !Number.isInteger(surface.owner)) continue;
+    const candidates = meshesByReference.get(sceneReferenceKey(formId(surface.owner))) ?? [];
+    for (const mesh of candidates) {
+      if (model === modelPath(mesh.provenance.model) &&
+          surface.center.every((value, axis) => value >= mesh.low[axis] - tolerance &&
+                                                value <= mesh.high[axis] + tolerance)) {
+        anchors.add(mesh);
+      }
+    }
+  }
+  return anchors;
+}
+
+// Require at least one captured window to line up with the exported scene.
+export function hasSceneAnchor(geometry, surfaces) {
+  return sceneAnchorMeshes(geometry, surfaces).size > 0;
 }
 
 // Reject mesh bounds that a picking ray cannot intersect.

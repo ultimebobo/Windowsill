@@ -16,5 +16,6 @@ struct WindowPlacementInput
 
 // Infer window correspondence and resolve facade clearance.
 std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, WindowMatchReport& report,
-                                          FacadeMeshes walls, FacadeMeshes preferredWalls = {});
+                                          FacadeMeshes walls, FacadeMeshes preferredWalls = {},
+                                          FacadeMeshes facadeDetails = {});
 } // namespace ws

@@ -1,5 +1,6 @@
 // Run window correspondence and facade fitting for captured scene geometry.
 #include "windows/WindowPlacementRules.h"
+#include "windows/WindowFacadePlacement.h"
 #include <map>
 
 namespace ws
@@ -56,11 +57,105 @@ std::vector<std::uint8_t> InteriorWindowOverlays(std::span<const WindowSurface> 
     }
     return ignored;
 }
+
+// Test whether two similar openings form consecutive lights on the same wall.
+bool AdjacentWindowLight(const WindowSurface& a, const WindowSurface& b)
+{
+    const auto offset = b.center - a.center;
+    const float height = std::min(a.height, b.height), width = std::min(a.width, b.width);
+    const float rise = std::abs(offset.z);
+    return WindowDot(a.normal, b.normal) >= .999f && std::hypot(offset.x, offset.y) < .15f * width &&
+           std::max(a.width, b.width) <= 1.15f * width && std::max(a.height, b.height) <= 1.15f * height &&
+           rise >= .95f * height && rise <= 1.2f * height;
+}
+
+// Complete an aligned pair of lights when a single measured match chose one of its levels.
+void CompleteWindowLightPairs(const WindowMatchReport& report, std::span<WindowPlacement> placements)
+{
+    auto views = CurrentWindowViews(report, placements);
+    std::vector<bool> claimed(report.exteriorOpenings.size());
+    for (const auto& view : views)
+    {
+        if (view.target >= 0)
+        {
+            claimed[view.target] = true;
+        }
+    }
+    for (size_t index = 0; index < views.size(); ++index)
+    {
+        const auto& anchor = views[index];
+        if (anchor.target < 0)
+        {
+            continue;
+        }
+        const auto& source = report.interiorOpenings[index].surface;
+        const auto& target = report.exteriorOpenings[anchor.target].surface;
+        std::optional<size_t> sourceNeighbor, targetNeighbor;
+        for (size_t neighbor = 0; neighbor < views.size(); ++neighbor)
+        {
+            if (views[neighbor].valid && views[neighbor].target < 0 &&
+                AdjacentWindowLight(source, report.interiorOpenings[neighbor].surface))
+            {
+                if (sourceNeighbor)
+                {
+                    sourceNeighbor.reset();
+                    break;
+                }
+                sourceNeighbor = neighbor;
+            }
+        }
+        if (!sourceNeighbor)
+        {
+            continue;
+        }
+        for (size_t neighbor = 0; neighbor < claimed.size(); ++neighbor)
+        {
+            if (!claimed[neighbor] && AdjacentWindowLight(target, report.exteriorOpenings[neighbor].surface))
+            {
+                if (targetNeighbor)
+                {
+                    targetNeighbor.reset();
+                    break;
+                }
+                targetNeighbor = neighbor;
+            }
+        }
+        if (!targetNeighbor)
+        {
+            continue;
+        }
+        const auto& otherSource = report.interiorOpenings[*sourceNeighbor].surface;
+        const auto& otherTarget = report.exteriorOpenings[*targetNeighbor].surface;
+        const auto& anchorPlacement = placements[report.interiorOpenings[index].pieces.front()];
+        if (anchorPlacement.registeredFacade || anchorPlacement.method == WindowPlacementMethod::Curve ||
+            std::abs(source.height / anchor.scale - target.height) > .15f * target.height ||
+            std::abs(source.width / anchor.scale - target.width) > .15f * target.width)
+        {
+            continue;
+        }
+        const size_t originalTarget = static_cast<size_t>(anchor.target);
+        size_t first = originalTarget, second = *targetNeighbor;
+        if ((source.center.z < otherSource.center.z) != (target.center.z < otherTarget.center.z))
+        {
+            std::swap(first, second);
+        }
+        for (const auto& [inside, outside] : {std::pair{index, first}, std::pair{*sourceNeighbor, second}})
+        {
+            const auto& interior = report.interiorOpenings[inside].surface;
+            const auto& exterior = report.exteriorOpenings[outside].surface;
+            views[inside] = {exterior.center, exterior.normal, WindowOpeningScale(interior, exterior),
+                             static_cast<int>(outside), true};
+            StoreRefinedWindowView(inside, views[inside], report, placements);
+        }
+        claimed[*targetNeighbor] = true;
+    }
+}
 } // namespace
 
 // Run the same complete placement pipeline for live geometry and numeric replays.
 std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, WindowMatchReport& report,
-                                          FacadeMeshes walls, FacadeMeshes preferredWalls)
+                                          FacadeMeshes walls, FacadeMeshes preferredWalls,
+                                          FacadeMeshes facadeDetails)
 {
     std::vector<std::uint32_t> exteriorOwners;
     if (input.outsideSources.size() == input.outside.size())
@@ -74,7 +169,8 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
     const auto overlays = InteriorWindowOverlays(input.inside, input.insideSources);
     auto placements = AlignWindows(input.inside, input.outside, input.doorPortal, input.hostVolume,
                                    input.entrance, &report, input.framedCircles, exteriorOwners, overlays);
-    ClampWindowFacades(report, placements, walls, preferredWalls);
+    CompleteWindowLightPairs(report, placements);
+    ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);
     return placements;
 }
 } // namespace ws

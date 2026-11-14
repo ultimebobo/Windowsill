@@ -190,7 +190,8 @@ if(BUILD_TESTING)
   add_executable(WindowsillReviewedPlacementTests
     tests/ReviewedPlacementTests.cpp
     tests/fixtures/CandlehearthPlacementCapture.h
-    tests/fixtures/ReviewedPlacementCaptures.h)
+    tests/fixtures/ReviewedPlacementCaptures.h
+    tests/fixtures/FacadePlacementCaptures.h)
   target_include_directories(WindowsillReviewedPlacementTests PRIVATE src)
   target_link_libraries(WindowsillReviewedPlacementTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME reviewed_window_placements COMMAND WindowsillReviewedPlacementTests)
