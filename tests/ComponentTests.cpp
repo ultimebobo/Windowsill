@@ -248,6 +248,12 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     sameGlow.apertureGlow = RetainTextureView(withGlow.apertureGlow.Get());
     Require(bindings.FindAutomaticAperture(sameGlow) == bindings.FindAutomaticAperture(withGlow),
             "the same glow texture through a different view lost its cached mask");
+    auto withMaterialMask = second;
+    withMaterialMask.apertureMaterialMask = MakeDraw(*gpu.device.Get()).diffuse;
+    Require(!bindings.FindAutomaticAperture(withMaterialMask), "different material evidence reused the cached mask");
+    bindings.PrepareApertures({second, withMaterialMask});
+    Require(bindings.FindAutomaticAperture(withMaterialMask).value_or(nullptr),
+            "the draw path did not prepare a mask for changed material evidence");
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
 }

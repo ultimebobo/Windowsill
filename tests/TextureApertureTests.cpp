@@ -1,4 +1,4 @@
-// Verify aperture generation using synthetic diffuse, normal, reflection, and glow textures.
+// Verify aperture generation using synthetic diffuse, normal, and companion maps.
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
@@ -53,11 +53,12 @@ class TextureMaskFixture final : public test::SoftwareDevice
     std::vector<std::uint8_t> GenerateMask(ID3D11ShaderResourceView* color,
                                            ID3D11ShaderResourceView* normal = nullptr, bool srgb = false,
                                            ID3D11ShaderResourceView* environmentMask = nullptr,
-                                           ID3D11ShaderResourceView* glow = nullptr)
+                                           ID3D11ShaderResourceView* glow = nullptr,
+                                           ID3D11ShaderResourceView* materialMask = nullptr)
     {
         ComPtr<ID3D11ShaderResourceView> output;
         CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output,
-                                        atlasClassifier.Get(), environmentMask, glow));
+                                        atlasClassifier.Get(), environmentMask, glow, materialMask));
         ComPtr<ID3D11Resource> resource;
         output->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
@@ -824,6 +825,81 @@ void CheckShadedReflection(TextureMaskFixture& fixture)
             "Reflection threshold lost shaded glass or opened the matte");
 }
 
+// Verify coarse glass coverage preserves diffuse lead, shaded glass, and opaque stone.
+void CheckMaterialMask(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 192;
+    constexpr unsigned maskWidth = width / 4, maskHeight = height / 4;
+    std::vector<std::uint32_t> diffuse(width * height);
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const bool window = x >= 40 && x < 216 && y >= 32 && y < 160;
+            const bool lead = std::abs(3 * (x - 128) - 2 * (y - 96)) <= 4;
+            // The lead is brighter than some shaded glass and needs local contrast.
+            const unsigned value = !window ? 55 + (x * 13 + y * 7) % 25
+                                           : lead ? 90 : (x < 65 ? 85 : 150);
+            diffuse[y * width + x] = 0xff000000 | value * 0x010101;
+        }
+    }
+    std::vector<std::uint32_t> coarse(maskWidth * maskHeight, 0xff000000);
+    for (unsigned y = 8; y < 40; ++y)
+    {
+        for (unsigned x = 10; x < 54; ++x)
+        {
+            // The mask marks the panes but blurs the lead at its lower resolution.
+            const bool nearLead = std::abs(3 * (int(x) - 32) - 2 * (int(y) - 24)) <= 5;
+            const unsigned value = nearLead ? 12 : (x < 16 ? 7 : 100);
+            coarse[y * maskWidth + x] |= value * 0x010101;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto srgb = fixture.MakeTexture(width, height, diffuse, true);
+    auto mask = fixture.MakeTexture(maskWidth, maskHeight, coarse);
+    const auto detect = [&](ID3D11ShaderResourceView* source, bool decode, ID3D11ShaderResourceView* hint)
+    { return fixture.GenerateMask(source, nullptr, decode, nullptr, nullptr, hint); };
+    const auto found = detect(color.Get(), false, mask.Get());
+    // Allow a few boundary disagreements from sRGB conversion precision.
+    const auto decoded = detect(srgb.Get(), true, mask.Get());
+    unsigned different = 0;
+    for (size_t i = 0; i < found.size(); ++i)
+    {
+        different += found[i] != decoded[i];
+    }
+    Require(different < found.size() / 200, "sRGB decoding changed material-mask coverage");
+    for (const auto* result : {&found, &decoded})
+    {
+        Require((*result)[96 * width + 52] == 255, "Coarse material evidence lost shaded glass");
+        Require((*result)[96 * width + 162] == 255, "Coarse material evidence lost bright glass");
+        Require((*result)[96 * width + 128] == 0, "Coarse material evidence opened diagonal lead");
+        Require((*result)[96 * width + 20] == 0, "Coarse material evidence opened stone");
+    }
+
+    // A material map from a different layout or with no contrast must fall back.
+    auto uniform = fixture.MakeTexture(maskWidth, maskHeight,
+                                       std::vector<std::uint32_t>(coarse.size(), 0xff606060));
+    std::rotate(coarse.begin(), coarse.begin() + 23 * maskWidth, coarse.end());
+    auto displaced = fixture.MakeTexture(maskWidth, maskHeight, coarse);
+    const auto fallback = detect(color.Get(), false, nullptr);
+    Require(found != fallback && fallback == detect(color.Get(), false, uniform.Get()) &&
+                fallback == detect(color.Get(), false, displaced.Get()),
+            "An unrelated material mask changed the diffuse fallback");
+
+    // Use the same coverage sampler and surface splitter as placement.
+    const std::vector<ws::Vec3> positions{{0, 0, 0}, {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
+                                          {32, 0, 0}, {48, 0, 0}, {48, 0, 32}, {32, 0, 32}};
+    const std::vector<ws::UVPoint> uv{{.64f, .4f}, {.75f, .4f}, {.75f, .6f}, {.64f, .6f},
+                                      {.02f, .4f}, {.1f, .4f}, {.1f, .6f}, {.02f, .6f}};
+    const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
+    { return found[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+    const auto surfaces = ws::SplitWindowSurfaces(
+        positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
+    Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
+            "Placement should see the glass quad and ignore the stone quad");
+}
+
 // Verify separated glass palettes preserve shadowed glass and crisp opaque dividers.
 void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
 {
@@ -948,6 +1024,7 @@ int main()
         {"CheckAlignedGlow", [&] { CheckAlignedGlow(fixture); }},
         {"CheckTexturedGlow", [&] { CheckTexturedGlow(fixture); }},
         {"CheckShadedReflection", [&] { CheckShadedReflection(fixture); }},
+        {"CheckMaterialMask", [&] { CheckMaterialMask(fixture); }},
         {"CheckSeparatedGlassPalettes", [&] { CheckSeparatedGlassPalettes(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},

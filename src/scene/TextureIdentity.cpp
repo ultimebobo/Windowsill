@@ -13,6 +13,8 @@ constexpr GUID apertureEnvironmentMaskKey{
     0xd5ddcdd2, 0x343a, 0x4aeb, {0xb8, 0x54, 0xd3, 0xc9, 0x06, 0x18, 0xc3, 0x90}};
 constexpr GUID apertureGlowKey{
     0xbbc8cd11, 0x3989, 0x4a92, {0x81, 0x20, 0xfb, 0x23, 0x80, 0x3d, 0x8f, 0xd1}};
+constexpr GUID apertureMaterialMaskKey{
+    0xc7dc464b, 0x419a, 0x4554, {0xaf, 0x49, 0x4b, 0x2b, 0xec, 0x9b, 0x51, 0x9d}};
 
 struct CachedTextureDigest
 {
@@ -193,5 +195,12 @@ ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderReso
 ComPtr<ID3D11ShaderResourceView> ResolveApertureGlow(ID3D11ShaderResourceView* diffuse, std::string textureName)
 {
     return ResolveApertureMap(diffuse, std::move(textureName), "_g", apertureGlowKey);
+}
+
+// Resolve the optional material-mask sibling.
+ComPtr<ID3D11ShaderResourceView> ResolveApertureMaterialMask(ID3D11ShaderResourceView* diffuse,
+                                                            std::string textureName)
+{
+    return ResolveApertureMap(diffuse, std::move(textureName), "_m", apertureMaterialMaskKey);
 }
 } // namespace ws

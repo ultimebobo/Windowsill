@@ -22,7 +22,9 @@ bool SameMesh(const Draw& a, const Draw& b)
                                 SameTexture2DView(a.normal.Get(), b.normal.Get()) &&
                                 SameTexture2DView(a.apertureEnvironmentMask.Get(),
                                                   b.apertureEnvironmentMask.Get()) &&
-                                SameTexture2DView(a.apertureGlow.Get(), b.apertureGlow.Get()))) &&
+                                SameTexture2DView(a.apertureGlow.Get(), b.apertureGlow.Get()) &&
+                                SameTexture2DView(a.apertureMaterialMask.Get(),
+                                                  b.apertureMaterialMask.Get()))) &&
            std::memcmp(&a.world, &b.world, sizeof(Mat4)) == 0 && a.ranges.size() == b.ranges.size() &&
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
@@ -87,7 +89,8 @@ bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
     return srgb == draw.diffuseSRGB && SameTexture2DView(diffuse.Get(), draw.diffuse.Get()) &&
            SameTexture2DView(normal.Get(), draw.normal.Get()) &&
            SameTexture2DView(environmentMask.Get(), draw.apertureEnvironmentMask.Get()) &&
-           SameTexture2DView(glow.Get(), draw.apertureGlow.Get());
+           SameTexture2DView(glow.Get(), draw.apertureGlow.Get()) &&
+           SameTexture2DView(materialMask.Get(), draw.apertureMaterialMask.Get());
 }
 
 // Drop staged and matched geometry when the captured scene changes.
@@ -145,7 +148,8 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
             }
             MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), draw.diffuse.Get(),
                                 draw.normal.Get(), draw.diffuseSRGB, &mask, gpu.apertureAtlasCS.Get(),
-                                draw.apertureEnvironmentMask.Get(), draw.apertureGlow.Get());
+                                draw.apertureEnvironmentMask.Get(), draw.apertureGlow.Get(),
+                                draw.apertureMaterialMask.Get());
         }
         valid = static_cast<bool>(mask);
         if (valid)
@@ -175,7 +179,8 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
             materialReadbacks.erase(materialReadbacks.begin());
         }
         materialReadbacks.push_back(
-            {draw.diffuse, draw.normal, draw.apertureEnvironmentMask, draw.apertureGlow, job.mask, draw.diffuseSRGB});
+            {draw.diffuse, draw.normal, draw.apertureEnvironmentMask, draw.apertureGlow, draw.apertureMaterialMask,
+             job.mask, draw.diffuseSRGB});
     }
     if ((!valid && !(isInterior && draw.autoAperture)) || !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
         !CopyBuffer(draw.indices.Get(), job.indices, gpu))

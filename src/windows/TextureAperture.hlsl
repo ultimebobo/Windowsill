@@ -7,9 +7,11 @@ Texture2D<float> CandidateMask : register(t2);
 Texture2D<float4> EnvironmentMask : register(t3);
 Texture2D<uint> AtlasEvidence : register(t4);
 Texture2D<float4> Glow : register(t5);
+Texture2D<float4> MaterialMask : register(t6);
 RWTexture2D<float> Mask : register(u0);
 RWTexture2D<uint> AtlasDecision : register(u1);
 SamplerState PointClamp : register(s0);
+SamplerState LinearClamp : register(s1);
 cbuffer Options : register(b0)
 {
     uint HasNormal;
@@ -52,6 +54,8 @@ groupshared uint4 GlowCounts[64];
 groupshared uint2 GlowDetailCounts[64];
 groupshared uint ReflectionSum[64];
 groupshared uint2 WideReflectionEdges[64];
+groupshared uint4 MaterialPopulations[64];
+groupshared uint2 MaterialEdges[64];
 
 static const uint ReflectionMask = 1;
 static const uint CoolGlass = 2;
@@ -59,8 +63,10 @@ static const uint WarmGlass = 3;
 static const uint AlignedGlow = 4;
 static const uint TexturedGlow = 5;
 static const uint BrightReflectionMask = 6;
+static const uint AlignedMaterialMask = 7;
 static const uint EnvironmentInput = 1;
 static const uint GlowInput = 2;
+static const uint MaterialInput = 4;
 static const uint AtlasSamplesPerAxis = 64;
 
 // Use the strongest authored emissive channel as evidence of a lit pane.
@@ -68,6 +74,42 @@ float GlowAt(float2 uv)
 {
     float3 color = Glow.SampleLevel(PointClamp, uv, 0).rgb;
     return max(color.r, max(color.g, color.b));
+}
+
+// Sample within coarse material-mask texels without importing block-shaped edges.
+float MaterialAt(float2 uv)
+{
+    float3 color = MaterialMask.SampleLevel(LinearClamp, uv, 0).rgb;
+    return max(color.r, max(color.g, color.b));
+}
+
+// Count bright and dark material populations and check that their edge agrees with the diffuse.
+void MeasureMaterialMask(float2 uv, float diffuse, float2 edgeStep, inout uint4 populations,
+                         inout uint2 edges)
+{
+    float material = MaterialAt(uv);
+    uint light = uint(round(diffuse * 255));
+    if (material < 4.0 / 255)
+    {
+        populations.x += 1;
+        populations.y += light;
+    }
+    if (material >= 16.0 / 255)
+    {
+        populations.z += 1;
+        populations.w += light;
+        const float2 directions[4] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1)};
+        [unroll]
+        for (uint side = 0; side < 4; ++side)
+        {
+            float2 neighbor = uv + directions[side] * edgeStep;
+            if (MaterialAt(neighbor) < material * 0.35)
+            {
+                edges.x += 1;
+                edges.y += diffuse - Light(At(neighbor)) >= 12.0 / 255;
+            }
+        }
+    }
 }
 
 // Measure fine normal-map variation around the sample, in both tangent directions.
@@ -98,6 +140,8 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     uint4 colors = 0;
     uint4 glow = 0;
     uint2 glowDetail = 0;
+    uint4 materialPopulations = 0;
+    uint2 materialEdges = 0;
     uint width = 1;
     uint height = 1;
     uint levels;
@@ -112,6 +156,12 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
         Glow.GetDimensions(0, width, height, levels);
         glowStep = max(glowStep, 1.0 / float2(width, height));
     }
+    float2 materialStep = 1.0 / 128;
+    if (CompanionFlags & MaterialInput)
+    {
+        MaterialMask.GetDimensions(0, width, height, levels);
+        materialStep = max(materialStep, 4.0 / float2(width, height));
+    }
     const float2 directions[4] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1)};
     [loop]
     for (uint row = 0; row < AtlasSamplesPerAxis; ++row)
@@ -124,6 +174,10 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
                         color.r < 64.0 / 255 && max(color.r, max(color.g, color.b)) -
                                                 min(color.r, min(color.g, color.b)) < 20.0 / 255);
         float diffuse = Light(color);
+        if (CompanionFlags & MaterialInput)
+        {
+            MeasureMaterialMask(uv, diffuse, materialStep, materialPopulations, materialEdges);
+        }
         if (CompanionFlags & GlowInput)
         {
             float intensity = GlowAt(uv);
@@ -186,6 +240,8 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     GlowDetailCounts[lane] = glowDetail;
     ReflectionSum[lane] = reflectionSum;
     WideReflectionEdges[lane] = wideReflectionEdges;
+    MaterialPopulations[lane] = materialPopulations;
+    MaterialEdges[lane] = materialEdges;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint stride = 32; stride > 0; stride >>= 1)
@@ -201,6 +257,8 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
             GlowDetailCounts[lane] += GlowDetailCounts[lane + stride];
             ReflectionSum[lane] += ReflectionSum[lane + stride];
             WideReflectionEdges[lane] += WideReflectionEdges[lane + stride];
+            MaterialPopulations[lane] += MaterialPopulations[lane + stride];
+            MaterialEdges[lane] += MaterialEdges[lane + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -246,8 +304,68 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
         {
             atlas = TexturedGlow;
         }
+        else
+        {
+            uint4 material = MaterialPopulations[0];
+            uint2 edges = MaterialEdges[0];
+            float darkMean = float(material.y) / max(1u, material.x);
+            float brightMean = float(material.w) / max(1u, material.z);
+            // A material mask can describe unrelated surface properties.
+            // Require agreement on both the broad regions and their boundaries.
+            if (min(material.x, material.z) >= sampleCount / 12 && edges.x >= 32 &&
+                edges.y * 3 >= edges.x * 2 && brightMean - darkMean >= 32)
+            {
+                const uint lightFloor = uint(round(lerp(darkMean, brightMean, 0.16)));
+                atlas = AlignedMaterialMask | (lightFloor << 8);
+            }
+        }
         AtlasDecision[uint2(0, 0)] = atlas;
     }
+}
+
+// Read diffuse brightness across the center and four adjacent mask texels.
+float SmoothLight(float2 uv, float2 texel)
+{
+    float2 x = float2(texel.x, 0);
+    float2 y = float2(0, texel.y);
+    return (2 * Light(At(uv)) + Light(At(uv - x)) + Light(At(uv + x)) +
+            Light(At(uv - y)) + Light(At(uv + y))) / 6;
+}
+
+// Use the aligned material mask for coverage and the diffuse for fine leading.
+bool MaterialMaskGlass(float2 uv, float2 texel, float lightFloor)
+{
+    float material = MaterialAt(uv);
+    if (material < 3.0 / 255)
+    {
+        return false;
+    }
+    float diffuse = SmoothLight(uv, texel);
+    if (diffuse < lightFloor)
+    {
+        return false;
+    }
+    if (material >= 22.0 / 255)
+    {
+        return true;
+    }
+    // A lead strip is darker than the panes on both sides. Test oblique
+    // directions as well as the texture axes to preserve diagonal seams.
+    const float2 axes[8] = {float2(1, 0), float2(0, 1), float2(0.7071, 0.7071),
+                            float2(0.7071, -0.7071), float2(0.8944, 0.4472), float2(0.8944, -0.4472),
+                            float2(0.4472, 0.8944), float2(0.4472, -0.8944)};
+    float2 reach = max(texel * 4, 7.0 / 1024);
+    [unroll]
+    for (uint axis = 0; axis < 8; ++axis)
+    {
+        float2 offset = axes[axis] * reach;
+        float opposite = min(SmoothLight(uv - offset, texel), SmoothLight(uv + offset, texel));
+        if (diffuse < opposite * 0.84)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Keep the pigment boundary at the diffuse resolution, even on a downsampled mask.
@@ -577,7 +695,8 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    uint atlas = AtlasEvidence.Load(int3(0, 0, 0));
+    uint evidence = AtlasEvidence.Load(int3(0, 0, 0));
+    uint atlas = evidence & 0xff;
     if (Cleanup)
     {
         float candidate = CandidateMask.Load(int3(id.xy, 0));
@@ -617,6 +736,10 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         else if (atlas == TexturedGlow)
         {
             glass = TexturedGlowCandidate(uv, texel);
+        }
+        else if (atlas == AlignedMaterialMask)
+        {
+            glass = MaterialMaskGlass(uv, texel, float(evidence >> 8) / 255);
         }
         else
         {

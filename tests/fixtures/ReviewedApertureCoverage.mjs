@@ -12,5 +12,9 @@ export const reviewedApertureCoverage = new Map([
     glowSHA256 : '3c66e40cdfa24e2c8f3069f7d6a27c94cf71adc97d882487a7648162b4b48fbd'}],
   // Skyland WinterholdWindow02 with the winning DynDOLOD environment mask.
   ['7336033ae3ab79c79c7e177dd9704d7005d1ea6246c90ced32da3861e3d0eaff',
-   {iou : .977, precision : .983, recall : .988}]
+   {iou : .977, precision : .983, recall : .988}],
+  // Skyland FarmWindowInterior01 with the winning DynDOLOD material mask.
+  ['3d367e8240ed5fe35e9e8a6b348ff694926d09ef10b9b43cfd59af25229c6e7c',
+   {iou : .89, precision : .94, recall : .93,
+    materialMaskSHA256 : '02bb18051ffa431914c33cae8c06f6d7c5f94f20386ea1a9ef1a2179afe2c96e'}]
 ]);

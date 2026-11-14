@@ -18,18 +18,21 @@ const detector = 'src/windows/TextureAperture.hlsl';
 const detectorHash = () => hash(fs.readFileSync(path.join(projectRoot, detector)));
 
 // Decode one DDS or run the shared in-game detector in the native helper.
-export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask, glow) {
+export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask, glow, materialMask) {
   signal?.throwIfAborted();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'windowsill-texture-'));
   const diffuseFile = path.join(directory, 'diffuse.dds');
   const normalFile = path.join(directory, 'normal.dds');
   const environmentMaskFile = path.join(directory, 'environment-mask.dds');
   const glowFile = path.join(directory, 'glow.dds');
+  const materialMaskFile = path.join(directory, 'material-mask.dds');
+  const companionFiles = [[normalFile, normal], [environmentMaskFile, environmentMask],
+                          [glowFile, glow], [materialMaskFile, materialMask]];
   try {
     fs.writeFileSync(diffuseFile, diffuse);
     const args = [ mode, diffuseFile ];
     if (mode === 'auto') {
-      for (const [file, bytes] of [[normalFile, normal], [environmentMaskFile, environmentMask], [glowFile, glow]]) {
+      for (const [file, bytes] of companionFiles) {
         if (bytes)
           fs.writeFileSync(file, bytes);
         args.push(bytes ? file : '-');
@@ -49,7 +52,7 @@ export async function textureOperation(helper, mode, diffuse, normal, signal, en
           'Build WindowsillTextureTool first: cmake --build build --config Release --target WindowsillTextureTool');
     throw Error(error.stderr?.toString().trim() || error.message);
   } finally {
-    for (const file of [diffuseFile, normalFile, environmentMaskFile, glowFile])
+    for (const file of [diffuseFile, ...companionFiles.map(([file]) => file)])
       fs.rmSync(file, {force : true});
     fs.rmdirSync(directory);
   }
@@ -118,10 +121,13 @@ export class EditorService {
     const normalEntry = findCompanion(entry, '_n');
     const environmentMaskEntry = findCompanion(entry, '_em');
     const glowEntry = findCompanion(entry, '_g');
+    const materialMaskEntry = findCompanion(entry, '_m');
     const normal = normalEntry ? readAsset(normalEntry) : null;
     const environmentMask = environmentMaskEntry ? readAsset(environmentMaskEntry) : null;
     const glow = glowEntry ? readAsset(glowEntry) : null;
-    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, environmentMask, glow, preview};
+    const materialMask = materialMaskEntry ? readAsset(materialMaskEntry) : null;
+    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, environmentMask, glow, materialMask,
+                  preview};
     return this.cache;
   }
   // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
@@ -138,7 +144,7 @@ export class EditorService {
     const info = fs.statSync(this.helper), version = `${info.size}:${info.mtimeMs}`;
     const key = `${id}:${version}`, cached = this.automaticPreviews.get(key);
     const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal,
-                                                  current.environmentMask, current.glow);
+                                                  current.environmentMask, current.glow, current.materialMask);
     signal?.throwIfAborted();
     this.automaticPreviews.delete(key);
     this.automaticPreviews.set(key, mask);
@@ -193,6 +199,7 @@ export class EditorService {
       normalSHA256 : current.normal ? hash(current.normal) : null,
       environmentMaskSHA256 : current.environmentMask ? hash(current.environmentMask) : null,
       glowSHA256 : current.glow ? hash(current.glow) : null,
+      materialMaskSHA256 : current.materialMask ? hash(current.materialMask) : null,
       detector,
       detectorSHA256 : detectorHash()
     };
@@ -214,6 +221,7 @@ export class EditorService {
       normal : !!current.normal,
       environmentMask : !!current.environmentMask,
       glow : !!current.glow,
+      materialMask : !!current.materialMask,
       rows : encodeRows(readMask(profile, width, height), width, height),
       revision : hash(text)
     };

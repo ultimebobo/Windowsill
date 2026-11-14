@@ -63,7 +63,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"validate"))
         {
             throw std::runtime_error("Usage: WindowsillTextureTool preview|auto <diffuse.dds> [normal.dds|-] "
-                                     "[environment-mask.dds|-] [glow.dds|-], "
+                                     "[environment-mask.dds|-] [glow.dds|-] [material-mask.dds|-], "
                                      "or validate <file.apertures>");
         }
         if (mode == L"validate")
@@ -124,6 +124,7 @@ int wmain(int argc, wchar_t** argv)
             };
             const auto environmentMask = optionalMap(4);
             const auto glow = optionalMap(5);
+            const auto materialMask = optionalMap(6);
             // Compile the same aperture pass used by the renderer.
             const auto compile = [&](const char* entry)
             {
@@ -143,7 +144,7 @@ int wmain(int argc, wchar_t** argv)
             ComPtr<ID3D11ShaderResourceView> mask;
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
                                           normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get(),
-                                          glow.Get()));
+                                          glow.Get(), materialMask.Get()));
             ComPtr<ID3D11Resource> resource;
             mask->GetResource(&resource);
             ComPtr<ID3D11Texture2D> texture;

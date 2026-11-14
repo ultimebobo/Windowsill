@@ -23,7 +23,7 @@ Use the **Authored aperture** view to review the shipped profiles. Select **Text
 - Press **Ctrl+Z** to undo or **Ctrl+Shift+Z** to redo. Scroll over the canvas to zoom. Right-drag, middle-drag, or Space + drag to pan.
 - To edit a model- or shape-specific profile, enter its scope and click **Load this scope**.
 - Window candidates without an authored profile automatically open an automatic preview. Enable **Preview authored textures on open too** (or start with `--preview-on-open`) to review the detector on every selection. You can also run **Preview automatic apertures** on demand. **Difference** compares the two masks and **Use detection as starting point** copies the preview into the editable mask.
-- Automatic previews look for normal (`_n.dds`), environment (`_em.dds`), and glow (`_g.dds`) maps alongside the selected loose texture or in its archive. The detector checks each companion against the diffuse before using it. If a mod manager supplies maps from different mods, stage the winning files together to reproduce the game's inputs.
+- Automatic previews look for normal (`_n.dds`), environment (`_em.dds`), glow (`_g.dds`), and material (`_m.dds`) maps alongside the selected loose texture or in its archive. The detector checks each optional mask against the diffuse before using it. If a mod manager supplies maps from different mods, stage the winning files together to reproduce the game's inputs.
 
 ## Save and install
 

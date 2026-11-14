@@ -233,6 +233,32 @@ test('editor passes a glow map to the native detector and fingerprints it on sav
        assert.notDeepEqual((await service.automatic(id)).pixels, mask.pixels);
      });
 
+test('editor forwards the selected material mask and records its fingerprint',
+     {skip : !fs.existsSync(defaultHelper)}, async () => {
+       const root = path.join(workspace, 'material-mask');
+       const output = path.join(workspace, 'material-mask-profiles');
+       const width = 192, height = 128;
+       const gray = value => [value, value, value, 255];
+       const inside = (x, y) => x >= 32 && x < 160 && y >= 24 && y < 104;
+       const diffuse = dds(width, height, (x, y) => gray(inside(x, y) ? 150 : 60));
+       const material = dds(width / 4, height / 4, (x, y) => gray(inside(x * 4, y * 4) ? 120 : 0));
+       writeFixture(root, 'textures/custom/window.dds', diffuse);
+       writeFixture(root, 'textures/custom/window_M.dds', material);
+       const service = new EditorService({sources : [root], output});
+       service.scan();
+       assert.equal(service.entries.length, 1);
+       const [{id}] = service.entries;
+       const texture = await service.texture(id);
+       assert.equal(texture.materialMask, true);
+       const mask = await service.automatic(id);
+       assert.equal(mask.pixels[50 * width + 96], 255);
+       assert.equal(mask.pixels[50 * width + 16], 0);
+       const {label} = await service.save({id, width, height, rows : encodeRows(mask.pixels, width, height),
+                                          expectedRevision : texture.revision});
+       const digest = crypto.createHash('sha256').update(material).digest('hex');
+       assert.equal(JSON.parse(fs.readFileSync(label)).materialMaskSHA256, digest);
+     });
+
 test('reviewable auxiliary overlays have zero automatic coverage', {skip : !fs.existsSync(defaultHelper)}, async () => {
   const root = path.join(workspace, 'overlay-textures');
   const output = path.join(workspace, 'overlay-profiles');
@@ -281,6 +307,9 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
     const glowDigest = label.glowSHA256 ?? reference?.glowSHA256;
     if (glowDigest)
       assert.equal(assets.glow && digest(assets.glow), glowDigest);
+    const materialDigest = label.materialMaskSHA256 ?? reference?.materialMaskSHA256;
+    if (materialDigest)
+      assert.equal(assets.materialMask && digest(assets.materialMask), materialDigest);
 
     const expected = decodeRows(label.rows, label.width, label.height);
     const {width, height, pixels} = await service.automatic(entry.id);
