@@ -62,7 +62,8 @@ int wmain(int argc, wchar_t** argv)
         const std::wstring_view mode = argc > 1 ? argv[1] : L"";
         if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"validate"))
         {
-            throw std::runtime_error("Usage: WindowsillTextureTool preview|auto <diffuse.dds> [normal.dds], "
+            throw std::runtime_error("Usage: WindowsillTextureTool preview|auto <diffuse.dds> [normal.dds|-] "
+                                     "[environment-mask.dds], "
                                      "or validate <file.apertures>");
         }
         if (mode == L"validate")
@@ -82,10 +83,11 @@ int wmain(int argc, wchar_t** argv)
         const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_0};
         Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 1, D3D11_SDK_VERSION,
                                 &device, nullptr, &context));
-        auto load = [&](const wchar_t* file)
+        // Load data channels in authored color space, optionally skipping oversized mips.
+        auto load = [&](const wchar_t* file, size_t maxSize = 0)
         {
             ComPtr<ID3D11ShaderResourceView> view;
-            Check(DirectX::CreateDDSTextureFromFileEx(device.Get(), file, 0, D3D11_USAGE_DEFAULT,
+            Check(DirectX::CreateDDSTextureFromFileEx(device.Get(), file, maxSize, D3D11_USAGE_DEFAULT,
                                                       D3D11_BIND_SHADER_RESOURCE, 0, 0,
                                                       DirectX::DDS_LOADER_IGNORE_SRGB, nullptr, &view));
             D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
@@ -99,24 +101,42 @@ int wmain(int argc, wchar_t** argv)
         auto diffuse = load(argv[2]);
         if (mode == L"auto")
         {
-            ComPtr<ID3D11ShaderResourceView> normal;
-            if (argc > 3)
+            ComPtr<ID3D11ShaderResourceView> normal, environmentMask;
+            if (argc > 3 && std::wstring_view(argv[3]) != L"-")
             {
                 normal = load(argv[3]);
             }
-            ComPtr<ID3DBlob> code, errors;
-            const auto compiled = ws::CompileTextureAperture(&code, &errors);
-            if (FAILED(compiled) && errors)
+            if (argc > 4)
             {
-                std::cerr << static_cast<const char*>(errors->GetBufferPointer());
+                try
+                {
+                    environmentMask = load(argv[4], 2048);
+                }
+                catch (const std::runtime_error&)
+                {
+                    // Treat an unreadable companion the same way as the renderer.
+                }
             }
-            Check(compiled);
-            ComPtr<ID3D11ComputeShader> shader;
-            Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
-                                              &shader));
+            // Compile the same aperture pass used by the renderer.
+            const auto compile = [&](const char* entry)
+            {
+                ComPtr<ID3DBlob> code, errors;
+                const auto compiled = ws::CompileTextureAperture(&code, &errors, entry);
+                if (FAILED(compiled) && errors)
+                {
+                    std::cerr << static_cast<const char*>(errors->GetBufferPointer());
+                }
+                Check(compiled);
+                ComPtr<ID3D11ComputeShader> shader;
+                Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+                return shader;
+            };
+            const auto shader = compile("MakeMask");
+            const auto environmentMaskCheck =
+                environmentMask ? compile("CheckEnvironmentMask") : ComPtr<ID3D11ComputeShader>{};
             ComPtr<ID3D11ShaderResourceView> mask;
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
-                                          normal.Get(), false, &mask));
+                                          normal.Get(), false, &mask, environmentMask.Get(), environmentMaskCheck.Get()));
             ComPtr<ID3D11Resource> resource;
             mask->GetResource(&resource);
             ComPtr<ID3D11Texture2D> texture;

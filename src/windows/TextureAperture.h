@@ -1,4 +1,4 @@
-// Generate bounded glass masks from the loaded diffuse and normal textures.
+// Generate bounded glass masks from diffuse, normal, and optional environment masks.
 #pragma once
 #include "TextureApertureSource.h"
 #include <d3d11.h>
@@ -10,10 +10,10 @@
 namespace ws
 {
 // Compile the detector shared by the renderer and offline DDS helper.
-inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors)
+inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors, const char* entry = "MakeMask")
 {
     return D3DCompile(textureApertureSource, sizeof(textureApertureSource), "TextureAperture.hlsl",
-                      nullptr, nullptr, "MakeMask", "cs_5_0",
+                      nullptr, nullptr, entry, "cs_5_0",
                       D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code, errors);
 }
 
@@ -22,7 +22,9 @@ inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors)
 inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* context,
                                    ID3D11ComputeShader* shader, ID3D11ShaderResourceView* diffuse,
                                    ID3D11ShaderResourceView* normal, bool srgb,
-                                   ID3D11ShaderResourceView** output)
+                                   ID3D11ShaderResourceView** output,
+                                   ID3D11ShaderResourceView* environmentMask = nullptr,
+                                   ID3D11ComputeShader* environmentMaskCheck = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     *output = nullptr;
@@ -80,7 +82,23 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
             return hr;
         }
     }
-    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, 0};
+    const bool hasEnvironmentMask = environmentMask && environmentMaskCheck;
+    ComPtr<ID3D11ShaderResourceView> evidence;
+    ComPtr<ID3D11UnorderedAccessView> decision;
+    if (hasEnvironmentMask)
+    {
+        auto evidenceDesc = desc;
+        evidenceDesc.Width = evidenceDesc.Height = 1;
+        evidenceDesc.Format = DXGI_FORMAT_R32_UINT;
+        ComPtr<ID3D11Texture2D> texture;
+        if (FAILED(hr = device->CreateTexture2D(&evidenceDesc, nullptr, &texture)) ||
+            FAILED(hr = device->CreateShaderResourceView(texture.Get(), nullptr, &evidence)) ||
+            FAILED(hr = device->CreateUnorderedAccessView(texture.Get(), nullptr, &decision)))
+        {
+            return hr;
+        }
+    }
+    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, hasEnvironmentMask ? 1u : 0u};
     D3D11_BUFFER_DESC cb{};
     cb.ByteWidth = sizeof(options);
     cb.Usage = D3D11_USAGE_DEFAULT;
@@ -102,20 +120,33 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     {
         return hr;
     }
-    context->CSSetShader(shader, nullptr, 0);
     auto* buffer = constants.Get();
     context->CSSetConstantBuffers(0, 1, &buffer);
     auto* point = sampler.Get();
     context->CSSetSamplers(0, 1, &point);
-    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr};
-    context->CSSetShaderResources(0, 3, inputs);
+    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr,
+                                      hasEnvironmentMask ? environmentMask : nullptr, nullptr};
+    context->CSSetShaderResources(0, 5, inputs);
+    if (hasEnvironmentMask)
+    {
+        context->CSSetShader(environmentMaskCheck, nullptr, 0);
+        auto* target = decision.Get();
+        context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
+        context->Dispatch(1, 1, 1);
+        target = nullptr;
+        context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
+        inputs[4] = evidence.Get();
+        context->CSSetShaderResources(4, 1, inputs + 4);
+    }
+    context->CSSetShader(shader, nullptr, 0);
     for (unsigned stage = 0; stage < masks.size(); ++stage)
     {
         if (stage)
         {
             inputs[0] = inputs[1] = nullptr;
             inputs[2] = masks[0].view.Get();
-            context->CSSetShaderResources(0, 3, inputs);
+            inputs[3] = nullptr;
+            context->CSSetShaderResources(0, 4, inputs);
             options[2] = 1;
             context->UpdateSubresource(constants.Get(), 0, nullptr, options, 0, 0);
         }
@@ -125,8 +156,8 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
         uav = nullptr;
         context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
     }
-    inputs[0] = inputs[1] = inputs[2] = nullptr;
-    context->CSSetShaderResources(0, 3, inputs);
+    std::fill(std::begin(inputs), std::end(inputs), nullptr);
+    context->CSSetShaderResources(0, 5, inputs);
     context->CSSetShader(nullptr, nullptr, 0);
     *output = masks[1].view.Detach();
     return S_OK;

@@ -81,20 +81,21 @@ export function readAsset(entry) {
     archive.close();
   }
 }
-export function findNormal(entry) {
-  const normal = entry.texture.replace(/\.dds$/, '_n.dds');
+// Find a companion from the selected loose or archived texture variant.
+export function findCompanion(entry, suffix) {
+  const texture = entry.texture.replace(/\.dds$/, suffix + '.dds');
   if (entry.file) {
     const names = fs.readdirSync(path.dirname(entry.file));
-    const base = path.basename(normal).toLowerCase();
+    const base = path.basename(texture).toLowerCase();
     const name = names.find(n => n.toLowerCase() === base);
     if (name)
-      return {file : path.join(path.dirname(entry.file), name), texture : normal};
+      return {file : path.join(path.dirname(entry.file), name), texture};
   } else {
     const archive = new BsaArchive(entry.archive);
     try {
-      const found = archive.entries.find(e => e.name.replaceAll('\\', '/').toLowerCase() === normal);
+      const found = archive.entries.find(e => e.name.replaceAll('\\', '/').toLowerCase() === texture);
       if (found)
-        return {...entry, entry : found.name, texture : normal};
+        return {...entry, entry : found.name, texture};
     } finally {
       archive.close();
     }

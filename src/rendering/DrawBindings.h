@@ -38,13 +38,14 @@ class DrawBindings final
     std::unordered_map<unsigned, ComPtr<ID3D11ShaderResourceView>> masks;
     struct TextureMask
     {
-        ComPtr<ID3D11ShaderResourceView> diffuse, normal, mask;
+        ComPtr<ID3D11ShaderResourceView> diffuse, normal, environmentMask, mask;
         bool srgb{};
         // Match the pixels used to generate the mask, including the exposed mip.
         bool Matches(const Draw& d) const
         {
             return srgb == d.diffuseSRGB && SameTexture2DView(diffuse.Get(), d.diffuse.Get()) &&
-                   SameTexture2DView(normal.Get(), d.normal.Get());
+                   SameTexture2DView(normal.Get(), d.normal.Get()) &&
+                   SameTexture2DView(environmentMask.Get(), d.apertureEnvironmentMask.Get());
         }
     };
     std::vector<TextureMask> textureMasks;

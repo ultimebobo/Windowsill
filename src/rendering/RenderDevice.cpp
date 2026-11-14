@@ -58,18 +58,23 @@ bool RenderDevice::CreateShaders()
          entry = Compile("EntryPS", "ps_5_0");
     auto shadowCode = Compile("ShadowPS", "ps_5_0");
     auto particleVertex = Compile("ParticleVS", "vs_5_0"), particlePixel = Compile("ParticlePS", "ps_5_0");
-    ComPtr<ID3DBlob> apertureCode, apertureErrors;
-    if (!Check(CompileTextureAperture(&apertureCode, &apertureErrors), "Texture aperture shader compilation"))
+    // Report the compiler diagnostics for either aperture pass.
+    const auto createApertureShader = [&](const char* entry, ID3D11ComputeShader** shader)
     {
-        if (apertureErrors)
+        ComPtr<ID3DBlob> apertureCode, apertureErrors;
+        if (!Check(CompileTextureAperture(&apertureCode, &apertureErrors, entry), entry))
         {
-            spdlog::error("{}", static_cast<const char*>(apertureErrors->GetBufferPointer()));
+            if (apertureErrors)
+            {
+                spdlog::error("{}", static_cast<const char*>(apertureErrors->GetBufferPointer()));
+            }
+            return false;
         }
-        return false;
-    }
-    if (!Check(device->CreateComputeShader(apertureCode->GetBufferPointer(), apertureCode->GetBufferSize(),
-                                           nullptr, &apertureCS),
-               "Texture aperture shader"))
+        return Check(device->CreateComputeShader(apertureCode->GetBufferPointer(), apertureCode->GetBufferSize(),
+                                                  nullptr, shader), entry);
+    };
+    if (!createApertureShader("MakeMask", &apertureCS) ||
+        !createApertureShader("CheckEnvironmentMask", &apertureEnvironmentMaskCS))
     {
         return false;
     }

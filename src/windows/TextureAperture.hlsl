@@ -6,14 +6,17 @@
 Texture2D<float4> Color : register(t0);
 Texture2D<float4> Normals : register(t1);
 Texture2D<float> CandidateMask : register(t2);
+Texture2D<float4> EnvironmentMask : register(t3);
+Texture2D<uint> EnvironmentMaskEvidence : register(t4);
 RWTexture2D<float> Mask : register(u0);
+RWTexture2D<uint> EnvironmentMaskDecision : register(u1);
 SamplerState PointClamp : register(s0);
 cbuffer Options : register(b0)
 {
     uint HasNormal;
     uint SRGB;
     uint Cleanup;
-    uint Padding;
+    uint HasEnvironmentMask;
 };
 
 // Recover the authored RGB values from an sRGB-decoding resource view.
@@ -32,6 +35,110 @@ float3 At(float2 uv)
 float Light(float3 c)
 {
     return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+// Sample mask intensity from the strongest channel, including single-channel DDS.
+float EnvironmentMaskAt(float2 uv)
+{
+    float3 color = EnvironmentMask.SampleLevel(PointClamp, uv, 0).rgb;
+    return max(color.r, max(color.g, color.b));
+}
+
+groupshared uint BrightCounts[64];
+groupshared uint DarkCounts[64];
+groupshared uint BoundaryCounts[64];
+groupshared uint AlignedCounts[64];
+
+// A companion is useful only if it has both open and opaque regions and its
+// dark boundaries agree with the current diffuse. Reject stale replacer maps.
+[numthreads(64, 1, 1)]
+void CheckEnvironmentMask(uint lane : SV_GroupIndex)
+{
+    uint bright = 0;
+    uint dark = 0;
+    uint boundaries = 0;
+    uint aligned = 0;
+    uint width, height, levels;
+    EnvironmentMask.GetDimensions(0, width, height, levels);
+    float2 edgeStep = max(1.0 / float2(width, height), 1.0 / 256);
+    const float2 directions[4] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1)};
+    [loop]
+    for (uint row = 0; row < 64; ++row)
+    {
+        float2 uv = (float2(lane, row) + 0.5) / 64;
+        float intensity = EnvironmentMaskAt(uv);
+        dark += intensity < 4.0 / 255;
+        if (intensity < 12.0 / 255)
+        {
+            continue;
+        }
+        ++bright;
+        float diffuse = Light(At(uv));
+        [unroll]
+        for (uint side = 0; side < 4; ++side)
+        {
+            float2 neighbor = uv + directions[side] * edgeStep;
+            if (EnvironmentMaskAt(neighbor) < intensity * 0.35)
+            {
+                ++boundaries;
+                aligned += diffuse - Light(At(neighbor)) > 4.0 / 255;
+            }
+        }
+    }
+    BrightCounts[lane] = bright;
+    DarkCounts[lane] = dark;
+    BoundaryCounts[lane] = boundaries;
+    AlignedCounts[lane] = aligned;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint stride = 32; stride > 0; stride >>= 1)
+    {
+        if (lane < stride)
+        {
+            BrightCounts[lane] += BrightCounts[lane + stride];
+            DarkCounts[lane] += DarkCounts[lane + stride];
+            BoundaryCounts[lane] += BoundaryCounts[lane + stride];
+            AlignedCounts[lane] += AlignedCounts[lane + stride];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (lane == 0)
+    {
+        EnvironmentMaskDecision[uint2(0, 0)] = BrightCounts[0] >= 64 && DarkCounts[0] >= 64 &&
+                                             BoundaryCounts[0] >= 16 && AlignedCounts[0] * 3 >= BoundaryCounts[0] * 2;
+    }
+}
+
+// Relative brightness follows shaded glass while retaining the dark lead lines.
+bool EnvironmentMaskGlass(float2 uv, float2 texel)
+{
+    uint width, height, levels;
+    EnvironmentMask.GetDimensions(0, width, height, levels);
+    float center = EnvironmentMaskAt(uv);
+    if (any(texel * float2(width, height) > 1.5))
+    {
+        // Combine samples across the mask texel so leading does not disappear
+        // when a single point lands on the glass side of a diagonal edge.
+        float2 quarter = 0.25 * texel;
+        center = (EnvironmentMaskAt(uv - quarter) + EnvironmentMaskAt(uv + quarter) +
+                  EnvironmentMaskAt(uv + float2(quarter.x, -quarter.y)) +
+                  EnvironmentMaskAt(uv + float2(-quarter.x, quarter.y))) * 0.25;
+    }
+    if (center < 5.0 / 255)
+    {
+        return false;
+    }
+    float peak = center;
+    [unroll]
+    for (int y = -3; y <= 3; ++y)
+    {
+        [unroll]
+        for (int x = -3; x <= 3; ++x)
+        {
+            peak = max(peak, EnvironmentMaskAt(uv + float2(x, y) * texel));
+        }
+    }
+    return center >= peak * 0.39;
 }
 
 // Project the tangent-space normal along the specified texture direction.
@@ -116,16 +223,10 @@ bool BarCrossSection(float2 uv, float2 texel, float3 color, bool materialStrip, 
     return false;
 }
 
-// Check that a glass candidate belongs to a substantial or edge-connected opening.
-bool ConnectedOpening(uint2 pixel, uint2 dimensions)
+// Check whether a region is substantial or reaches the atlas edge.
+bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit)
 {
-    if (CandidateMask.Load(int3(pixel, 0)) < 0.5)
-    {
-        return false;
-    }
-
-    // A solid 9-by-9 patch already proves this is a substantial opening.
-    // Avoid a component search for the majority of ordinary pane interiors.
+    // A solid 9-by-9 patch exceeds the component limits for both materials.
     bool solid = true;
     [loop]
     for (int y = -4; y <= 4 && solid; ++y)
@@ -134,7 +235,7 @@ bool ConnectedOpening(uint2 pixel, uint2 dimensions)
         for (int x = -4; x <= 4; ++x)
         {
             int2 p = int2(pixel) + int2(x, y);
-            if (any(p < 0) || any(p >= int2(dimensions)) || CandidateMask.Load(int3(p, 0)) < 0.5)
+            if (any(p < 0) || any(p >= int2(dimensions)) || (CandidateMask.Load(int3(p, 0)) >= 0.5) != glass)
             {
                 solid = false;
                 break;
@@ -146,11 +247,11 @@ bool ConnectedOpening(uint2 pixel, uint2 dimensions)
         return true;
     }
 
-    // Reject complete isolated clear islands, not individual pixels or thin
-    // shapes. Even a one-pixel-wide connected opening survives once it grows
-    // beyond this bounded search. Texture-edge openings are also retained.
-    const uint maxIsolatedPixels = 64;
-    const int2 neighbors[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+    // Search the complete connected region up to the given area limit.
+    const int2 neighbors[8] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+                               int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)};
+    // A diagonal lead line can be connected only at the corners of texels.
+    uint directions = glass ? 4 : 8;
     uint visited[64];
     visited[0] = pixel.y * dimensions.x + pixel.x;
     uint count = 1;
@@ -164,10 +265,10 @@ bool ConnectedOpening(uint2 pixel, uint2 dimensions)
             return true;
         }
         [loop]
-        for (uint direction = 0; direction < 4; ++direction)
+        for (uint direction = 0; direction < directions; ++direction)
         {
             uint2 next = uint2(int2(current) + neighbors[direction]);
-            if (CandidateMask.Load(int3(next, 0)) < 0.5)
+            if ((CandidateMask.Load(int3(next, 0)) >= 0.5) != glass)
             {
                 continue;
             }
@@ -184,7 +285,7 @@ bool ConnectedOpening(uint2 pixel, uint2 dimensions)
             }
             if (!known)
             {
-                if (count == maxIsolatedPixels)
+                if (count == areaLimit)
                 {
                     return true;
                 }
@@ -229,10 +330,20 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
+    bool useEnvironmentMask = HasEnvironmentMask && EnvironmentMaskEvidence.Load(int3(0, 0, 0)) != 0;
     if (Cleanup)
     {
         float candidate = CandidateMask.Load(int3(id.xy, 0));
-        Mask[id.xy] = (candidate >= 0.5 && ConnectedOpening(id.xy, uint2(w, h))) ||
+        if (useEnvironmentMask)
+        {
+            // Remove compression flecks on frame and pinholes in the glass.
+            // Keep thin strips connected to a frame or to the atlas boundary.
+            bool glass = candidate >= 0.5;
+            bool substantial = SubstantialRegion(id.xy, uint2(w, h), glass, glass ? 12 : 24);
+            Mask[id.xy] = substantial == glass ? 1 : 0;
+            return;
+        }
+        Mask[id.xy] = (candidate >= 0.5 && SubstantialRegion(id.xy, uint2(w, h), true, 64)) ||
                       (candidate > 0 && candidate < 0.5 && EnclosedFleck(int2(id.xy))) ? 1 : 0;
         return;
     }
@@ -240,6 +351,11 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     // Classify pane regions, not individual flecks of diffuse/normal detail.
     // Work at mask resolution so replacers do not change the cleanup footprint.
     float2 texel = 1.0 / float2(w, h);
+    if (useEnvironmentMask)
+    {
+        Mask[id.xy] = EnvironmentMaskGlass(uv, texel) ? 1 : 0;
+        return;
+    }
     float3 border = At(float2(0, 0));
     float3 centerColor = At(uv);
     uint same = 0;

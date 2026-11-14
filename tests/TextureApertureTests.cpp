@@ -1,4 +1,4 @@
-// Verify texture-driven apertures against synthetic glass, framing, padding, and streamed views.
+// Verify aperture generation using synthetic diffuse, normal, and environment masks.
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
@@ -14,7 +14,7 @@ constexpr unsigned w = 64, h = 32;
 class TextureMaskFixture final : public test::SoftwareDevice
 {
   public:
-    ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11ComputeShader> shader, environmentMaskCheck;
     // Create the WARP device and compile the shared detector.
     TextureMaskFixture()
     {
@@ -27,6 +27,10 @@ class TextureMaskFixture final : public test::SoftwareDevice
         CheckD3D(compiled);
         CheckD3D(
             device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+        CheckD3D(ws::CompileTextureAperture(code.ReleaseAndGetAddressOf(), errors.ReleaseAndGetAddressOf(),
+                                            "CheckEnvironmentMask"));
+        CheckD3D(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                             &environmentMaskCheck));
     }
     // Upload an authored RGBA texture for a synthetic material.
     ComPtr<ID3D11ShaderResourceView> MakeTexture(unsigned w, unsigned h,
@@ -47,11 +51,12 @@ class TextureMaskFixture final : public test::SoftwareDevice
     }
     // Run and read back the production detector on the supplied material.
     std::vector<std::uint8_t> GenerateMask(ID3D11ShaderResourceView* color,
-                                           ID3D11ShaderResourceView* normal = nullptr, bool srgb = false)
+                                           ID3D11ShaderResourceView* normal = nullptr, bool srgb = false,
+                                           ID3D11ShaderResourceView* environmentMask = nullptr)
     {
         ComPtr<ID3D11ShaderResourceView> output;
-        CheckD3D(
-            ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output));
+        CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output,
+                                        environmentMask, environmentMaskCheck.Get()));
         ComPtr<ID3D11Resource> resource;
         output->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
@@ -647,6 +652,70 @@ void CheckDirectionalWarmGrain(TextureMaskFixture& fixture)
     }
 }
 
+// Verify an aligned companion opens shaded panes and keeps wood and leading opaque.
+void CheckEnvironmentMask(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 128;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff686868);
+    std::vector<std::uint32_t> environmentMask(width * height, 0xff000000);
+    // Two reflective panes on a bright shutter surround with zero reflection.
+    for (unsigned y = 16; y < 112; ++y)
+    {
+        for (unsigned x = 56; x < 200; ++x)
+        {
+            const unsigned index = y * width + x;
+            const bool frame = x < 60 || x >= 196 || y < 20 || y >= 108 || (x >= 127 && x < 130);
+            diffuse[index] = frame ? 0xff030303 : 0xff12181e;
+            if (!frame)
+            {
+                const unsigned brightness = 10 + (y - 20);
+                environmentMask[index] |= brightness << 16 | brightness << 8 | brightness;
+            }
+        }
+    }
+    environmentMask[64 * width + 80] = 0xff000000; // An enclosed dark pane fleck.
+    environmentMask[50 * width + 38] = 0xff141414; // An isolated mark on wood.
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto hint = fixture.MakeTexture(width, height, environmentMask);
+    auto srgbColor = fixture.MakeTexture(width, height, diffuse, true);
+    const auto detected = fixture.GenerateMask(color.Get(), nullptr, false, hint.Get());
+    Require(detected == fixture.GenerateMask(srgbColor.Get(), nullptr, true, hint.Get()),
+            "sRGB decoding changed companion validation");
+    Require(detected[25 * width + 80] == 255 && detected[64 * width + 80] == 255 &&
+                detected[100 * width + 160] == 255,
+            "Shading or a small blemish interrupted glass coverage");
+    Require(detected[64 * width + 128] == 0 && detected[64 * width + 57] == 0 &&
+                detected[64 * width + 32] == 0 && detected[50 * width + 38] == 0,
+            "The environment mask opened leading, framing, or wood");
+
+    // Feed the detected mask through the placement pipeline with a glass quad and a wood quad.
+    const std::vector<ws::Vec3> positions{{0, 0, 0},  {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
+                                          {32, 0, 0}, {48, 0, 0}, {48, 0, 32}, {32, 0, 32}};
+    const std::vector<ws::UVPoint> uv{{.30f, .25f}, {.42f, .25f}, {.42f, .75f}, {.30f, .75f},
+                                      {.04f, .25f}, {.16f, .25f}, {.16f, .75f}, {.04f, .75f}};
+    const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
+    { return detected[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+    const auto surfaces = ws::SplitWindowSurfaces(
+        positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
+    Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
+            "Placement should see the glass quad and ignore the wood quad");
+
+    // A texture replacer can leave behind a companion from a different layout.
+    std::vector<std::uint32_t> shifted(environmentMask.size());
+    for (unsigned y = 0; y < height; ++y)
+    {
+        auto row = environmentMask.begin() + y * width;
+        std::rotate_copy(row, row + width / 4, row + width, shifted.begin() + y * width);
+    }
+    auto stale = fixture.MakeTexture(width, height, shifted);
+    auto uninformative = fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xff808080));
+    const auto fallback = fixture.GenerateMask(color.Get());
+    Require(detected != fallback && fallback == fixture.GenerateMask(color.Get(), nullptr, false, stale.Get()) &&
+                fallback == fixture.GenerateMask(color.Get(), nullptr, false, uninformative.Get()),
+            "A misplaced or uniform companion changed the fallback detector");
+}
+
 // Verify mask dimensions stay bounded while preserving aspect ratio.
 void CheckMaskSize(TextureMaskFixture& fixture)
 {
@@ -715,6 +784,7 @@ int main()
         {"CheckMutedTintedGlass", [&] { CheckMutedTintedGlass(fixture); }},
         {"CheckBroadDarkFrames", [&] { CheckBroadDarkFrames(fixture); }},
         {"CheckDirectionalWarmGrain", [&] { CheckDirectionalWarmGrain(fixture); }},
+        {"CheckEnvironmentMask", [&] { CheckEnvironmentMask(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},
         {"CheckInvalidInput", [&] { CheckInvalidInput(fixture); }},

@@ -1,9 +1,11 @@
+// Retain unique scenery and aperture resources within the exterior capture budget.
 #include "scene/CaptureBudget.h"
 
 namespace ws
 {
 namespace
 {
+// Count the storage occupied by every mip and array slice of a retained texture.
 std::uint64_t TextureBytes(ID3D11Resource* resource)
 {
     ComPtr<ID3D11Texture2D> texture;
@@ -61,6 +63,7 @@ struct Budget
     std::unordered_set<ID3D11Resource*> retained;
     std::unordered_map<ID3D11Resource*, std::uint64_t> sizes;
 
+    // Count each GPU allocation once across all retained draws.
     std::uint64_t Cost(ID3D11Resource* resource)
     {
         if (!resource || retained.contains(resource))
@@ -87,6 +90,7 @@ struct Budget
     }
 };
 
+// Identify the allocation behind an optional texture view.
 ComPtr<ID3D11Resource> Resource(ID3D11ShaderResourceView* view)
 {
     ComPtr<ID3D11Resource> resource;
@@ -97,6 +101,7 @@ ComPtr<ID3D11Resource> Resource(ID3D11ShaderResourceView* view)
     return resource;
 }
 
+// Account for the draw's geometry, textures, and animation before retaining it.
 bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint64_t limit)
 {
     const auto diffuse = Resource(draw.diffuse.Get());
@@ -104,8 +109,10 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     const auto palette = Resource(draw.palette.Get());
     const auto noise = Resource(draw.terrainNoise.Get());
     const auto normal = Resource(draw.windowCandidate ? draw.normal.Get() : nullptr);
-    const std::array<ID3D11Resource*, 7> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
-                                               environment.Get(), palette.Get(), noise.Get(), normal.Get()};
+    const auto environmentMask = Resource(draw.apertureEnvironmentMask.Get());
+    const std::array<ID3D11Resource*, 8> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
+                                               environment.Get(), palette.Get(), noise.Get(), normal.Get(),
+                                               environmentMask.Get()};
     std::uint64_t cost = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
                          draw.animation.size() * sizeof(EffectCurve) + draw.billboards.size() * sizeof(BillboardStep);
     for (const auto& curve : draw.animation)
@@ -135,6 +142,7 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
 }
 } // namespace
 
+// Choose which scenery to keep and account for any optional normal maps.
 void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
 {
     std::vector<Draw> retained;
@@ -151,6 +159,7 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
             supported.insert(draw.owner);
         }
     }
+    // Retain candidates in priority order until the current pass reaches its limit.
     const auto retainPass = [&](auto matches, unsigned maxDraws, std::uint64_t maxBytes)
     {
         for (size_t index = 0; index < candidates; ++index)

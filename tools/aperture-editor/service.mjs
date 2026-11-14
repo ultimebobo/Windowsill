@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {projectRoot} from '../lib/project.mjs';
-import {discoverTextures, readAsset, findNormal, steamDataFolders} from './assets.mjs';
+import {discoverTextures, readAsset, findCompanion, steamDataFolders} from './assets.mjs';
 import {sections, findProfile, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs';
 
 const execute = promisify(execFile);
@@ -18,17 +18,24 @@ const detector = 'src/windows/TextureAperture.hlsl';
 const detectorHash = () => hash(fs.readFileSync(path.join(projectRoot, detector)));
 
 // Decode one DDS or run the shared in-game detector in the native helper.
-export async function textureOperation(helper, mode, diffuse, normal, signal) {
+export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask) {
   signal?.throwIfAborted();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'windowsill-texture-'));
+  const diffuseFile = path.join(directory, 'diffuse.dds');
+  const normalFile = path.join(directory, 'normal.dds');
+  const environmentMaskFile = path.join(directory, 'environment-mask.dds');
   try {
-    const file = path.join(directory, 'diffuse.dds');
-    fs.writeFileSync(file, diffuse);
-    const args = [ mode, file ];
+    fs.writeFileSync(diffuseFile, diffuse);
+    const args = [ mode, diffuseFile ];
     if (normal) {
-      const n = path.join(directory, 'normal.dds');
-      fs.writeFileSync(n, normal);
-      args.push(n);
+      fs.writeFileSync(normalFile, normal);
+      args.push(normalFile);
+    } else if (environmentMask) {
+      args.push('-');
+    }
+    if (environmentMask) {
+      fs.writeFileSync(environmentMaskFile, environmentMask);
+      args.push(environmentMaskFile);
     }
     const {stdout} = await execute(
         helper, args,
@@ -44,8 +51,8 @@ export async function textureOperation(helper, mode, diffuse, normal, signal) {
           'Build WindowsillTextureTool first: cmake --build build --config Release --target WindowsillTextureTool');
     throw Error(error.stderr?.toString().trim() || error.message);
   } finally {
-    fs.rmSync(path.join(directory, 'diffuse.dds'), {force : true});
-    fs.rmSync(path.join(directory, 'normal.dds'), {force : true});
+    for (const file of [diffuseFile, normalFile, environmentMaskFile])
+      fs.rmSync(file, {force : true});
     fs.rmdirSync(directory);
   }
 }
@@ -102,7 +109,7 @@ export class EditorService {
                                      ({id, texture, source, root, candidate}))
     };
   }
-  // Load and cache the selected texture and its matching normal.
+  // Load and cache the selected texture and its auxiliary maps.
   async load(id) {
     if (this.cache?.id === id)
       return this.cache;
@@ -110,8 +117,11 @@ export class EditorService {
     if (!entry)
       throw Error('Select a texture from the scanned list');
     const diffuse = readAsset(entry), preview = await textureOperation(this.helper, 'preview', diffuse);
-    const normalEntry = findNormal(entry), normal = normalEntry ? readAsset(normalEntry) : null;
-    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, preview};
+    const normalEntry = findCompanion(entry, '_n');
+    const environmentMaskEntry = findCompanion(entry, '_em');
+    const normal = normalEntry ? readAsset(normalEntry) : null;
+    const environmentMask = environmentMaskEntry ? readAsset(environmentMaskEntry) : null;
+    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, environmentMask, preview};
     return this.cache;
   }
   // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
@@ -119,7 +129,8 @@ export class EditorService {
     const current = await this.load(id);
     const info = fs.statSync(this.helper), version = `${info.size}:${info.mtimeMs}`;
     const key = `${id}:${version}`, cached = this.automaticPreviews.get(key);
-    const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal);
+    const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal,
+                                                  current.environmentMask);
     signal?.throwIfAborted();
     this.automaticPreviews.delete(key);
     this.automaticPreviews.set(key, mask);
@@ -172,6 +183,7 @@ export class EditorService {
       ...profile,
       schema : 1,
       normalSHA256 : current.normal ? hash(current.normal) : null,
+      environmentMaskSHA256 : current.environmentMask ? hash(current.environmentMask) : null,
       detector,
       detectorSHA256 : detectorHash()
     };
@@ -191,6 +203,7 @@ export class EditorService {
       rgba : binary ? pixels : pixels.toString('base64'),
       hasProfile : !!profile,
       normal : !!current.normal,
+      environmentMask : !!current.environmentMask,
       rows : encodeRows(readMask(profile, width, height), width, height),
       revision : hash(text)
     };

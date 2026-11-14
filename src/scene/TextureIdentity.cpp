@@ -1,6 +1,7 @@
-// Fingerprint loose and archived diffuse DDS assets through the game's resource system.
+// Resolve and fingerprint aperture inputs through Skyrim's resource system.
 #include "scene/TextureIdentity.h"
 #include <RE/B/BSResourceNiBinaryStream.h>
+#include <DDSTextureLoader.h>
 #include <bcrypt.h>
 
 namespace ws
@@ -8,6 +9,8 @@ namespace ws
 namespace
 {
 constexpr GUID textureDigestKey{0x5a955cdc, 0x67a7, 0x4638, {0x8e, 0x09, 0xca, 0xae, 0x18, 0xc9, 0xa5, 0x43}};
+constexpr GUID apertureEnvironmentMaskKey{
+    0xd5ddcdd2, 0x343a, 0x4aeb, {0xb8, 0x54, 0xd3, 0xc9, 0x06, 0x18, 0xc3, 0x90}};
 
 struct CachedTextureDigest
 {
@@ -47,6 +50,38 @@ std::optional<TextureDigest> HashTexture(RE::BSResourceNiBinaryStream& stream, s
     }
     BCryptCloseAlgorithmProvider(algorithm, 0);
     return result;
+}
+
+// Load a bounded 2D environment mask through the game's resource system.
+ComPtr<ID3D11ShaderResourceView> LoadApertureEnvironmentMask(ID3D11Resource& diffuse, const std::string& path)
+{
+    RE::BSResourceNiBinaryStream stream(path);
+    constexpr std::uint32_t maxFileBytes = 64 * 1024 * 1024;
+    if (!stream.good() || !stream.stream->totalSize || stream.stream->totalSize > maxFileBytes)
+    {
+        return {};
+    }
+    std::vector<std::uint8_t> bytes(stream.stream->totalSize);
+    if (!stream.read(bytes.data(), static_cast<std::uint32_t>(bytes.size())))
+    {
+        return {};
+    }
+    ComPtr<ID3D11Device> device;
+    diffuse.GetDevice(&device);
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(DirectX::CreateDDSTextureFromMemoryEx(device.Get(), bytes.data(), bytes.size(), 2048,
+                                                    D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0,
+                                                    DirectX::DDS_LOADER_IGNORE_SRGB, nullptr, &view)))
+    {
+        return {};
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC descriptor{};
+    view->GetDesc(&descriptor);
+    if (descriptor.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
+    {
+        return {};
+    }
+    return view;
 }
 } // namespace
 
@@ -98,5 +133,47 @@ std::optional<TextureDigest> IdentifyDiffuseTexture(const RE::NiSourceTexture* t
         resource->SetPrivateData(textureDigestKey, sizeof(cached), &cached);
     }
     return digest;
+}
+
+// Probe the sibling in the effective Data tree once per loaded diffuse.
+ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderResourceView* diffuse,
+                                                               std::string textureName)
+{
+    if (!diffuse)
+    {
+        return {};
+    }
+    auto path = NormalizeAssetPath(std::move(textureName));
+    if (!path.starts_with("textures/") || !path.ends_with(".dds"))
+    {
+        return {};
+    }
+    ComPtr<ID3D11Resource> resource;
+    diffuse->GetResource(&resource);
+    // Private data holds either the retained interface or a one-byte miss marker.
+    ID3D11ShaderResourceView* cached = nullptr;
+    UINT size = sizeof(cached);
+    if (SUCCEEDED(resource->GetPrivateData(apertureEnvironmentMaskKey, &size, &cached)))
+    {
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (size == sizeof(cached))
+        {
+            view.Attach(cached);
+        }
+        return view;
+    }
+    path.insert(path.size() - 4, "_em");
+    std::replace(path.begin(), path.end(), '/', '\\');
+    auto view = LoadApertureEnvironmentMask(*resource.Get(), path);
+    if (view)
+    {
+        resource->SetPrivateDataInterface(apertureEnvironmentMaskKey, view.Get());
+    }
+    else
+    {
+        const std::uint8_t missing = 0;
+        resource->SetPrivateData(apertureEnvironmentMaskKey, sizeof(missing), &missing);
+    }
+    return view;
 }
 } // namespace ws

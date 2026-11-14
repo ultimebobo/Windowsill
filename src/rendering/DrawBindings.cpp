@@ -111,10 +111,11 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
     {
         if (pane.autoAperture && pane.hasUV && !FindAutomaticAperture(pane))
         {
-            TextureMask item{pane.diffuse, pane.normal, {}, pane.diffuseSRGB};
+            TextureMask item{pane.diffuse, pane.normal, pane.apertureEnvironmentMask, {}, pane.diffuseSRGB};
             const auto hr =
                 MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
-                                    pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask);
+                                    pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask,
+                                    pane.apertureEnvironmentMask.Get(), gpu.apertureEnvironmentMaskCS.Get());
             if (FAILED(hr))
             {
                 spdlog::warn("Texture aperture generation failed: {} ({:08X})", pane.texture,
@@ -122,7 +123,8 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
             }
             else if (settings.diagnostics)
             {
-                spdlog::info("Generated aperture from loaded diffuse/normal textures: {}", pane.texture);
+                spdlog::info("Generated texture aperture: {} (environment mask {})", pane.texture,
+                             pane.apertureEnvironmentMask ? "available" : "absent");
             }
             textureMasks.push_back(std::move(item));
             return true;

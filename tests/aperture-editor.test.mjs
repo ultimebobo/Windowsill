@@ -1,6 +1,7 @@
 // Exercise the standalone editor model, local API, and native DDS helper.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {once} from 'node:events';
@@ -25,8 +26,8 @@ import {createEditorServer} from '../tools/aperture-editor.mjs';
 const workspace = temporaryWorkspace(projectRoot);
 const originalDigest = 'a'.repeat(64);
 const replacementDigest = 'b'.repeat(64);
-// Create an uncompressed DDS with a consistent tint for native helper tests.
-function dds(width = 16, height = 8) {
+// Create an uncompressed DDS with optional per-pixel colors for native helper tests.
+function dds(width = 16, height = 8, pixel = () => [90, 170, 210, 255]) {
   const body = Buffer.alloc(128 + width * height * 4);
   body.write('DDS ');
   body.writeUInt32LE(124, 4);
@@ -39,12 +40,9 @@ function dds(width = 16, height = 8) {
   body.writeUInt32LE(32, 88);
   [0xff, 0xff00, 0xff0000, 0xff000000].forEach((mask, i) => body.writeUInt32LE(mask, 92 + i * 4));
   body.writeUInt32LE(0x1000, 108);
-  for (let i = 128; i < body.length; i += 4) {
-    body[i] = 90;
-    body[i + 1] = 170;
-    body[i + 2] = 210;
-    body[i + 3] = 255;
-  }
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++)
+      body.set(pixel(x, y), 128 + (y * width + x) * 4);
   return body;
 }
 test('pixel masks preserve single pixels, holes, empty masks, non-square images and fragmented rows', () => {
@@ -172,6 +170,69 @@ test('discovery lists compressed BSA and loose variants without requiring extrac
        assert.deepEqual(readAsset(found.entries.find(e => e.archive)), fixture.body);
        assert.equal(found.entries.filter(e => e.texture === 'textures/windows/window.dds').length, 2);
      });
+test('editor uses the selected variant’s environment mask without requiring a normal map',
+     {skip : !fs.existsSync(defaultHelper)}, async () => {
+       const root = path.join(workspace, 'environment-mask');
+       const replacement = path.join(workspace, 'without-environment-mask');
+       const width = 128, height = 128;
+       // The panes are dark in diffuse and surrounded by a dark frame and bright wood.
+       const isGlass = (x, y) => x >= 36 && x < 92 && y >= 22 && y < 106 && (x < 62 || x >= 66);
+       const rgba = value => [value, value, value, 255];
+       const diffuse = dds(width, height, (x, y) => rgba(isGlass(x, y) ? 18 : x < 31 || x >= 97 ? 100 : 2));
+       const environmentMask = dds(width, height, (x, y) => rgba(isGlass(x, y) ? 30 + y : 0));
+       writeFixture(root, 'textures/custom/window.dds', diffuse);
+       writeFixture(root, 'textures/custom/window_EM.dds', environmentMask);
+       writeFixture(replacement, 'textures/custom/window.dds', diffuse);
+       // A glow map can have the same pixel pattern while serving another material role.
+       writeFixture(replacement, 'textures/custom/window_g.dds', environmentMask);
+       const service = new EditorService({sources : [root, replacement]});
+       service.scan();
+       assert.equal(service.entries.length, 2);
+       const [original, other] = service.entries;
+       const opened = await service.texture(original.id);
+       assert.equal(opened.normal, false);
+       assert.equal(opened.environmentMask, true);
+       assert.equal((await service.texture(other.id)).environmentMask, false);
+       const mask = await service.automatic(original.id);
+       assert.equal(mask.pixels[40 * width + 50], 255);
+       assert.equal(mask.pixels[40 * width + 64], 0);
+       assert.equal(mask.pixels[40 * width + 10], 0);
+       const fallback = await service.automatic(other.id);
+       assert.notDeepEqual(mask.pixels, fallback.pixels);
+       writeFixture(replacement, 'textures/custom/window_em.dds', Buffer.from('invalid DDS'));
+       service.scan();
+       assert.deepEqual((await service.automatic(other.id)).pixels, fallback.pixels);
+     });
+
+const reviewedLabel = process.env.WINDOWSILL_APERTURE_LABEL;
+const reviewedSource = process.env.WINDOWSILL_APERTURE_SOURCE;
+test('detector reproduces a locally reviewed texture mask', {skip : !reviewedLabel && !reviewedSource}, async () => {
+  assert(reviewedLabel && reviewedSource, 'Supply WINDOWSILL_APERTURE_LABEL and WINDOWSILL_APERTURE_SOURCE');
+  const label = JSON.parse(fs.readFileSync(reviewedLabel, 'utf8'));
+  const service = new EditorService({sources : [reviewedSource]});
+  service.scan();
+  // Fingerprint the exact variant used to paint the reference.
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const entry = service.entries.find(candidate => candidate.texture === label.texture &&
+                                                digest(readAsset(candidate)) === label.diffuseSHA256);
+  assert(entry, 'The source must contain the reviewed diffuse DDS');
+  const assets = await service.load(entry.id);
+  assert(assets.environmentMask, 'The source must contain the environment mask');
+  if (label.normalSHA256)
+    assert.equal(assets.normal && digest(assets.normal), label.normalSHA256);
+  // Older labels called this same environment-mask fingerprint emissionSHA256.
+  const environmentMaskDigest = label.environmentMaskSHA256 ?? label.emissionSHA256;
+  if (environmentMaskDigest)
+    assert.equal(digest(assets.environmentMask), environmentMaskDigest);
+
+  const expected = decodeRows(label.rows, label.width, label.height);
+  const {width, height, pixels} = await service.automatic(entry.id);
+  const metrics = compareMasks(expected, label.width, label.height, pixels, width, height);
+  console.log('Reviewed aperture overlap', metrics);
+  assert(metrics.iou >= .97 && metrics.precision >= .98 && metrics.recall >= .98,
+         'The detector should closely match the reviewed glass and opaque regions');
+});
+
 test('local API requires a session token and rejects cross-origin writes and DNS rebinding', async () => {
   const service = new EditorService({sources : [], output : path.join(workspace, 'http-output')});
   const {server, token} = createEditorServer(service);

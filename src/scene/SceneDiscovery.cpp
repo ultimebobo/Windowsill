@@ -25,6 +25,10 @@ void ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Co
     draw.windowCandidate = selection.candidate;
     draw.aperture = selection.aperture;
     draw.autoAperture = UseTextureAperture(settings.apertures, draw.aperture, settings.autoApertures);
+    if (draw.autoAperture && draw.hasUV)
+    {
+        draw.apertureEnvironmentMask = ResolveApertureEnvironmentMask(draw.diffuse.Get(), draw.texture);
+    }
 }
 } // namespace
 

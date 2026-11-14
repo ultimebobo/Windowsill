@@ -24,7 +24,7 @@ const image = document.createElement('canvas'), imageCtx = image.getContext('2d'
 const maskCanvas = document.createElement('canvas'), maskCtx = maskCanvas.getContext('2d');
 let maskImage, outline;
 let activeView = 'edit';
-let normalAvailable = false, hasAuthoredProfile = false, detecting = false, detectionRequest;
+let detectorInputs = '', hasAuthoredProfile = false, detecting = false, detectionRequest;
 const openLibraryFolders = new Set();
 let libraryQuery = '';
 let libraryFoldUpdatePending = false;
@@ -253,7 +253,8 @@ async function load(entry, scope = {
     revision = result.revision;
     automatic = null;
     dirty = false;
-    normalAvailable = result.normal;
+    detectorInputs = ['diffuse', ...(result.normal ? ['normal map'] : []),
+                      ...(result.environmentMask ? ['environment mask available'] : [])].join(' + ');
     hasAuthoredProfile = result.hasProfile;
     $('model').value = scope.model;
     $('shape').value = scope.shape;
@@ -270,8 +271,7 @@ async function load(entry, scope = {
     $('welcome').hidden = true;
     $('welcome').style.display = 'none';
     $('view').value = 'edit';
-    $('detection-status').textContent = `In-game detector: ${
-        result.normal ? 'diffuse + normal map' : 'diffuse only; no normal map found in this source'}.`;
+    $('detection-status').textContent = `Detector inputs: ${detectorInputs}.`;
     $('metrics').textContent =
         'Previewing does not change the authored mask. Use the preview when ready, then refine it.';
     $('library').querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
@@ -317,8 +317,8 @@ async function runDetection({showPreview = true} = {}) {
     automatic = result;
     if (showPreview && !drag && $('view').value !== 'difference')
       $('view').value = 'auto';
-    $('detection-status').textContent = `In-game automatic apertures · ${result.width} × ${result.height} · ${
-        normalAvailable ? 'diffuse + normal map' : 'diffuse only (normal map missing in this source)'}`;
+    $('detection-status').textContent =
+        `In-game automatic apertures · ${result.width} × ${result.height} · ${detectorInputs}`;
     changed(false);
     const selectedPixels = result.pixels.reduce((sum, value) => sum + (value ? 1 : 0), 0);
     status(`Automatic aperture preview ready: ${
