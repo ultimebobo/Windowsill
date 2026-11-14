@@ -16,7 +16,8 @@ struct Draw
     std::vector<RE::NiPointer<RE::NiSourceTexture>> textureOwners;
     RE::NiPointer<RE::NiSourceTexture> normalOwner;
     ComPtr<ID3D11Buffer> vertices, indices;
-    ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise, apertureEnvironmentMask;
+    ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise;
+    ComPtr<ID3D11ShaderResourceView> apertureEnvironmentMask, apertureGlow;
     std::vector<IndexRange> ranges;
     Mat4 world;
     Vec3 center;

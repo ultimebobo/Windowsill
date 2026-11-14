@@ -18,24 +18,22 @@ const detector = 'src/windows/TextureAperture.hlsl';
 const detectorHash = () => hash(fs.readFileSync(path.join(projectRoot, detector)));
 
 // Decode one DDS or run the shared in-game detector in the native helper.
-export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask) {
+export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask, glow) {
   signal?.throwIfAborted();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'windowsill-texture-'));
   const diffuseFile = path.join(directory, 'diffuse.dds');
   const normalFile = path.join(directory, 'normal.dds');
   const environmentMaskFile = path.join(directory, 'environment-mask.dds');
+  const glowFile = path.join(directory, 'glow.dds');
   try {
     fs.writeFileSync(diffuseFile, diffuse);
     const args = [ mode, diffuseFile ];
-    if (normal) {
-      fs.writeFileSync(normalFile, normal);
-      args.push(normalFile);
-    } else if (environmentMask) {
-      args.push('-');
-    }
-    if (environmentMask) {
-      fs.writeFileSync(environmentMaskFile, environmentMask);
-      args.push(environmentMaskFile);
+    if (mode === 'auto') {
+      for (const [file, bytes] of [[normalFile, normal], [environmentMaskFile, environmentMask], [glowFile, glow]]) {
+        if (bytes)
+          fs.writeFileSync(file, bytes);
+        args.push(bytes ? file : '-');
+      }
     }
     const {stdout} = await execute(
         helper, args,
@@ -51,7 +49,7 @@ export async function textureOperation(helper, mode, diffuse, normal, signal, en
           'Build WindowsillTextureTool first: cmake --build build --config Release --target WindowsillTextureTool');
     throw Error(error.stderr?.toString().trim() || error.message);
   } finally {
-    for (const file of [diffuseFile, normalFile, environmentMaskFile])
+    for (const file of [diffuseFile, normalFile, environmentMaskFile, glowFile])
       fs.rmSync(file, {force : true});
     fs.rmdirSync(directory);
   }
@@ -119,9 +117,11 @@ export class EditorService {
     const diffuse = readAsset(entry), preview = await textureOperation(this.helper, 'preview', diffuse);
     const normalEntry = findCompanion(entry, '_n');
     const environmentMaskEntry = findCompanion(entry, '_em');
+    const glowEntry = findCompanion(entry, '_g');
     const normal = normalEntry ? readAsset(normalEntry) : null;
     const environmentMask = environmentMaskEntry ? readAsset(environmentMaskEntry) : null;
-    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, environmentMask, preview};
+    const glow = glowEntry ? readAsset(glowEntry) : null;
+    this.cache = {id, entry, diffuse, diffuseSHA256 : hash(diffuse), normal, environmentMask, glow, preview};
     return this.cache;
   }
   // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
@@ -138,7 +138,7 @@ export class EditorService {
     const info = fs.statSync(this.helper), version = `${info.size}:${info.mtimeMs}`;
     const key = `${id}:${version}`, cached = this.automaticPreviews.get(key);
     const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal,
-                                                  current.environmentMask);
+                                                  current.environmentMask, current.glow);
     signal?.throwIfAborted();
     this.automaticPreviews.delete(key);
     this.automaticPreviews.set(key, mask);
@@ -192,6 +192,7 @@ export class EditorService {
       schema : 1,
       normalSHA256 : current.normal ? hash(current.normal) : null,
       environmentMaskSHA256 : current.environmentMask ? hash(current.environmentMask) : null,
+      glowSHA256 : current.glow ? hash(current.glow) : null,
       detector,
       detectorSHA256 : detectorHash()
     };
@@ -212,6 +213,7 @@ export class EditorService {
       hasProfile : !!profile,
       normal : !!current.normal,
       environmentMask : !!current.environmentMask,
+      glow : !!current.glow,
       rows : encodeRows(readMask(profile, width, height), width, height),
       revision : hash(text)
     };

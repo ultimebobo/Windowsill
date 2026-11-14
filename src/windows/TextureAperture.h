@@ -1,4 +1,4 @@
-// Generate bounded glass masks from diffuse, normal, and optional environment masks.
+// Generate bounded glass masks from diffuse and optional material maps.
 #pragma once
 #include "TextureApertureSource.h"
 #include <d3d11.h>
@@ -23,7 +23,8 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
                                    ID3D11ComputeShader* shader, ID3D11ShaderResourceView* diffuse,
                                    ID3D11ShaderResourceView* normal, bool srgb,
                                    ID3D11ShaderResourceView** output, ID3D11ComputeShader* atlasClassifier,
-                                   ID3D11ShaderResourceView* environmentMask = nullptr)
+                                   ID3D11ShaderResourceView* environmentMask = nullptr,
+                                   ID3D11ShaderResourceView* glow = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     *output = nullptr;
@@ -93,7 +94,8 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     {
         return hr;
     }
-    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, environmentMask ? 1u : 0u};
+    const unsigned companionFlags = (environmentMask ? 1u : 0u) | (glow ? 2u : 0u);
+    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, companionFlags};
     D3D11_BUFFER_DESC cb{};
     cb.ByteWidth = sizeof(options);
     cb.Usage = D3D11_USAGE_DEFAULT;
@@ -119,8 +121,8 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     context->CSSetConstantBuffers(0, 1, &buffer);
     auto* point = sampler.Get();
     context->CSSetSamplers(0, 1, &point);
-    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr, environmentMask, nullptr};
-    context->CSSetShaderResources(0, 5, inputs);
+    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr, environmentMask, nullptr, glow};
+    context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
     context->CSSetShader(atlasClassifier, nullptr, 0);
     auto* target = decision.Get();
     context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
@@ -134,10 +136,9 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     {
         if (stage)
         {
-            inputs[0] = inputs[1] = nullptr;
+            inputs[0] = inputs[1] = inputs[3] = inputs[5] = nullptr;
             inputs[2] = masks[0].view.Get();
-            inputs[3] = nullptr;
-            context->CSSetShaderResources(0, 4, inputs);
+            context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
             options[2] = 1;
             context->UpdateSubresource(constants.Get(), 0, nullptr, options, 0, 0);
         }
@@ -148,7 +149,7 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
         context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
     }
     std::fill(std::begin(inputs), std::end(inputs), nullptr);
-    context->CSSetShaderResources(0, 5, inputs);
+    context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
     context->CSSetShader(nullptr, nullptr, 0);
     *output = masks[1].view.Detach();
     return S_OK;

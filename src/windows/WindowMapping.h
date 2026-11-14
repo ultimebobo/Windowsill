@@ -70,7 +70,7 @@ class WindowMapping
     };
     struct MaterialReadback
     {
-        ComPtr<ID3D11ShaderResourceView> diffuse, normal, environmentMask;
+        ComPtr<ID3D11ShaderResourceView> diffuse, normal, environmentMask, glow;
         ComPtr<ID3D11Texture2D> mask;
         bool srgb{};
         // Reuse a staging mask for independent views of the same exposed pixels.

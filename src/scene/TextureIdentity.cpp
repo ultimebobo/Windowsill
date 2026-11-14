@@ -11,6 +11,8 @@ namespace
 constexpr GUID textureDigestKey{0x5a955cdc, 0x67a7, 0x4638, {0x8e, 0x09, 0xca, 0xae, 0x18, 0xc9, 0xa5, 0x43}};
 constexpr GUID apertureEnvironmentMaskKey{
     0xd5ddcdd2, 0x343a, 0x4aeb, {0xb8, 0x54, 0xd3, 0xc9, 0x06, 0x18, 0xc3, 0x90}};
+constexpr GUID apertureGlowKey{
+    0xbbc8cd11, 0x3989, 0x4a92, {0x81, 0x20, 0xfb, 0x23, 0x80, 0x3d, 0x8f, 0xd1}};
 
 struct CachedTextureDigest
 {
@@ -52,8 +54,8 @@ std::optional<TextureDigest> HashTexture(RE::BSResourceNiBinaryStream& stream, s
     return result;
 }
 
-// Load a bounded 2D environment mask through the game's resource system.
-ComPtr<ID3D11ShaderResourceView> LoadApertureEnvironmentMask(ID3D11Resource& diffuse, const std::string& path)
+// Load a bounded 2D material map in its authored color space.
+ComPtr<ID3D11ShaderResourceView> LoadApertureMap(ID3D11Resource& diffuse, const std::string& path)
 {
     RE::BSResourceNiBinaryStream stream(path);
     constexpr std::uint32_t maxFileBytes = 64 * 1024 * 1024;
@@ -135,9 +137,11 @@ std::optional<TextureDigest> IdentifyDiffuseTexture(const RE::NiSourceTexture* t
     return digest;
 }
 
-// Probe the sibling in the effective Data tree once per loaded diffuse.
-ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderResourceView* diffuse,
-                                                               std::string textureName)
+namespace
+{
+// Probe a sibling in the effective Data tree once per loaded diffuse and map role.
+ComPtr<ID3D11ShaderResourceView> ResolveApertureMap(ID3D11ShaderResourceView* diffuse, std::string textureName,
+                                                 const char* suffix, const GUID& key)
 {
     if (!diffuse)
     {
@@ -153,7 +157,7 @@ ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderReso
     // Private data holds either the retained interface or a one-byte miss marker.
     ID3D11ShaderResourceView* cached = nullptr;
     UINT size = sizeof(cached);
-    if (SUCCEEDED(resource->GetPrivateData(apertureEnvironmentMaskKey, &size, &cached)))
+    if (SUCCEEDED(resource->GetPrivateData(key, &size, &cached)))
     {
         ComPtr<ID3D11ShaderResourceView> view;
         if (size == sizeof(cached))
@@ -162,18 +166,32 @@ ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderReso
         }
         return view;
     }
-    path.insert(path.size() - 4, "_em");
+    path.insert(path.size() - 4, suffix);
     std::replace(path.begin(), path.end(), '/', '\\');
-    auto view = LoadApertureEnvironmentMask(*resource.Get(), path);
+    auto view = LoadApertureMap(*resource.Get(), path);
     if (view)
     {
-        resource->SetPrivateDataInterface(apertureEnvironmentMaskKey, view.Get());
+        resource->SetPrivateDataInterface(key, view.Get());
     }
     else
     {
         const std::uint8_t missing = 0;
-        resource->SetPrivateData(apertureEnvironmentMaskKey, sizeof(missing), &missing);
+        resource->SetPrivateData(key, sizeof(missing), &missing);
     }
     return view;
+}
+} // namespace
+
+// Resolve the optional reflection mask sibling.
+ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderResourceView* diffuse,
+                                                              std::string textureName)
+{
+    return ResolveApertureMap(diffuse, std::move(textureName), "_em", apertureEnvironmentMaskKey);
+}
+
+// Resolve the optional emissive sibling.
+ComPtr<ID3D11ShaderResourceView> ResolveApertureGlow(ID3D11ShaderResourceView* diffuse, std::string textureName)
+{
+    return ResolveApertureMap(diffuse, std::move(textureName), "_g", apertureGlowKey);
 }
 } // namespace ws

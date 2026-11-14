@@ -23,6 +23,7 @@ import {
 import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
 import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
 import {createEditorServer} from '../tools/aperture-editor.mjs';
+import {reviewedApertureCoverage} from './fixtures/ReviewedApertureCoverage.mjs';
 const workspace = temporaryWorkspace(projectRoot);
 const originalDigest = 'a'.repeat(64);
 const replacementDigest = 'b'.repeat(64);
@@ -183,8 +184,6 @@ test('editor uses the selected variant’s environment mask without requiring a 
        writeFixture(root, 'textures/custom/window.dds', diffuse);
        writeFixture(root, 'textures/custom/window_EM.dds', environmentMask);
        writeFixture(replacement, 'textures/custom/window.dds', diffuse);
-       // A glow map can have the same pixel pattern while serving another material role.
-       writeFixture(replacement, 'textures/custom/window_g.dds', environmentMask);
        const service = new EditorService({sources : [root, replacement]});
        service.scan();
        assert.equal(service.entries.length, 2);
@@ -202,6 +201,36 @@ test('editor uses the selected variant’s environment mask without requiring a 
        writeFixture(replacement, 'textures/custom/window_em.dds', Buffer.from('invalid DDS'));
        service.scan();
        assert.deepEqual((await service.automatic(other.id)).pixels, fallback.pixels);
+     });
+
+test('editor passes a glow map to the native detector and fingerprints it on save',
+     {skip : !fs.existsSync(defaultHelper)}, async () => {
+       const root = path.join(workspace, 'aligned-glow');
+       const output = path.join(workspace, 'glow-profiles');
+       const width = 192, height = 128;
+       // Gray padding would otherwise be selected by the local diffuse rules.
+       const isGlass = (x, y) => x >= 27 && x < 152 && y >= 21 && y < 113 && (x < 83 || x >= 88);
+       const grayscale = value => [value, value, value, 255];
+       const diffuse = dds(width, height, (x, y) => grayscale(isGlass(x, y) ? 95 : 50));
+       const glow = dds(width, height, (x, y) => grayscale(isGlass(x, y) ? 115 : 0));
+       writeFixture(root, 'textures/custom/window.dds', diffuse);
+       writeFixture(root, 'textures/custom/window_G.dds', glow);
+       const service = new EditorService({sources : [root], output});
+       service.scan();
+       assert.equal(service.entries.length, 1);
+       const [{id}] = service.entries;
+       const texture = await service.texture(id);
+       assert.equal(texture.glow, true);
+       const mask = await service.automatic(id);
+       assert.equal(mask.pixels[45 * width + 60], 255);
+       assert.equal(mask.pixels[45 * width + 85], 0);
+       assert.equal(mask.pixels[45 * width + 10], 0);
+       const {label} = await service.save({id, width, height, rows : encodeRows(mask.pixels, width, height),
+                                          expectedRevision : texture.revision});
+       assert.equal(JSON.parse(fs.readFileSync(label)).glowSHA256, crypto.createHash('sha256').update(glow).digest('hex'));
+       writeFixture(root, 'textures/custom/window_G.dds', Buffer.from('invalid DDS'));
+       service.scan();
+       assert.notDeepEqual((await service.automatic(id)).pixels, mask.pixels);
      });
 
 test('reviewable auxiliary overlays have zero automatic coverage', {skip : !fs.existsSync(defaultHelper)}, async () => {
@@ -238,6 +267,7 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
   // Fingerprint the exact texture variant used to paint each reference.
   const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
   for (const label of labels) {
+    const reference = reviewedApertureCoverage.get(label.diffuseSHA256);
     const entry = service.entries.find(candidate => candidate.texture === label.texture &&
                                                    digest(readAsset(candidate)) === label.diffuseSHA256);
     assert(entry, 'The source must contain the reviewed diffuse DDS: ' + label.texture);
@@ -248,6 +278,9 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
     const environmentMaskDigest = label.environmentMaskSHA256 ?? label.emissionSHA256;
     if (environmentMaskDigest)
       assert.equal(assets.environmentMask && digest(assets.environmentMask), environmentMaskDigest);
+    const glowDigest = label.glowSHA256 ?? reference?.glowSHA256;
+    if (glowDigest)
+      assert.equal(assets.glow && digest(assets.glow), glowDigest);
 
     const expected = decodeRows(label.rows, label.width, label.height);
     const {width, height, pixels} = await service.automatic(entry.id);
@@ -255,9 +288,11 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
     console.log(label.texture, metrics);
     if (label.rows.length === 0)
       assert.equal(metrics.falseGlass, 0, 'An opaque overlay must have zero automatic coverage');
-    else
-      assert(metrics.iou >= .97 && metrics.precision >= .98 && metrics.recall >= .98,
+    else {
+      const minimum = reference ?? {iou : .97, precision : .98, recall : .98};
+      assert(metrics.iou >= minimum.iou && metrics.precision >= minimum.precision && metrics.recall >= minimum.recall,
              'The detector should closely match reviewed coverage: ' + label.texture);
+    }
   }
 });
 

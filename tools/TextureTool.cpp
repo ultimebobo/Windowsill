@@ -63,7 +63,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"validate"))
         {
             throw std::runtime_error("Usage: WindowsillTextureTool preview|auto <diffuse.dds> [normal.dds|-] "
-                                     "[environment-mask.dds], "
+                                     "[environment-mask.dds|-] [glow.dds|-], "
                                      "or validate <file.apertures>");
         }
         if (mode == L"validate")
@@ -101,22 +101,29 @@ int wmain(int argc, wchar_t** argv)
         auto diffuse = load(argv[2]);
         if (mode == L"auto")
         {
-            ComPtr<ID3D11ShaderResourceView> normal, environmentMask;
+            ComPtr<ID3D11ShaderResourceView> normal;
             if (argc > 3 && std::wstring_view(argv[3]) != L"-")
             {
                 normal = load(argv[3]);
             }
-            if (argc > 4)
+            // Treat an unreadable optional map as absent, as the renderer does.
+            const auto optionalMap = [&](int index) -> ComPtr<ID3D11ShaderResourceView>
             {
+                if (argc <= index || std::wstring_view(argv[index]) == L"-")
+                {
+                    return {};
+                }
                 try
                 {
-                    environmentMask = load(argv[4], 2048);
+                    return load(argv[index], 2048);
                 }
                 catch (const std::runtime_error&)
                 {
-                    // Treat an unreadable companion the same way as the renderer.
+                    return {};
                 }
-            }
+            };
+            const auto environmentMask = optionalMap(4);
+            const auto glow = optionalMap(5);
             // Compile the same aperture pass used by the renderer.
             const auto compile = [&](const char* entry)
             {
@@ -135,7 +142,8 @@ int wmain(int argc, wchar_t** argv)
             const auto atlasClassifier = compile("ClassifyAtlas");
             ComPtr<ID3D11ShaderResourceView> mask;
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
-                                          normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get()));
+                                          normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get(),
+                                          glow.Get()));
             ComPtr<ID3D11Resource> resource;
             mask->GetResource(&resource);
             ComPtr<ID3D11Texture2D> texture;

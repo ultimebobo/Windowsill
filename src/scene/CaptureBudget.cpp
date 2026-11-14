@@ -110,9 +110,10 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     const auto noise = Resource(draw.terrainNoise.Get());
     const auto normal = Resource(draw.windowCandidate ? draw.normal.Get() : nullptr);
     const auto environmentMask = Resource(draw.apertureEnvironmentMask.Get());
-    const std::array<ID3D11Resource*, 8> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
+    const auto glow = Resource(draw.apertureGlow.Get());
+    const std::array<ID3D11Resource*, 9> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
                                                environment.Get(), palette.Get(), noise.Get(), normal.Get(),
-                                               environmentMask.Get()};
+                                               environmentMask.Get(), glow.Get()};
     std::uint64_t cost = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
                          draw.animation.size() * sizeof(EffectCurve) + draw.billboards.size() * sizeof(BillboardStep);
     for (const auto& curve : draw.animation)

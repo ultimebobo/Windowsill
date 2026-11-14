@@ -238,6 +238,16 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     }
     bindings.PrepareApertures({second});
     Require(!bindings.PrepareDraw(draw, model, params, 0), "unused mask retained its resources");
+    auto withGlow = second;
+    withGlow.apertureGlow = MakeDraw(*gpu.device.Get()).diffuse;
+    Require(!bindings.FindAutomaticAperture(withGlow), "different glow inputs reused the cached mask");
+    bindings.PrepareApertures({second, withGlow});
+    Require(bindings.FindAutomaticAperture(withGlow).value_or(nullptr),
+            "the draw path did not prepare a mask for the changed glow input");
+    auto sameGlow = withGlow;
+    sameGlow.apertureGlow = RetainTextureView(withGlow.apertureGlow.Get());
+    Require(bindings.FindAutomaticAperture(sameGlow) == bindings.FindAutomaticAperture(withGlow),
+            "the same glow texture through a different view lost its cached mask");
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
 }

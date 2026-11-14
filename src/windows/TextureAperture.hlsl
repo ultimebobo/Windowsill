@@ -1,13 +1,12 @@
-// Classify loaded window textures into glass and opaque regions.
-// Classify the actual loaded material, including replacers. No asset names or
-// atlas coordinates belong here. Alpha is deliberately ignored: Skyrim also
-// uses it for specularity and other material data on opaque windows.
+// Classify the loaded window material into glass and opaque regions.
+// Ignore alpha because Skyrim also uses it for specularity on opaque windows.
 
 Texture2D<float4> Color : register(t0);
 Texture2D<float4> Normals : register(t1);
 Texture2D<float> CandidateMask : register(t2);
 Texture2D<float4> EnvironmentMask : register(t3);
 Texture2D<uint> AtlasEvidence : register(t4);
+Texture2D<float4> Glow : register(t5);
 RWTexture2D<float> Mask : register(u0);
 RWTexture2D<uint> AtlasDecision : register(u1);
 SamplerState PointClamp : register(s0);
@@ -16,7 +15,7 @@ cbuffer Options : register(b0)
     uint HasNormal;
     uint SRGB;
     uint Cleanup;
-    uint HasEnvironmentMask;
+    uint CompanionFlags;
 };
 
 // Recover the authored RGB values from an sRGB-decoding resource view.
@@ -49,11 +48,36 @@ groupshared uint DarkCounts[64];
 groupshared uint BoundaryCounts[64];
 groupshared uint AlignedCounts[64];
 groupshared uint4 ColorCounts[64];
+groupshared uint4 GlowCounts[64];
+groupshared uint2 GlowDetailCounts[64];
+groupshared uint ReflectionSum[64];
+groupshared uint2 WideReflectionEdges[64];
 
 static const uint ReflectionMask = 1;
 static const uint CoolGlass = 2;
 static const uint WarmGlass = 3;
+static const uint AlignedGlow = 4;
+static const uint TexturedGlow = 5;
+static const uint BrightReflectionMask = 6;
+static const uint EnvironmentInput = 1;
+static const uint GlowInput = 2;
 static const uint AtlasSamplesPerAxis = 64;
+
+// Use the strongest authored emissive channel as evidence of a lit pane.
+float GlowAt(float2 uv)
+{
+    float3 color = Glow.SampleLevel(PointClamp, uv, 0).rgb;
+    return max(color.r, max(color.g, color.b));
+}
+
+// Measure fine normal-map variation around the sample, in both tangent directions.
+float NormalDetail(float2 uv, float2 stepSize)
+{
+    float2 center = Normals.SampleLevel(PointClamp, uv, 0).xy;
+    float2 horizontal = Normals.SampleLevel(PointClamp, uv + float2(stepSize.x, 0), 0).xy;
+    float2 vertical = Normals.SampleLevel(PointClamp, uv + float2(0, stepSize.y), 0).xy;
+    return dot(abs(center - horizontal) + abs(center - vertical), float2(0.5, 0.5));
+}
 
 // Measure the gold pigment common in warm glass, independently of its fine detail.
 float GoldPigment(float3 color)
@@ -61,8 +85,7 @@ float GoldPigment(float3 color)
     return min(color.r - color.b, min(color.g - color.b + 6.0 / 255, color.r * 0.25));
 }
 
-// Prefer an aligned reflection mask. Otherwise look for a separated glass and
-// frame palette across the atlas before using color to classify individual texels.
+// Choose which material evidence is reliable enough to classify the atlas.
 [numthreads(64, 1, 1)]
 void ClassifyAtlas(uint lane : SV_GroupIndex)
 {
@@ -70,15 +93,25 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     uint dark = 0;
     uint boundaries = 0;
     uint aligned = 0;
+    uint reflectionSum = 0;
+    uint2 wideReflectionEdges = 0;
     uint4 colors = 0;
+    uint4 glow = 0;
+    uint2 glowDetail = 0;
     uint width = 1;
     uint height = 1;
     uint levels;
-    if (HasEnvironmentMask)
+    if (CompanionFlags & EnvironmentInput)
     {
         EnvironmentMask.GetDimensions(0, width, height, levels);
     }
     float2 edgeStep = max(1.0 / float2(width, height), 1.0 / 256);
+    float2 glowStep = 1.0 / 1024;
+    if (CompanionFlags & GlowInput)
+    {
+        Glow.GetDimensions(0, width, height, levels);
+        glowStep = max(glowStep, 1.0 / float2(width, height));
+    }
     const float2 directions[4] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1)};
     [loop]
     for (uint row = 0; row < AtlasSamplesPerAxis; ++row)
@@ -90,7 +123,32 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
                         GoldPigment(color) >= 20.0 / 255,
                         color.r < 64.0 / 255 && max(color.r, max(color.g, color.b)) -
                                                 min(color.r, min(color.g, color.b)) < 20.0 / 255);
-        if (!HasEnvironmentMask)
+        float diffuse = Light(color);
+        if (CompanionFlags & GlowInput)
+        {
+            float intensity = GlowAt(uv);
+            glow.y += intensity < 4.0 / 255;
+            if (intensity >= 12.0 / 255)
+            {
+                ++glow.x;
+                [unroll]
+                for (uint side = 0; side < 4; ++side)
+                {
+                    float2 neighbor = uv + directions[side] * glowStep;
+                    if (GlowAt(neighbor) < intensity * 0.35)
+                    {
+                        ++glow.z;
+                        glow.w += diffuse - Light(At(neighbor)) > 4.0 / 255;
+                    }
+                }
+            }
+            if (HasNormal && (intensity >= 12.0 / 255 || intensity < 4.0 / 255))
+            {
+                bool textured = color.g >= color.r - 2.0 / 255 && NormalDetail(uv, glowStep) >= 6.0 / 255;
+                glowDetail += uint2(textured && intensity >= 12.0 / 255, textured && intensity < 4.0 / 255);
+            }
+        }
+        if (!(CompanionFlags & EnvironmentInput))
         {
             continue;
         }
@@ -101,7 +159,7 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
             continue;
         }
         ++bright;
-        float diffuse = Light(color);
+        reflectionSum += uint(round(intensity * 255));
         [unroll]
         for (uint side = 0; side < 4; ++side)
         {
@@ -111,6 +169,12 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
                 ++boundaries;
                 aligned += diffuse - Light(At(neighbor)) > 4.0 / 255;
             }
+            float2 wideNeighbor = uv + directions[side] * edgeStep * 4;
+            if (EnvironmentMaskAt(wideNeighbor) < intensity * 0.35)
+            {
+                ++wideReflectionEdges.x;
+                wideReflectionEdges.y += diffuse - Light(At(wideNeighbor)) > 4.0 / 255;
+            }
         }
     }
     BrightCounts[lane] = bright;
@@ -118,6 +182,10 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     BoundaryCounts[lane] = boundaries;
     AlignedCounts[lane] = aligned;
     ColorCounts[lane] = colors;
+    GlowCounts[lane] = glow;
+    GlowDetailCounts[lane] = glowDetail;
+    ReflectionSum[lane] = reflectionSum;
+    WideReflectionEdges[lane] = wideReflectionEdges;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint stride = 32; stride > 0; stride >>= 1)
@@ -129,6 +197,10 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
             BoundaryCounts[lane] += BoundaryCounts[lane + stride];
             AlignedCounts[lane] += AlignedCounts[lane + stride];
             ColorCounts[lane] += ColorCounts[lane + stride];
+            GlowCounts[lane] += GlowCounts[lane + stride];
+            GlowDetailCounts[lane] += GlowDetailCounts[lane + stride];
+            ReflectionSum[lane] += ReflectionSum[lane + stride];
+            WideReflectionEdges[lane] += WideReflectionEdges[lane + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -144,7 +216,37 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
         const uint separated = sampleCount * 9 / 10;
         bool cool = min(counts.x, counts.y) >= substantial && counts.x + counts.y >= separated;
         bool warm = min(counts.z, counts.w) >= substantial && counts.z + counts.w >= separated;
-        AtlasDecision[uint2(0, 0)] = alignedMask ? ReflectionMask : cool ? CoolGlass : warm ? WarmGlass : 0;
+        uint4 emissive = GlowCounts[0];
+        uint2 detail = GlowDetailCounts[0];
+        bool distinctGlow = min(emissive.x, emissive.y) >= 64;
+        bool alignedGlow = distinctGlow && emissive.z >= 24 && emissive.w * 4 >= emissive.z * 3;
+        // A glow map can retain a different lead pattern. Use it as a cue for
+        // textured glass only when detail is common in lit areas and rare elsewhere.
+        bool texturedGlow = distinctGlow && detail.x * 2 >= emissive.x && detail.y * 4 <= emissive.y;
+        uint atlas = 0;
+        // Bright reflections can fade into the frame before the diffuse edge.
+        // Check wider contrast as well for those masks with a shaded boundary.
+        uint2 wide = WideReflectionEdges[0];
+        bool brightReflection = ReflectionSum[0] > BrightCounts[0] * 96 &&
+                                BrightCounts[0] >= 64 && DarkCounts[0] >= 64 && wide.x >= 24 &&
+                                wide.y * 3 >= wide.x * 2;
+        if (alignedMask || brightReflection)
+        {
+            atlas = brightReflection ? BrightReflectionMask : ReflectionMask;
+        }
+        else if (alignedGlow)
+        {
+            atlas = AlignedGlow;
+        }
+        else if (cool || warm)
+        {
+            atlas = cool ? CoolGlass : WarmGlass;
+        }
+        else if (texturedGlow)
+        {
+            atlas = TexturedGlow;
+        }
+        AtlasDecision[uint2(0, 0)] = atlas;
     }
 }
 
@@ -158,7 +260,7 @@ bool PaletteGlass(uint palette, float2 uv, float2 texel)
 }
 
 // Relative brightness follows shaded glass while retaining the dark lead lines.
-bool EnvironmentMaskGlass(float2 uv, float2 texel)
+bool EnvironmentMaskGlass(float2 uv, float2 texel, bool brightMask)
 {
     uint width, height, levels;
     EnvironmentMask.GetDimensions(0, width, height, levels);
@@ -172,7 +274,7 @@ bool EnvironmentMaskGlass(float2 uv, float2 texel)
                   EnvironmentMaskAt(uv + float2(quarter.x, -quarter.y)) +
                   EnvironmentMaskAt(uv + float2(-quarter.x, quarter.y))) * 0.25;
     }
-    if (center < 5.0 / 255)
+    if (center < (brightMask ? 16.0 : 5.0) / 255)
     {
         return false;
     }
@@ -186,7 +288,104 @@ bool EnvironmentMaskGlass(float2 uv, float2 texel)
             peak = max(peak, EnvironmentMaskAt(uv + float2(x, y) * texel));
         }
     }
-    return center >= peak * 0.39;
+    return center >= peak * (brightMask ? 0.19 : 0.39);
+}
+
+// Reject dark leading and wood highlights inside an otherwise aligned glow atlas.
+float AlignedGlowCandidate(float2 uv, float2 texel)
+{
+    float3 color = At(uv);
+    float glow = GlowAt(uv);
+    if (glow < 8.0 / 255)
+    {
+        return 0;
+    }
+    float nearLight = 0;
+    float warmSurround = 0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 neighbor = uv + float2(x, y) * texel * 3;
+            nearLight += Light(At(neighbor));
+            float3 surround = At(uv + float2(x, y) * texel * 6);
+            warmSurround += surround.r - surround.g;
+        }
+    }
+    // A highlight on a shutter can be brighter than the glass. Its surrounding
+    // material remains warm even beyond the width of the highlight.
+    bool woodHighlight = color.r - color.b > 6.0 / 255 && warmSurround > 9.0 * 3 / 255;
+    if (woodHighlight)
+    {
+        return 0;
+    }
+    float light = Light(color);
+    if (light < min(12.0 / 255, nearLight * (0.23 / 9)))
+    {
+        return glow >= 16.0 / 255 && light > 5.0 / 255 ? 0.25 : 0;
+    }
+    return 1;
+}
+
+// Use broad glow support to find glass material when the fine emissive pattern
+// is unreliable. Let the diffuse and normals decide the individual boundaries.
+float TexturedGlowCandidate(float2 uv, float2 texel)
+{
+    float3 center = At(uv);
+    float3 color = 0;
+    float detail = 0;
+    float nearbyLight = 0;
+    float nearbyGlow = 0;
+    float broadDetail = 0;
+    float broadLight = 0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            float2 direction = float2(x, y);
+            color += At(uv + direction * texel * 2);
+            detail += NormalDetail(uv + direction * texel * 3, texel);
+            nearbyLight += Light(At(uv + direction * texel * 4));
+            nearbyGlow += GlowAt(uv + direction * texel * 7);
+        }
+    }
+    const float byteSum = 9.0 / 255;
+    bool glassTint = color.g >= color.r - 2 * byteSum && color.g >= color.b - byteSum;
+    if (!glassTint || Light(center) < min(12.0 / 255, nearbyLight * (0.23 / 9)))
+    {
+        return 0;
+    }
+    if (detail >= (nearbyGlow >= 12 * byteSum ? 3 : 7) * byteSum)
+    {
+        return 1;
+    }
+    // A smooth insert in decorated glass shares its tint. It also has glass
+    // relief in the surrounding area, unlike a flat atlas matte.
+    if (center.g >= center.r && Light(center) >= 20.0 / 255)
+    {
+        [unroll]
+        for (int y = -1; y <= 1; ++y)
+        {
+            [unroll]
+            for (int x = -1; x <= 1; ++x)
+            {
+                float2 neighbor = uv + float2(x, y) * texel * 9;
+                broadDetail += NormalDetail(neighbor, texel);
+                broadLight += Light(At(neighbor));
+            }
+        }
+        if (broadDetail >= 8 * byteSum && broadLight >= 28 * byteSum)
+        {
+            return 1;
+        }
+    }
+    // A flat insert may belong to a textured pane. Cleanup can restore these
+    // uncertain texels when glass surrounds them without an intervening edge.
+    return 0.25;
 }
 
 // Project the tangent-space normal along the specified texture direction.
@@ -384,6 +583,11 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         float candidate = CandidateMask.Load(int3(id.xy, 0));
         if (atlas)
         {
+            if (candidate > 0 && candidate < 0.5)
+            {
+                Mask[id.xy] = EnclosedFleck(int2(id.xy)) ? 1 : 0;
+                return;
+            }
             // Remove compression flecks on frame and pinholes in the glass.
             // Keep thin strips connected to a frame or to the atlas boundary.
             bool glass = candidate >= 0.5;
@@ -401,8 +605,24 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     float2 texel = 1.0 / float2(w, h);
     if (atlas)
     {
-        bool glass = atlas == ReflectionMask ? EnvironmentMaskGlass(uv, texel) : PaletteGlass(atlas, uv, texel);
-        Mask[id.xy] = glass ? 1 : 0;
+        float glass;
+        if (atlas == ReflectionMask || atlas == BrightReflectionMask)
+        {
+            glass = EnvironmentMaskGlass(uv, texel, atlas == BrightReflectionMask);
+        }
+        else if (atlas == AlignedGlow)
+        {
+            glass = AlignedGlowCandidate(uv, texel);
+        }
+        else if (atlas == TexturedGlow)
+        {
+            glass = TexturedGlowCandidate(uv, texel);
+        }
+        else
+        {
+            glass = PaletteGlass(atlas, uv, texel);
+        }
+        Mask[id.xy] = glass;
         return;
     }
     float3 border = At(float2(0, 0));

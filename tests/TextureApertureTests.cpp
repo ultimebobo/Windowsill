@@ -1,4 +1,4 @@
-// Verify aperture generation using synthetic diffuse, normal, and environment masks.
+// Verify aperture generation using synthetic diffuse, normal, reflection, and glow textures.
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
@@ -52,11 +52,12 @@ class TextureMaskFixture final : public test::SoftwareDevice
     // Run and read back the production detector on the supplied material.
     std::vector<std::uint8_t> GenerateMask(ID3D11ShaderResourceView* color,
                                            ID3D11ShaderResourceView* normal = nullptr, bool srgb = false,
-                                           ID3D11ShaderResourceView* environmentMask = nullptr)
+                                           ID3D11ShaderResourceView* environmentMask = nullptr,
+                                           ID3D11ShaderResourceView* glow = nullptr)
     {
         ComPtr<ID3D11ShaderResourceView> output;
         CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output,
-                                        atlasClassifier.Get(), environmentMask));
+                                        atlasClassifier.Get(), environmentMask, glow));
         ComPtr<ID3D11Resource> resource;
         output->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
@@ -716,6 +717,113 @@ void CheckEnvironmentMask(TextureMaskFixture& fixture)
             "A misplaced or uniform companion changed the fallback detector");
 }
 
+// Verify that aligned glow preserves glass and rejects warm shutter highlights.
+void CheckAlignedGlow(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 192;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff333333);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 17; y < 171; ++y)
+    {
+        for (unsigned x = 23; x < 229; ++x)
+        {
+            const auto index = y * width + x;
+            if (x < 174)
+            {
+                const bool leading = (x >= 93 && x < 98) || (y >= 89 && y < 94);
+                diffuse[index] = leading ? 0xff080808 : 0xff46544c;
+                glow[index] = leading ? 0xff000000 : 0xff545454;
+            }
+            else if (x >= 192)
+            {
+                const bool slatHighlight = y % 17 <= 1;
+                diffuse[index] = slatHighlight ? 0xff364a5f : 0xff1f2d3b;
+                glow[index] = slatHighlight ? 0xff383838 : 0xff000000;
+            }
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto srgb = fixture.MakeTexture(width, height, diffuse, true);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    auto detected = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, emission.Get());
+    Require(detected == fixture.GenerateMask(srgb.Get(), nullptr, true, nullptr, emission.Get()),
+            "sRGB decoding changed emissive alignment");
+    Require(detected[60 * width + 58] == 255 && detected[120 * width + 145] == 255 &&
+                detected[89 * width + 120] == 0 && detected[60 * width + 95] == 0 &&
+                detected[12 * width + 120] == 0 && detected[51 * width + 208] == 0,
+            "Aligned glow should open glass without opening leading, padding, or shutter slats");
+    auto uniform = fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xff404040));
+    std::rotate(glow.begin(), glow.begin() + 47 * width, glow.end());
+    auto shifted = fixture.MakeTexture(width, height, glow);
+    const auto fallback = fixture.GenerateMask(color.Get());
+    Require(detected != fallback &&
+                fallback == fixture.GenerateMask(color.Get(), nullptr, false, nullptr, uniform.Get()) &&
+                fallback == fixture.GenerateMask(color.Get(), nullptr, false, nullptr, shifted.Get()),
+            "An uninformative or displaced glow map changed the fallback detector");
+}
+
+// Verify a broadly aligned glow map can guide detection without stamping its fine pattern onto the glass.
+void CheckTexturedGlow(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 192;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff333333);
+    std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 24; y < 164; ++y)
+    {
+        for (unsigned x = 28; x < 216; ++x)
+        {
+            const auto index = y * width + x;
+            const bool leading = x >= 112 && x < 117;
+            diffuse[index] = leading ? 0xff040404 : 0xff30332f;
+            if (!leading)
+            {
+                const unsigned normalX = (x + y / 5) % 2 ? 96 : 160;
+                const unsigned normalY = (x / 5 + y) % 2 ? 104 : 152;
+                normals[index] = 0xffff0000 | (normalY << 8) | normalX;
+            }
+            const bool staleDetail = y >= 77 && y < 105;
+            glow[index] = staleDetail ? 0xff000000 : 0xff777777;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto detected = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+    Require(detected[90 * width + 60] == 255 && detected[90 * width + 168] == 255,
+            "A stale emissive pattern cut through textured glass");
+    Require(detected[52 * width + 114] == 0 && detected[10 * width + 60] == 0,
+            "Broad emissive support opened the lead or atlas padding");
+    const auto fallback = fixture.GenerateMask(color.Get(), normal.Get());
+    Require(detected != fallback, "The detector did not use corroborated glow evidence");
+}
+
+// Verify bright reflections with shaded edges do not require a sharp diffuse brightness step.
+void CheckShadedReflection(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 256, height = 192;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff333333);
+    std::vector<std::uint32_t> reflection(width * height, 0xff000000);
+    for (unsigned y = 20; y < height - 20; ++y)
+    {
+        for (unsigned x = 20; x < width - 20; ++x)
+        {
+            const auto index = y * width + x;
+            const auto distance = std::min({x - 20, width - 21 - x, y - 20, height - 21 - y});
+            const unsigned light = distance >= 8 ? 150 : 40 + distance * 10;
+            const unsigned reflectance = distance >= 4 ? 200 : 32 + distance * 32;
+            diffuse[index] = 0xff000000 | light * 0x010101;
+            reflection[index] = 0xff000000 | reflectance * 0x010101;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto hint = fixture.MakeTexture(width, height, reflection);
+    const auto detected = fixture.GenerateMask(color.Get(), nullptr, false, hint.Get());
+    Require(detected[50 * width + 100] == 255 && detected[50 * width + 21] == 255 &&
+                detected[50 * width + 18] == 0 && detected[0] == 0,
+            "Reflection threshold lost shaded glass or opened the matte");
+}
+
 // Verify separated glass palettes preserve shadowed glass and crisp opaque dividers.
 void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
 {
@@ -837,6 +945,9 @@ int main()
         {"CheckBroadDarkFrames", [&] { CheckBroadDarkFrames(fixture); }},
         {"CheckDirectionalWarmGrain", [&] { CheckDirectionalWarmGrain(fixture); }},
         {"CheckEnvironmentMask", [&] { CheckEnvironmentMask(fixture); }},
+        {"CheckAlignedGlow", [&] { CheckAlignedGlow(fixture); }},
+        {"CheckTexturedGlow", [&] { CheckTexturedGlow(fixture); }},
+        {"CheckShadedReflection", [&] { CheckShadedReflection(fixture); }},
         {"CheckSeparatedGlassPalettes", [&] { CheckSeparatedGlassPalettes(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},

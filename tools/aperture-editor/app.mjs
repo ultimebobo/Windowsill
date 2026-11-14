@@ -254,7 +254,8 @@ async function load(entry, scope = {
     automatic = null;
     dirty = false;
     detectorInputs = ['diffuse', ...(result.normal ? ['normal map'] : []),
-                      ...(result.environmentMask ? ['environment mask available'] : [])].join(' + ');
+                      ...(result.environmentMask ? ['environment mask available'] : []),
+                      ...(result.glow ? ['glow map available'] : [])].join(' + ');
     hasAuthoredProfile = result.hasProfile;
     $('model').value = scope.model;
     $('shape').value = scope.shape;
