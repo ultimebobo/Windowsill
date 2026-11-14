@@ -53,6 +53,16 @@ cbuffer Params : register(b0)
     float4 ParticleCenter;
     float4 ApertureCenter;
     float4 ApertureRight;
+    float4 WaterDeep;
+    float4 WaterShallow;
+    float4 WaterReflection;
+    float4 WaterLighting;
+    float4 WaterLayers[3];
+};
+
+cbuffer SkinPalette : register(b1)
+{
+    row_major float4x4 Bones[80];
 };
 
 Texture2D<float4> Diffuse : register(t0);
@@ -71,6 +81,9 @@ Texture2D<float> SunShadow : register(t12);
 Texture2D<float4> EffectPalette : register(t13);
 Texture2D<float4> TerrainNoise : register(t14);
 Texture2D<float> PreviousSunShadow : register(t15);
+Texture2D<float4> WaterNormal0 : register(t16);
+Texture2D<float4> WaterNormal1 : register(t17);
+Texture2D<float4> WaterNormal2 : register(t18);
 SamplerState SurfaceSampler : register(s0);
 SamplerState ScreenSampler : register(s1);
 SamplerState SkySampler : register(s2);
@@ -201,10 +214,10 @@ float PaneVisibility(float4 position, float2 slope, float2 offset)
 }
 
 // Transform retained geometry and prepare its material interpolants.
-Varying VS(Input input)
+Varying SurfaceVertex(Input input, float3 position, float3 normal)
 {
     Varying o;
-    float4 world = mul(Model, float4(input.pos.xyz, 1));
+    float4 world = mul(Model, float4(position, 1));
     o.pos = mul(ViewProjection, world);
     o.world = world.xyz;
     o.gameDepth = o.pos.z / o.pos.w;
@@ -216,8 +229,29 @@ Varying VS(Input input)
     }
     o.uv = (Viewport.w > 0 ? input.uv : float2(0.5, 0.5)) * UVTransform.xy + UVTransform.zw;
     o.color = Quality.y > 0 ? input.color : float4(1, 1, 1, 1);
-    o.normal = Surface.w > 0 ? normalize(mul((float3x3)Model, input.normal.xyz * 2 - 1)) : float3(0, 0, 0);
+    o.normal = Surface.w > 0 ? normalize(mul((float3x3)Model, normal)) : float3(0, 0, 0);
     return o;
+}
+
+// Run the retained rigid geometry vertex path.
+Varying VS(Input input)
+{
+    return SurfaceVertex(input, input.pos.xyz, input.normal.xyz * 2 - 1);
+}
+
+// Deform vertices with the currently sampled partition-local bone matrices.
+Varying SkinnedVS(Input input, float4 weights : BLENDWEIGHT, uint4 indices : BLENDINDICES)
+{
+    float3 position = 0, normal = 0;
+    const float3 vertexNormal = input.normal.xyz * 2 - 1;
+    [unroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        uint bone = min(indices[i], 79u);
+        position += weights[i] * mul(Bones[bone], float4(input.pos.xyz, 1)).xyz;
+        normal += weights[i] * mul((float3x3)Bones[bone], vertexNormal);
+    }
+    return SurfaceVertex(input, position, normal);
 }
 
 // Build the view-facing surface normal with optional normal mapping.
@@ -540,6 +574,68 @@ float4 ScenePS(Varying input) : SV_TARGET
     // Opaque materials often use texture alpha as a material mask. Only the
     // transparent pass enables blending; its surfaces retain authored opacity.
     return float4(Linear(lerp(color, lerp(FogNear.rgb, FogColor.rgb, fog), fog) * Settings.x), alpha);
+}
+
+// Evaluate a wrapping ripple layer, leaving missing or zero-strength layers flat.
+float2 WaterRipple(Texture2D<float4> normalMap, float2 uv, float4 layer)
+{
+    return layer.y > 0 ? (normalMap.Sample(SurfaceSampler, uv * layer.x + layer.zw).rg * 2 - 1) * layer.y : 0;
+}
+
+// Shade retained water using the terrain depth, outdoor light and authored normals.
+float4 WaterPS(Varying input) : SV_TARGET
+{
+    float3 view = normalize(Camera.xyz - input.world);
+    float3 dx = ddx(input.world), dy = ddy(input.world);
+    float3 flat = normalize(cross(dy, dx));
+    flat *= dot(flat, view) < 0 ? -1 : 1;
+    float2 uv = WaterDeep.w > 0 ? input.uv : mul(SkyBasis, float4(input.world, 1)).xy / 4096;
+    float2 slope = WaterRipple(WaterNormal0, uv, WaterLayers[0]) +
+                   WaterRipple(WaterNormal1, uv, WaterLayers[1]) +
+                   WaterRipple(WaterNormal2, uv, WaterLayers[2]);
+    if (WaterLayers[0].y + WaterLayers[1].y + WaterLayers[2].y == 0)
+    {
+        // Water LOD can load without a normal texture. Filter the fallback at distance.
+        float2 phase = uv * float2(135, 92) + Camera.w * float2(0.19, -0.14);
+        float2 width = fwidth(phase);
+        slope = 0.045 * cos(phase) * (1 - smoothstep(0.3, 1.4, width));
+    }
+    float2 ux = ddx(uv), uy = ddy(uv);
+    float3 tangent = cross(dy, flat) * ux.x + cross(flat, dx) * uy.x;
+    float3 bitangent = cross(dy, flat) * ux.y + cross(flat, dx) * uy.y;
+    float tangentScale = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+    float3 normal = normalize(flat + (tangent * slope.x + bitangent * slope.y) * tangentScale);
+    float distance = length(input.world - Camera.xyz) * Quality.z;
+    float terrainZ = ExteriorDepth.Load(int3(int2(input.pos.xy), 0));
+    float thickness = (ExteriorDepthParams.x / max(terrainZ, 1e-9) -
+                       ExteriorDepthParams.x / max(input.pos.z, 1e-9)) * Quality.z;
+    float depth = smoothstep(0, 192, max(thickness, 0));
+    if (WaterLighting.w > 0)
+    {
+        depth = min(depth, input.color.a);
+    }
+    float3 light = max(OutdoorAmbient(float3(0, 0, 1)) + 0.25 * SkyLower.rgb, 0);
+    float3 body = lerp(WaterShallow.rgb, WaterDeep.rgb, depth) * light;
+    float3 reflected = reflect(-view, normal);
+    float3 outdoorReflection = normalize(mul((float3x3)SkyBasis, reflected));
+    float elevation = pow(saturate(outdoorReflection.z), 0.4);
+    float3 sky = elevation < 0.5 ? lerp(SkyLower.rgb, SkyMiddle.rgb, elevation * 2)
+                                : lerp(SkyMiddle.rgb, SkyUpper.rgb, elevation * 2 - 1);
+    if (Material.y > 0)
+    {
+        sky = EnvironmentMap.Sample(SurfaceSampler, outdoorReflection).rgb;
+    }
+    sky *= lerp(float3(1, 1, 1), WaterReflection.rgb, 0.45);
+    float fresnel = WaterLighting.x + (1 - WaterLighting.x) * pow(1 - saturate(dot(normal, view)), 5);
+    float3 color = lerp(body, sky, fresnel * WaterReflection.w);
+    float3 sun = normalize(LightDirection.xyz);
+    float facing = saturate(dot(normal, sun));
+    float highlight = pow(saturate(dot(reflected, sun)), WaterLighting.y);
+    color += Sunlight.rgb * ImageSpace.x * highlight * facing * WaterLighting.z *
+             SunVisibility(input.world, facing);
+    float fog = min(FogParams.w, pow(saturate((distance - FogParams.x) / max(1, FogParams.y - FogParams.x)),
+                                     max(0.01, FogParams.z)));
+    return float4(Linear(lerp(color, lerp(FogNear.rgb, FogColor.rgb, fog), fog) * Settings.x), 1);
 }
 
 // Generate a full-screen triangle for the exterior sky pass.

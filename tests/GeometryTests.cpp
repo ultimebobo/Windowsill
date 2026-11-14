@@ -1,8 +1,10 @@
+// Verify scene capture eligibility, retained geometry ranges, and building bounds.
 #include "TestSupport.h"
 #include <RE/Skyrim.h>
 #include "geometry/GeometryPolicy.h"
 #include "geometry/HostGeometry.h"
 #include "geometry/GeometryRanges.h"
+#include "scene/SceneVisibility.h"
 #include <iostream>
 #include <algorithm>
 #include <array>
@@ -10,6 +12,40 @@
 using test::Require;
 namespace
 {
+// Reject editor-only bases even when the world has loaded their geometry.
+void CheckEditorMarkers()
+{
+    using Type = RE::FormType;
+    // The same authored flag is used by the position/heading and map markers in the College capture.
+    constexpr std::uint32_t editorMarker = 0x00800000;
+    for (const auto type : {Type::Static, Type::Activator, Type::Furniture, Type::Door})
+    {
+        Require(ws::IsEditorMarker(type, editorMarker | 0x08000000), "an editor marker reached scene capture");
+        Require(!ws::IsEditorMarker(type, 0x00008000), "visible scenery was treated as an editor marker");
+    }
+    Require(!ws::IsEditorMarker(Type::MovableStatic, RE::BGSMovableStatic::RecordFlags::kMustUpdateAnims),
+            "the movable-static animation flag hid animated scenery");
+    Require(!ws::IsEditorMarker(Type::Light, editorMarker), "an unrelated record flag was interpreted as Is Marker");
+}
+
+// Keep app culling on ordinary detail while allowing an animated static root to be inspected.
+void CheckExteriorDetailVisibility()
+{
+    using Visibility = ws::GeometryVisibility;
+    const auto ordinary = ws::ExteriorDetailVisibility(true, false);
+    const auto animated = ws::ExteriorDetailVisibility(true, true);
+    Require(!ws::VisitCulledBranch(ordinary, true, false) && !ws::VisitCulledBranch(ordinary, false, true),
+            "hidden ordinary detail was admitted");
+    Require(ws::VisitCulledBranch(animated, true, false) && !ws::VisitCulledBranch(animated, false, true),
+            "animated root recovery hid birds or revealed hidden child geometry");
+    Require(ws::ExteriorDetailVisibility(false, true) == Visibility::RespectCulling,
+            "non-static detail bypassed app culling");
+    Require(ws::VisitCulledBranch(Visibility::IncludeStructureBounds, false, true) &&
+                ws::VisitCulledBranch(Visibility::IncludeCulled, false, false),
+            "structural bounds or the water-root recovery policy changed");
+}
+
+// Check which atmospheric materials the capture supports.
 void CheckUnsupportedEffectFades()
 {
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
@@ -46,6 +82,7 @@ void CheckUnsupportedEffectFades()
             "heat-distortion exclusion changed");
 }
 
+// Separate object LOD proxies from normal scenery.
 void CheckProxyClassification()
 {
     Require(!(!ws::ClipHostProxy(true, true) || ws::ClipHostProxy(true, false) ||
@@ -60,6 +97,7 @@ void CheckProxyClassification()
             "Object-LOD classification erased ordinary scenery/terrain or lost a proxy");
 }
 
+// Check index ranges for the currently visible mesh segments.
 void CheckVisibleRanges()
 {
     // A visible distant section shares an index buffer with a hidden, nearer
@@ -84,6 +122,7 @@ void CheckVisibleRanges()
     Require(!(!whole || whole->size() != 1 || whole->front().count != 18), "whole geometry range changed");
 }
 
+// Select the correct index range for each mesh LOD.
 void CheckMeshLOD()
 {
     constexpr std::array<std::uint32_t, 3> lodCounts{2, 3, 1};
@@ -94,6 +133,7 @@ void CheckMeshLOD()
             "mesh LOD selection changed");
 }
 
+// Transform building bounds into the window view.
 void CheckHostBounds()
 {
     auto placement = ws::Mat4::Identity();
@@ -129,6 +169,7 @@ void CheckHostBounds()
         "Host-box distance lost reference rotation/scale or invalid-bound handling: ");
 }
 
+// Match entrances to supported building bounds.
 void CheckHostSelection()
 {
     // An elongated inn's entrance is far from its bound center. A nearby
@@ -156,6 +197,7 @@ void CheckHostSelection()
     Require(!(host({0, 0, 0}) != 3), "invalid bounds lost sphere fallback");
 }
 
+// Resolve ownership where adjacent cellar bounds overlap.
 void CheckAmbiguousCellarDoorHost()
 {
     struct Shell
@@ -215,6 +257,7 @@ void CheckAmbiguousCellarDoorHost()
     std::reverse(shells.begin(), shells.end());
     verify(moved);
 }
+// Keep separately entered buildings out of the same window mapping.
 void CheckIndependentBuildingEntrances()
 {
     struct Shell
@@ -261,6 +304,7 @@ void CheckIndependentBuildingEntrances()
     Require(std::any_of(shared.begin(), shared.end(), [&](size_t i) { return shells[i].owner == 20; }),
             "a shared shell's own entrance was ignored");
 }
+// Retain skyline draws and broad structure geometry within the capture limit.
 void CheckCaptureOrder()
 {
     // A two-draw budget previously filled with nearby clutter and lost mountains.
@@ -283,6 +327,7 @@ void CheckCaptureOrder()
             "structural coverage did not distinguish buildings, custom landmarks and small clutter");
 }
 
+// Distinguish ordinary triangle geometry from dynamic and instanced formats.
 void CheckGeometryTypes()
 {
     using Type = RE::BSGeometry::Type;
@@ -304,9 +349,12 @@ void CheckGeometryTypes()
     }
 }
 } // namespace
+// Run the scene capture and geometry regression cases.
 int main()
 {
     return test::Run({
+        {"editor marker flags", CheckEditorMarkers},
+        {"app culling and animated static roots", CheckExteriorDetailVisibility},
         {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},
         {"CheckProxyClassification", CheckProxyClassification},
         {"CheckVisibleRanges", CheckVisibleRanges},

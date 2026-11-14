@@ -1,8 +1,10 @@
+// Build, publish, and blend bounded batches of exterior shadow casters.
 #include "rendering/ShadowPass.h"
 #include "rendering/D3DHelpers.h"
 
 namespace ws
 {
+// Allocate the completed, previous, and pending shadow maps.
 bool ShadowPass::Initialize(ID3D11Device* device)
 {
     D3D11_TEXTURE2D_DESC sd{};
@@ -37,6 +39,7 @@ bool ShadowPass::Initialize(ID3D11Device* device)
     }
     return true;
 }
+// Schedule shadow updates and bind the two completed maps for lighting.
 bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice& gpu, DrawBindings& bindings,
                         const Config& settings, RenderParams& params, const D3D11_VIEWPORT& viewport,
                         double animationElapsed)
@@ -100,6 +103,7 @@ bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice
     gpu.context->PSSetShaderResources(15, 1, &previousShadowMap);
     return true;
 }
+// Submit the next bounded set of stationary shadow casters.
 void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawBindings& bindings,
                                     RenderParams& params, const D3D11_VIEWPORT& viewport,
                                     double animationElapsed)
@@ -119,7 +123,7 @@ void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawB
         pendingShadowFrame->exterior->geometry, shadowCursor,
         [&](const Draw& draw)
         {
-            if (draw.alphaBlend || draw.decal || !draw.billboards.empty() ||
+            if (draw.alphaBlend || draw.decal || draw.water || draw.motion || !draw.billboards.empty() ||
                 !casterFrustum.Visible(draw.center, draw.radius))
             {
                 return false;
@@ -135,6 +139,7 @@ void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawB
     params.hostClipping = {};
     gpu.context->RSSetViewports(1, &viewport);
 }
+// Rotate shadow allocations and update the blend interval.
 void ShadowPass::PublishCompleted(bool sameShadowScene, std::chrono::steady_clock::time_point shadowNow)
 {
 

@@ -344,20 +344,31 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
 void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
 {
     state.params.exteriorDepth.y = 1;
-    gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
     auto* target = gpu.sceneRTV.Get();
     gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
     gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
-    auto renderDraw = [&](const Draw& draw)
+    struct VisibleDraw
     {
+        const Draw* draw;
+        Mat4 world;
+        float distance{};
+    };
+    const Vec3 eye = Transform(state.params.skyBasis,
+                              {state.params.camera.x, state.params.camera.y, state.params.camera.z});
+    auto renderDraw = [&](const VisibleDraw& visible, std::span<const Mat4> transforms = {})
+    {
+        const auto& draw = *visible.draw;
+        std::array<Mat4, maxSkinBones> palette;
+        std::size_t boneCount = 0;
+        if (draw.skinOffset)
+        {
+            boneCount = draw.motion->bones.size();
+            EvaluateSkin(*draw.motion, palette, transforms);
+        }
         gpu.context->RSSetState(draw.decal ? gpu.decalWindowRaster.Get() : gpu.windowRaster.Get());
-        const auto model =
-            draw.billboards.empty()
-                ? state.portal * draw.world
-                : BillboardModel(draw.billboards, state.portal,
-                                 {state.params.camera.x, state.params.camera.y, state.params.camera.z});
-        if (bindings.PrepareDraw(draw, model, state.params, state.animationElapsed))
+        if (bindings.PrepareDraw(draw, state.portal * visible.world, state.params, state.animationElapsed,
+                                 {palette.data(), boneCount}))
         {
             bindings.DrawRanges(draw);
             ++state.outdoorDraws;
@@ -366,47 +377,126 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         }
     };
     const SphereFrustum frustum(state.exteriorClip);
-    const Vec3 eye{state.params.camera.x, state.params.camera.y, state.params.camera.z};
-    std::vector<std::pair<float, const Draw*>> transparent;
-    std::vector<const Draw*> decals;
+    std::vector<VisibleDraw> transparent, decals;
+    std::vector<const Draw*> water;
+    std::array<Mat4, maxMotionNodes> transforms;
     for (const auto& draw : frame.exterior->geometry)
     {
-        if (!frustum.Visible(draw.center, draw.radius))
+        Mat4 world = draw.world;
+        Vec3 center = draw.center;
+        float radius = draw.radius;
+        if (draw.skinOffset)
+        {
+            world = Mat4::Identity();
+            EvaluateMotion(*draw.motion, Mat4::Identity(), eye, state.animationElapsed, transforms);
+            std::tie(center, radius) = SkinBounds(*draw.motion, transforms);
+            // Retain the captured sphere as well if an exporter omitted bone bounds.
+            radius = std::max(radius, draw.radius);
+        }
+        else if (draw.motion)
+        {
+            // Cull and sort the moving mesh at the same pose used to draw it.
+            world = EvaluateRigid(*draw.motion, Mat4::Identity(), eye, state.animationElapsed);
+            center = Transform(world, draw.motion->localCenter);
+            radius = draw.motion->localRadius * UniformScale(world);
+        }
+        else if (!draw.billboards.empty())
+        {
+            world = BillboardModel(draw.billboards, Mat4::Identity(), eye);
+        }
+        if (!frustum.Visible(center, radius))
         {
             continue;
         }
         state.unowned += draw.owner == 0;
-        if (draw.alphaBlend)
+        const VisibleDraw visible{&draw, world, Distance2(center, eye)};
+        if (draw.water)
         {
-            transparent.emplace_back(Distance2(Transform(state.portal, draw.center), eye), &draw);
+            water.push_back(&draw);
+        }
+        else if (draw.alphaBlend)
+        {
+            transparent.push_back(visible);
         }
         else if (draw.decal)
         {
-            decals.push_back(&draw);
+            decals.push_back(visible);
         }
         else
         {
-            renderDraw(draw);
+            renderDraw(visible, transforms);
         }
     }
     // Draw coplanar overlays after their bases, using read-only reversed depth.
     // Preserve source alpha blending for decals that also opt into that pass.
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
-    for (const auto* draw : decals)
+    const auto renderDeferred = [&](const VisibleDraw& visible)
     {
-        renderDraw(*draw);
+        if (visible.draw->skinOffset)
+        {
+            const auto& motion = *visible.draw->motion;
+            EvaluateMotion(motion, Mat4::Identity(), eye, state.animationElapsed, transforms);
+        }
+        renderDraw(visible, transforms);
+    };
+    for (const auto& visible : decals)
+    {
+        renderDeferred(visible);
+    }
+    if (!water.empty())
+    {
+        RenderWater(state, water);
     }
     std::stable_sort(transparent.begin(), transparent.end(),
-                     [](const auto& a, const auto& b) { return a.first > b.first; });
+                     [](const auto& a, const auto& b) { return a.distance > b.distance; });
     for (const auto& visible : transparent)
     {
-        const auto* draw = visible.second;
-        if (!bindings.BlendSurface(*draw))
+        if (!bindings.BlendSurface(*visible.draw))
         {
             continue;
         }
-        renderDraw(*draw);
+        renderDeferred(visible);
     }
+}
+
+// Shade water against a terrain-depth copy while testing and updating exterior depth.
+void RenderPipeline::RenderWater(FrameState& state, const std::vector<const Draw*>& water)
+{
+    gpu.context->RSSetState(gpu.windowRaster.Get());
+    ID3D11ShaderResourceView* terrainDepth = nullptr;
+    if (gpu.PrepareWaterDepth())
+    {
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        D3D11_BOX region{UINT(state.bounds.left) * gpu.sceneWidth / gpu.width,
+                         UINT(state.bounds.top) * gpu.sceneHeight / gpu.height, 0,
+                         UINT(state.bounds.right) * gpu.sceneWidth / gpu.width,
+                         UINT(state.bounds.bottom) * gpu.sceneHeight / gpu.height, 1};
+        gpu.context->CopySubresourceRegion(gpu.waterDepth.Get(), 0, region.left, region.top, 0,
+                                           gpu.depthTexture.Get(), 0, &region);
+        terrainDepth = gpu.waterDepthSRV.Get();
+    }
+    auto* target = gpu.sceneRTV.Get();
+    gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+    gpu.context->PSSetShaderResources(6, 1, &terrainDepth);
+    gpu.context->PSSetShader(gpu.waterPS.Get(), nullptr, 0);
+    // Use high-detail geometry over shared LOD borders.
+    for (bool distant : {true, false})
+    {
+        for (const auto* draw : water)
+        {
+            if (draw->distant == distant &&
+                bindings.PrepareWater(*draw, state.portal * draw->world, state.params, state.animationElapsed))
+            {
+                bindings.DrawRanges(*draw);
+                ++state.waterDraws;
+            }
+        }
+    }
+    ID3D11ShaderResourceView* empty = nullptr;
+    gpu.context->PSSetShaderResources(6, 1, &empty);
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
 }
 // Composite outdoor weather particles into the exterior target.
 void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
@@ -517,12 +607,15 @@ void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const
                      state.params.exteriorDepth.x, camera.GetRuntimeData2().viewFrustum.fFar,
                      state.colorWidth, state.colorHeight, state.stableCamera);
         spdlog::info("Exterior layers: {} source-flagged decals; {} weather-record sprite particles; {} "
-                     "animated effect surfaces; {} camera-facing surfaces",
+                     "animated effect surfaces; {} camera-facing surfaces; {} retained animated meshes; "
+                     "{} visible water draws",
                      state.decalDraws, state.weatherParticles,
                      std::count_if(frame.exterior->geometry.begin(), frame.exterior->geometry.end(),
                                    [](const Draw& d) { return !d.animation.empty(); }),
                      std::count_if(frame.exterior->geometry.begin(), frame.exterior->geometry.end(),
-                                   [](const Draw& d) { return !d.billboards.empty(); }));
+                                   [](const Draw& d) { return !d.billboards.empty(); }),
+                     std::count_if(frame.exterior->geometry.begin(), frame.exterior->geometry.end(),
+                                   [](const Draw& d) { return d.motion != nullptr; }), state.waterDraws);
     }
 }
 } // namespace ws

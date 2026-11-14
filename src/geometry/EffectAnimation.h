@@ -1,5 +1,7 @@
+// Replay sampled shader-property controllers on retained materials.
 #pragma once
 #include "environment/Environment.h"
+#include "geometry/AnimationTiming.h"
 #include <vector>
 
 namespace ws
@@ -10,32 +12,18 @@ struct EffectCurve
     unsigned variable{}, cycle{};
     float begin{}, end{}, phase{}, frequency{1};
     std::vector<float> samples;
+    // Interpolate the material parameter at the current animation time.
     float Value(double elapsed) const
     {
         if (samples.size() < 2 || end <= begin)
         {
             return samples.empty() ? 0 : samples.front();
         }
-        const double duration = end - begin;
-        double time = phase + elapsed * frequency - begin;
-        if (cycle == 2)
-        {
-            time = std::clamp(time, 0.0, duration);
-        }
-        else
-        {
-            const double period = cycle == 1 ? duration * 2 : duration;
-            time = std::fmod(std::fmod(time, period) + period, period);
-            if (time > duration)
-            {
-                time = period - time;
-            }
-        }
-        const double index = std::clamp(time / duration, 0.0, 1.0) * (samples.size() - 1);
-        const auto first = std::min(static_cast<size_t>(index), samples.size() - 2);
-        return std::lerp(samples[first], samples[first + 1], static_cast<float>(index - first));
+        const auto [first, fraction] = AnimationSamples(cycle, begin, end, phase, frequency, elapsed, samples.size());
+        return std::lerp(samples[first], samples[first + 1], fraction);
     }
 };
+// Apply each captured channel to the renderer's material constants.
 inline void ApplyEffectCurves(const std::vector<EffectCurve>& curves, double elapsed, RenderParams& params)
 {
     for (const auto& curve : curves)

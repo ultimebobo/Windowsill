@@ -89,7 +89,8 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
             }
             auto* root = ref->Get3D();
             auto* base = ref->GetBaseObject();
-            if (!root || !base || !base->Is(RE::FormType::Static) || root->worldBound.radius < 250)
+            if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base) ||
+                root->worldBound.radius < 250)
             {
                 return RE::BSContainer::ForEachResult::kContinue;
             }
@@ -263,7 +264,7 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
         [&](RE::TESObjectREFR* ref)
         {
             auto* base = ref->GetBaseObject();
-            if (!base || !(base->Is(RE::FormType::Static) || base->Is(RE::FormType::MovableStatic)))
+            if (!base || !base->Is(RE::FormType::Static, RE::FormType::MovableStatic) || IsEditorMarker(base))
             {
                 return RE::BSContainer::ForEachResult::kContinue;
             }

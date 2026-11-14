@@ -1,15 +1,19 @@
+// Retain supported exterior and glass geometry, materials, and controller data.
 #include "geometry/GeometryCapture.h"
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/SurfacePolicy.h"
+#include "geometry/MotionCapture.h"
 #include "rendering/RetainedTexture.h"
 #include <RE/N/NiInterpController.h>
 #include <RE/N/NiBillboardNode.h>
+#include <RE/B/BSDismemberSkinInstance.h>
 
 namespace ws
 {
 namespace
 {
+// Retain a two-dimensional texture or cube through its existing shader view.
 ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture,
                                              D3D11_SRV_DIMENSION dimension = D3D11_SRV_DIMENSION_TEXTURE2D)
 {
@@ -20,6 +24,7 @@ ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture,
     }
     return {};
 }
+// Retain both the shader view and its texture owner for the snapshot lifetime.
 ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture, Draw& draw,
                                              D3D11_SRV_DIMENSION dimension = D3D11_SRV_DIMENSION_TEXTURE2D)
 {
@@ -31,6 +36,7 @@ ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture, Draw&
     }
     return view;
 }
+// Reconstruct the camera-facing node chain for a draw with a stationary parent.
 void CaptureBillboards(RE::BSGeometry* geometry, Draw& draw)
 {
     std::vector<RE::NiAVObject*> chain;
@@ -81,6 +87,7 @@ void CaptureBillboards(RE::BSGeometry* geometry, Draw& draw)
     draw.center = Transform(parent, ToVector((*first)->local.translate));
     draw.radius = radius;
 }
+// Sample active float interpolators without changing their live state.
 std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
 {
     std::vector<EffectCurve> curves;
@@ -173,13 +180,75 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
     }
     return curves;
 }
-bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, SelectionStats* selection)
+
+// Copy stable inputs from the outdoor water shader, including authored ripple textures.
+bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWaterForm* type)
+{
+    using Flag = RE::BSWaterShaderProperty::WaterFlag;
+    const auto& flags = static_cast<RE::BSWaterShaderProperty&>(property).waterFlags;
+    if (flags.any(Flag::kDisplacement, Flag::kUnderwater))
+    {
+        return false;
+    }
+    const auto& source = static_cast<const RE::BSWaterShaderMaterial&>(*property.material);
+    auto water = std::make_shared<WaterSurface>();
+    auto& material = water->material;
+    const auto color = [](const auto& value, float extra)
+    {
+        return Float4{SafeFloat(value.red, .1f, 0, 1), SafeFloat(value.green, .2f, 0, 1),
+                      SafeFloat(value.blue, .25f, 0, 1), extra};
+    };
+    material.deep = color(source.deepWaterColor, 1);
+    material.shallow = color(source.shallowWaterColor, 1);
+    const bool reflect = flags.any(Flag::kUseReflections, Flag::kUseCubemapReflections, Flag::kLODWater);
+    material.reflection = color(source.reflectionColor, reflect ? SafeFloat(source.reflectionAmount, .65f, 0, 1) : 0);
+    material.lighting = {SafeFloat(source.fresnelAmount, .04f, 0, 1),
+                       SafeFloat(source.sunSpecularPower, 128, 1, 1024),
+                       SafeFloat(source.sunSparkleMagnitude, .25f, 0, 4),
+                       flags.any(Flag::kVertexAlphaDepth) ? 1.f : 0.f};
+    material.useVertexUV = flags.any(Flag::kVertexUV) && draw.hasUV;
+    const RE::NiPoint2 scroll[]{source.normalScroll1, source.normalScroll2, source.normalScroll3};
+    RE::NiSourceTexture* normals[]{source.normalTexture1.get(), source.normalTexture2.get(),
+                                   source.normalTexture3.get()};
+    for (unsigned i = 0; i < material.layers.size(); ++i)
+    {
+        water->normals[i] = TextureView(normals[i], draw);
+        const float wavelength = SafeFloat(source.uvScaleA[i], 256, 1, 32768);
+        const float strength = SafeFloat(source.amplitudeA[i], .2f, 0, 2);
+        std::array<float, 2> velocity{.08f + .025f * i, -.06f + .04f * i};
+        if (type)
+        {
+            // The material stores the current offsets. The water record defines their speed and bearing.
+            const float speed = SafeFloat(type->data.noiseWindSpeedA[i], 0, -16, 16);
+            const float direction = SafeFloat(type->data.noiseWindDirectionA[i], 0, -360, 360);
+            velocity = WaterScrollVelocity(direction, speed);
+        }
+        material.phases[i] = {SafeFloat(scroll[i].x, 0, -1e6f, 1e6f), SafeFloat(scroll[i].y, 0, -1e6f, 1e6f)};
+        material.layers[i] = {(material.useVertexUV ? 1.f : 4096.f) / wavelength, strength, velocity[0], velocity[1]};
+    }
+    if (flags.any(Flag::kUseCubemapReflections))
+    {
+        draw.environment = TextureView(source.staticReflectionTexture.get(), draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
+    }
+    draw.distant = flags.any(Flag::kLODWater);
+    draw.water = std::move(water);
+    return true;
+}
+
+// Select the typed material adapter and copy textures and render state.
+bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, SelectionStats* selection,
+                     const RE::TESWaterForm* waterType = nullptr)
 {
     auto& data = geometry->GetGeometryRuntimeData();
     auto* property = data.shaderProperty.get();
     if (!property || !property->material)
     {
         return {};
+    }
+    if (property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
+    {
+        return use == GeometryUse::Exterior && property->material->GetType() == RE::BSShaderMaterial::Type::kWater &&
+               CaptureWater(*property, draw, waterType);
     }
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
     if (UnsupportedRefraction(property->flags.any(Flag::kRefraction),
@@ -339,7 +408,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     return true;
 }
 
-bool CaptureVertexLayout(RE::BSTriShape* triangles, const RE::BSGraphics::VertexDesc& descriptor, Draw& draw)
+// Validate the vertex and index allocation against the captured mesh descriptor.
+bool CaptureVertexLayout(unsigned vertices, unsigned indices, const RE::BSGraphics::VertexDesc& descriptor, Draw& draw)
 {
     using VertexAttribute = RE::BSGraphics::Vertex;
     std::memcpy(&draw.descriptor, &descriptor, sizeof(descriptor));
@@ -353,7 +423,7 @@ bool CaptureVertexLayout(RE::BSTriShape* triangles, const RE::BSGraphics::Vertex
     draw.surface.w = draw.hasVertexNormal ? 1.0f : 0.0f;
     // SSE's BSVertexDataSSE stores float3 positions even when the FO4 full-precision flag is absent.
     draw.fullPrecision = true;
-    draw.count = triangles->GetTrishapeRuntimeData().triangleCount * 3;
+    draw.count = indices;
     if (!draw.count || draw.stride < 12 || draw.stride > 256 ||
         (draw.hasUV && draw.uvOffset + 4 > draw.stride) ||
         (draw.hasColor && draw.colorOffset + 4 > draw.stride) ||
@@ -365,13 +435,14 @@ bool CaptureVertexLayout(RE::BSTriShape* triangles, const RE::BSGraphics::Vertex
     draw.vertices->GetDesc(&vertexBuffer);
     draw.indices->GetDesc(&indexBuffer);
     if (draw.count > indexBuffer.ByteWidth / 2 ||
-        triangles->GetTrishapeRuntimeData().vertexCount > vertexBuffer.ByteWidth / draw.stride)
+        vertices > vertexBuffer.ByteWidth / draw.stride)
     {
         return {};
     }
     return true;
 }
 
+// Preserve the visible submesh or LOD index ranges from the source draw.
 bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Draw& draw,
                         SelectionStats* selection)
 {
@@ -433,8 +504,10 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
 }
 } // namespace
 
+// Capture a rigid triangle draw with optional exterior transform playback.
 std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, GeometryUse use,
-                                    SelectionStats* selection)
+                                    SelectionStats* selection, MotionCapture* motion,
+                                    const RE::TESWaterForm* waterType)
 {
     using VertexAttribute = RE::BSGraphics::Vertex;
     auto& data = geometry->GetGeometryRuntimeData();
@@ -458,7 +531,9 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     Draw draw;
     draw.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
     draw.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
-    if (!CaptureMaterial(geometry, draw, use, selection) || !CaptureVertexLayout(triangles, descriptor, draw) ||
+    const auto& info = triangles->GetTrishapeRuntimeData();
+    if (!CaptureVertexLayout(info.vertexCount, info.triangleCount * 3, descriptor, draw) ||
+        !CaptureMaterial(geometry, draw, use, selection, waterType) ||
         !CaptureIndexRanges(geometry, triangles, draw, selection))
     {
         return {};
@@ -467,7 +542,81 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     draw.center = ToVector(geometry->worldBound.center);
     draw.radius = geometry->worldBound.radius;
     draw.owner = owner;
-    CaptureBillboards(geometry, draw);
+    if (!draw.water && !(motion && motion->CaptureRigid(*geometry, draw)))
+    {
+        CaptureBillboards(geometry, draw);
+    }
     return draw;
+}
+
+// Capture all supported skin partitions as a unit so missing data cannot remove individual limbs.
+std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID owner, MotionCapture& motion,
+                                         SelectionStats* selection)
+{
+    const auto& data = geometry.GetGeometryRuntimeData();
+    auto* skin = data.skinInstance.get();
+    auto* partitions = skin ? skin->skinPartition.get() : nullptr;
+    if (!partitions || !geometry.AsTriShape() || RequiresSeparateGeometryPipeline(geometry.GetType().get()) ||
+        !partitions->numPartitions || partitions->numPartitions > 64 ||
+        partitions->numPartitions > partitions->partitions.size())
+    {
+        return {};
+    }
+    const auto* dismember = netimmerse_cast<RE::BSDismemberSkinInstance*>(skin);
+    const auto* visibility = dismember ? &dismember->GetRuntimeData() : nullptr;
+    if (visibility && (!visibility->partitions ||
+                       visibility->numPartitions != static_cast<std::int32_t>(partitions->numPartitions)))
+    {
+        return {};
+    }
+    Draw material;
+    if (!CaptureMaterial(&geometry, material, GeometryUse::Exterior, selection) || material.water)
+    {
+        return {};
+    }
+    material.world = ToMatrix(geometry.world);
+    material.center = ToVector(geometry.worldBound.center);
+    material.radius = geometry.worldBound.radius;
+    material.owner = owner;
+    std::vector<Draw> draws;
+    draws.reserve(partitions->numPartitions);
+    using Vertex = RE::BSGraphics::Vertex;
+    for (unsigned index = 0; index < partitions->numPartitions; ++index)
+    {
+        if (visibility && !visibility->partitions[index].visible)
+        {
+            continue;
+        }
+        const auto& partition = partitions->partitions[index];
+        auto* buffers = partition.buffData;
+        if (!buffers || !buffers->vertexBuffer || !buffers->indexBuffer || !partition.bones || partition.strips ||
+            !buffers->vertexDesc.HasFlag(Vertex::VF_VERTEX) || !buffers->vertexDesc.HasFlag(Vertex::VF_SKINNED))
+        {
+            return {};
+        }
+        auto draw = material;
+        draw.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
+        draw.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
+        draw.skinOffset = buffers->vertexDesc.GetAttributeOffset(Vertex::VA_SKINNING);
+        if (!CaptureVertexLayout(partition.vertices, partition.triangles * 3, buffers->vertexDesc, draw) ||
+            draw.skinOffset < 12 || draw.skinOffset + 12 > draw.stride ||
+            !motion.CaptureSkin(*skin, {partition.bones, partition.numBones}, draw))
+        {
+            return {};
+        }
+        draw.ranges.push_back({0, draw.count});
+        draws.push_back(std::move(draw));
+    }
+    const bool hasAnimation = std::any_of(draws.begin(), draws.end(),
+        [](const Draw& draw)
+        {
+            return std::any_of(draw.motion->nodes.begin(), draw.motion->nodes.end(),
+                               [](const MotionNode& node) { return node.track != nullptr; });
+        });
+    if (!hasAnimation)
+    {
+        return {};
+    }
+    return draws;
 }
 } // namespace ws

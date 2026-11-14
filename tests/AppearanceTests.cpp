@@ -6,6 +6,8 @@
 #include "environment/Environment.h"
 #include "rendering/ShadowPolicy.h"
 #include "geometry/EffectAnimation.h"
+#include "geometry/ObjectMotion.h"
+#include "geometry/WaterMaterial.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -34,6 +36,46 @@ void CheckEffectAnimation()
                       .25, flame);
     Require(flame.effect.w == 1.5f && flame.surface.z == .25f && flame.uvTransform.z == .5f,
             "Authored fire emission/opacity/UV channels were not applied");
+}
+
+// Follow a captured path through a nested mesh, including reverse playback and a portal transform.
+void CheckObjectMotion()
+{
+    auto path = std::make_shared<TransformTrack>();
+    path->cycle = 1;
+    path->begin = 2;
+    path->end = 4;
+    path->phase = 5;
+    path->samples = {{{0, 0, 0}}, {{8, 0, 0}, {0, 0, 0, 1}}};
+    ObjectMotion motion;
+    Mat4 reference = Mat4::Identity(), child = Mat4::Identity();
+    reference.m[0][3] = 25000;
+    child.m[0][3] = 2;
+    motion.nodes = {{reference}, {Mat4::Identity(), path, 0}, {child, {}, 1}};
+    const auto mid = EvaluateRigid(motion, Mat4::Identity(), {}, 0);
+    Require(Distance2(Transform(mid, {}), {25004, 2, 0}) < .0001f,
+            "Path playback lost the captured phase, parent transform or authored rotation");
+    const auto reversed = EvaluateRigid(motion, Mat4::Identity(), {}, 1);
+    Require(Distance2(Transform(reversed, {}), {25002, 0, 0}) < .0001f,
+            "A reversing path advanced in the wrong direction");
+    path->cycle = 2;
+    const auto final = EvaluateRigid(motion, Mat4::Identity(), {}, 100);
+    Require(Distance2(Transform(final, {}), {25006, 0, 0}) < .0001f,
+            "A one-shot transform failed to hold its final pose");
+}
+
+// Confirm normal-map movement keeps its authored speed and direction over long visits.
+void CheckWaterMotion()
+{
+    const auto velocity = WaterScrollVelocity(270, .025f);
+    Require(std::abs(velocity[0] + .025f) < .0001f && std::abs(velocity[1]) < .0001f,
+            "Water record direction or authored speed changed");
+    WaterMaterial water;
+    water.layers = {{{2, .5f, .125f, -.25f}, {4, .25f, 0, .5f}, {1, 0, 0, 0}}};
+    const auto layers = WaterLayersAt(water, 65536.5);
+    Require(layers[0].x == 2 && layers[0].y == .5f && layers[0].z == .0625f && layers[0].w == -.125f &&
+                layers[1].z == 0 && layers[1].w == .25f,
+            "Water normal layers lost their scale, amplitude or wrapped scroll");
 }
 
 // Verify climate sunrise and sunset interpolation.
@@ -487,6 +529,8 @@ void CheckAuxiliaryWindowTextures()
 int main(int argc, char** argv)
 {
     return test::Run({{"effect animation", CheckEffectAnimation},
+                      {"retained object paths", CheckObjectMotion},
+                      {"water normal motion", CheckWaterMotion},
                       {"climate timing", CheckClimateTiming},
                       {"solar paths", CheckSolarPath},
                       {"weather transitions", CheckWeatherTransitions},

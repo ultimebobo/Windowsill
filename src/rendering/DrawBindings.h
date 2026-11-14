@@ -22,7 +22,10 @@ class DrawBindings final
     // Upload frame and material constants for the next draw.
     bool Upload(const RenderParams& params);
     // Bind a positioned and animated capture.
-    bool PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params, double animationElapsed);
+    bool PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params, double animationElapsed,
+                     std::span<const Mat4> skin = {});
+    // Bind water and upload its animated normal layers and reflection parameters.
+    bool PrepareWater(const Draw& draw, const Mat4& model, RenderParams& params, double elapsed);
     // Submit the draw's retained triangle ranges.
     void DrawRanges(const Draw& draw);
     // Apply the draw's captured alpha blending.

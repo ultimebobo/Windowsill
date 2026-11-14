@@ -20,6 +20,8 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 - Current-hour weather lighting, directional ambient colors, moving sunlight and retained-scenery shadows, exterior image-space grading, fog, selected cloud layers, and precipitation using the active weather's particle textures and settings.
 - Glass transmission with the original texture's color and surface variation, subtle distortion, and angle-dependent reflections.
 - Palette-colored fire/effect surfaces with captured UV, opacity and intensity animation curves, camera-facing flame cards, authored alpha/additive blending, and exclusion of heat-distortion and unsupported fade-dependent surfaces from color rendering.
+- Near and distant water with scrolling normal layers, shallow-water color at shorelines, view-dependent reflections and sun highlights.
+- Retained animation for scenery with supported NIF transform, path, and bone controllers, including birds driven by those controllers.
 - Landscape LOD normal decoding and available terrain noise detail.
 - An independent reversed floating-point exterior depth range, preserving closely spaced distant surfaces and scenery beyond the room camera's far plane.
 - Scene-aligned projection and room-depth sampling, with optional four-sample spatial antialiasing.
@@ -173,11 +175,12 @@ The [offline Aperture Editor](tools/aperture-editor/README.md) opens the shipped
 
 ## Limitations
 
-- The exterior is retained static geometry, not a continuously loaded outdoor scene. Actors, animated water, grass, moving-object shadows, full terrain blending, and unloaded scenery are not reproduced. Retained static scenery does cast time-varying directional shadows.
+- Exterior geometry is captured outdoors and replayed indoors. Capture excludes actors and grass. The renderer approximates terrain blending and caches shadows from stationary scenery.
 - Sky, nocturnal light direction, weather effects, and reflections are approximations. Frozen in-progress weather blends can finish locally; subsequent random weather selection still depends on the engine. Live exterior/interior comparisons remain unverified.
 - The compositor follows the world pass's projection jitter and render viewport. Temporal effects use Skyrim's existing glass depth and motion vectors, so the reconstructed exterior can show temporal artifacts during movement. Automatic sampling uses four spatial samples per pixel up to a 2,073,600-pixel scene color allocation. At 3440×1440, explicitly doubling the exterior dimensions adds about 170 MiB to the color and depth targets.
 - Window-centered matching compensates for floorplan offsets. Correspondence and host identification remain heuristic, so some layouts can still pair incorrectly or retain the original glass. Inaccurate facade estimates can place the virtual eye at the wrong exterior position.
-- Supported fire/effect meshes retain their textures and geometry. Rotate-about-up and face-center billboards follow the current mapped camera; other billboard modes retain their captured pose. Supported material float controllers animate UVs, alpha and intensity; other controllers, particle emitters, mesh deformation and effect lighting are not reproduced. Heat-haze distortion volumes and effect materials with angle-falloff or soft-effect flags are omitted. This also removes affected smoke and glow layers until their fades can be reproduced. Camera-facing surfaces do not cast retained-scenery shadows.
+- Rotate-about-up and face-center billboards follow the mapped camera. Retained motion covers standalone transform controllers and the strongest active transform sequence per node. Scripted state changes, sequence blending, particle emitters, and unsupported deformation systems require the live scene. Heat-haze distortion volumes and effects that depend on angle or soft-depth fades are omitted.
+- Water reflection uses the exterior sky colors or a loaded material cubemap. Water surface displacement, flow maps, and refraction are unsupported.
 - Special glass shaders and complex PBR materials are unsupported. Captured resource quality and configured budgets limit visible detail.
 - Rendering adds GPU and memory costs. Performance has not been measured across representative setups.
 

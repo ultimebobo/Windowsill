@@ -52,6 +52,8 @@ bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
 bool RenderDevice::CreateShaders()
 {
     vertexCode = Compile("VS", "vs_5_0");
+    skinnedCode = Compile("SkinnedVS", "vs_5_0");
+    auto water = Compile("WaterPS", "ps_5_0");
     auto scene = Compile("ScenePS", "ps_5_0");
     auto glass = Compile("GlassPS", "ps_5_0");
     auto skyVertex = Compile("SkyVS", "vs_5_0"), skyPixel = Compile("SkyPS", "ps_5_0"),
@@ -79,7 +81,7 @@ bool RenderDevice::CreateShaders()
         return false;
     }
     if (!vertexCode || !scene || !glass || !skyVertex || !skyPixel || !entry || !shadowCode ||
-        !particleVertex || !particlePixel)
+        !particleVertex || !particlePixel || !skinnedCode || !water)
     {
         return false;
     }
@@ -101,6 +103,10 @@ bool RenderDevice::CreateShaders()
     if (!Check(device->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(),
                                           nullptr, &vertex),
                "Vertex shader") ||
+        !Check(device->CreateVertexShader(skinnedCode->GetBufferPointer(), skinnedCode->GetBufferSize(),
+                                         nullptr, &skinnedVS), "Skinned vertex shader") ||
+        !Check(device->CreatePixelShader(water->GetBufferPointer(), water->GetBufferSize(), nullptr, &waterPS),
+               "Water shader") ||
         !Check(
             device->CreatePixelShader(scene->GetBufferPointer(), scene->GetBufferSize(), nullptr, &scenePS),
             "Scene shader") ||
@@ -137,7 +143,8 @@ bool RenderDevice::CreateConstants()
     {
         return false;
     }
-    return true;
+    cb.ByteWidth = sizeof(Mat4) * maxSkinBones;
+    return Check(device->CreateBuffer(&cb, nullptr, &skinConstants), "Skin palette constant buffer");
 }
 
 // Create samplers for captured materials, aperture masks, sky, and shadows.
@@ -275,6 +282,8 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     sceneSRV.Reset();
     sceneTexture.Reset();
     depthDSV.Reset();
+    waterDepth.Reset();
+    waterDepthSRV.Reset();
     depthSRV.Reset();
     depthTexture.Reset();
     width = colorWidth;
@@ -329,5 +338,25 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     spdlog::info("Scene color allocation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)",
                  width, height, sceneWidth, sceneHeight, scale * scale);
     return true;
+}
+
+// Allocate the terrain-depth copy only in rooms where a window can see water.
+bool RenderDevice::PrepareWaterDepth()
+{
+    if (waterDepthSRV)
+    {
+        return true;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    depthTexture->GetDesc(&desc);
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_R32_FLOAT;
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    view.Texture2D.MipLevels = 1;
+    return Check(device->CreateTexture2D(&desc, nullptr, waterDepth.ReleaseAndGetAddressOf()),
+                 "Water terrain depth") &&
+           Check(device->CreateShaderResourceView(waterDepth.Get(), &view, &waterDepthSRV),
+                 "Water terrain depth SRV");
 }
 } // namespace ws

@@ -6,6 +6,7 @@
 #include "rendering/PipelineStateGuard.h"
 #include "windows/WindowMapping.h"
 #include "rendering/RetainedTexture.h"
+#include <DirectXPackedVector.h>
 #include <iostream>
 #include <stdexcept>
 
@@ -180,6 +181,32 @@ void CheckRetention(ID3D11Device& device)
     Require(city.geometry.size() == 3 && city.geometry[0].landscape && city.geometry[1].owner == 20 &&
                 city.geometry[2].owner == 21 && city.supportedStructures == 2 && city.retainedStructures == 2,
             "one nearby building and its clutter starved another landmark of coverage");
+
+    Snapshot animated;
+    auto skinPart = MakeDraw(device);
+    skinPart.skinGroup = 1;
+    auto otherPart = skinPart;
+    otherPart.vertices = MakeBuffer(device, 2 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto ordinary = skinPart;
+    ordinary.skinGroup = 0;
+    animated.geometry = {skinPart, ordinary, otherPart};
+    RetainWithinBudget(animated, settings);
+    Require(animated.geometry.size() == 1 && !animated.geometry.front().skinGroup &&
+                animated.retainedBytes == 72 + 6 + 64 * 64 * 4,
+            "a rejected skin group retained one partition or consumed the budget for a shared resource");
+
+    Snapshot completeSkin;
+    auto track = std::make_shared<TransformTrack>();
+    track->samples = {{{0, 0, 0}}, {{1, 0, 0}}};
+    auto motion = std::make_shared<ObjectMotion>();
+    motion->nodes = {{Mat4::Identity(), track}};
+    skinPart.motion = motion;
+    completeSkin.geometry = {skinPart, skinPart};
+    RetainWithinBudget(completeSkin, settings);
+    Require(completeSkin.geometry.size() == 2 &&
+                completeSkin.retainedBytes == 72 + 6 + 64 * 64 * 4 + 2 * (sizeof(ObjectMotion) + sizeof(MotionNode)) +
+                                                  sizeof(TransformTrack) + track->samples.capacity() * sizeof(TransformSample),
+            "a retained skin group failed to share its sampled animation track");
 }
 // Verify material binding, generated masks, and cache lifetime.
 void CheckBindings(RenderDevice& gpu, const Config& settings)
@@ -256,6 +283,212 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
             "the draw path did not prepare a mask for changed material evidence");
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
+}
+
+// Read one exterior color pixel after running the retained draw pipeline on WARP.
+Float4 ReadExteriorColor(RenderDevice& gpu, unsigned x, unsigned y)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    gpu.sceneTexture->GetDesc(&desc);
+    desc.Width = desc.Height = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    RequireD3D(gpu.device->CreateTexture2D(&desc, nullptr, &staging));
+    const D3D11_BOX pixel{x, y, 0, x + 1, y + 1, 1};
+    gpu.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, gpu.sceneTexture.Get(), 0, &pixel);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    RequireD3D(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    std::array<std::uint16_t, 4> color{};
+    std::memcpy(color.data(), mapped.pData, sizeof(color));
+    gpu.context->Unmap(staging.Get(), 0);
+    return {DirectX::PackedVector::XMConvertHalfToFloat(color[0]),
+            DirectX::PackedVector::XMConvertHalfToFloat(color[1]),
+            DirectX::PackedVector::XMConvertHalfToFloat(color[2]),
+            DirectX::PackedVector::XMConvertHalfToFloat(color[3])};
+}
+
+// Exercise shoreline shading, ripple animation, and later geometry occlusion.
+void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1) && gpu.PrepareWaterDepth(), "water targets were unavailable");
+    DrawBindings bindings(gpu, settings);
+    struct Vertex
+    {
+        float x, y, z;
+        std::uint16_t u, v;
+    };
+    const Vertex vertices[]{{-1, -1, .5f, 0, 0x3c00}, {-1, 1, .5f, 0, 0},
+                            {1, 1, .5f, 0x3c00, 0}, {1, -1, .5f, 0x3c00, 0x3c00}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    auto draw = MakeDraw(*gpu.device.Get());
+    draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    draw.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(draw.indices.Get(), 0, nullptr, indices, 0, 0);
+    draw.descriptor = 2;
+    draw.stride = sizeof(Vertex);
+    draw.hasColor = draw.hasVertexNormal = false;
+    draw.ranges = {{0, 6}};
+    auto waterDraw = draw;
+    waterDraw.diffuse.Reset();
+    auto water = std::make_shared<WaterSurface>();
+    water->material.deep = {.1f, .2f, .7f, 1};
+    water->material.shallow = {.8f, .25f, .1f, 1};
+    water->material.reflection = {1, 1, 1, 1};
+    water->material.lighting = {.1f, 3, 1, 0};
+    water->material.layers[0] = {1, 1, .5f, 0};
+    water->material.useVertexUV = true;
+    waterDraw.water = water;
+
+    const std::uint32_t pixels[]{0xff808040, 0xff8080d0};
+    D3D11_TEXTURE2D_DESC normalDesc{};
+    normalDesc.Width = 2;
+    normalDesc.Height = normalDesc.MipLevels = normalDesc.ArraySize = normalDesc.SampleDesc.Count = 1;
+    normalDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    normalDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA initial{pixels, sizeof(pixels), 0};
+    ComPtr<ID3D11Texture2D> normal;
+    RequireD3D(gpu.device->CreateTexture2D(&normalDesc, &initial, &normal));
+    RequireD3D(gpu.device->CreateShaderResourceView(normal.Get(), nullptr, &water->normals[0]));
+    // Share the same input settings used by the exterior pass. This projection places the sheet at
+    // reversed depth 0.5 while allowing terrain depth to be specified independently.
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    const D3D11_RECT scissor{0, 0, 64, 64};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetScissorRects(1, &scissor);
+    gpu.context->RSSetState(gpu.windowRaster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, ~0u);
+    RenderParams params;
+    params.view.m[3][3] = 512;
+    const auto model = Mat4::Identity();
+    params.view.m[0][0] = params.view.m[1][1] = 512;
+    params.camera = {0, 0, 2, 0};
+    params.viewport = {1.f / 64, 1.f / 64, 0, 1};
+    params.exteriorDepth = {256, 1, 1, 0};
+    params.quality.z = 1;
+    params.ambient = {1, 1, 1, 0};
+    params.upper = params.skyMiddle = params.lower = {.15f, .5f, .8f, 0};
+    params.sunlight = {.6f, .6f, .6f, 0};
+    params.lightDirection = {-.75f, 0, .65f, 0};
+
+    // Run the same reversed-depth configuration, shader and bindings as the window renderer.
+    auto render = [&](float landDepth, double time)
+    {
+        const float clear[4]{};
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        gpu.context->ClearRenderTargetView(gpu.sceneRTV.Get(), clear);
+        gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, landDepth, 0);
+        gpu.context->CopyResource(gpu.waterDepth.Get(), gpu.depthTexture.Get());
+        auto* color = gpu.sceneRTV.Get();
+        auto* depth = gpu.waterDepthSRV.Get();
+        gpu.context->PSSetShaderResources(6, 1, &depth);
+        gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
+        gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+        gpu.context->PSSetShader(gpu.waterPS.Get(), nullptr, 0);
+        Require(bindings.PrepareWater(waterDraw, model, params, time), "water binding failed");
+        bindings.DrawRanges(waterDraw);
+        ID3D11ShaderResourceView* empty = nullptr;
+        gpu.context->PSSetShaderResources(6, 1, &empty);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        return ReadExteriorColor(gpu, 16, 32);
+    };
+    const auto deep = render(0, 0);
+    const auto shore = render(.495f, 0);
+    const auto moving = render(0, 1);
+    const auto blocked = render(.6f, 0);
+    Require(deep.z > deep.x && shore.x > shore.z, "underwater terrain depth did not shade the shoreline");
+    Require(std::abs(deep.x - moving.x) > .02f, "animated water normal did not change reflected sunlight");
+    Require(blocked.w == 0, "water overwrote foreground terrain");
+    render(0, 0);
+    auto* target = gpu.sceneRTV.Get();
+    gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+    params.view.m[3][3] = 640;
+    Require(bindings.PrepareDraw(draw, model, params, 0), "draw behind water failed");
+    bindings.DrawRanges(draw);
+    gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+    const auto behindWater = ReadExteriorColor(gpu, 16, 32);
+    Require(behindWater.x == deep.x && behindWater.z == deep.z, "water failed to write the nearest depth");
+    gpu.context->ClearState();
+}
+
+// Render a pose with the same palette upload and vertex shader used for skinned scenery.
+void CheckSkinnedRendering(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "skin render target was unavailable");
+    DrawBindings bindings(gpu, settings);
+    struct Vertex
+    {
+        float x, y, z;
+        std::uint16_t weights[4];
+        std::uint8_t indices[4];
+    };
+    const Vertex vertices[]{{-.8f, -.3f, .5f, {0x3c00}, {0}},
+                            {-.8f, .3f, .5f, {0x3c00}, {0}},
+                            {-.2f, 0, .5f, {0x3800, 0x3800}, {0, 1}}};
+    const std::uint16_t indices[]{0, 1, 2};
+    auto draw = MakeDraw(*gpu.device.Get());
+    draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(draw.indices.Get(), 0, nullptr, indices, 0, 0);
+    draw.descriptor = 3;
+    draw.stride = sizeof(Vertex);
+    draw.hasUV = draw.hasVertexNormal = draw.hasColor = false;
+    draw.skinOffset = offsetof(Vertex, weights);
+
+    auto wing = std::make_shared<TransformTrack>();
+    wing->cycle = 2;
+    wing->end = 1;
+    wing->samples = {{{0, 0, 0}}, {{1.5f, 0, 0}}};
+    ObjectMotion motion;
+    motion.nodes = {{Mat4::Identity()}, {Mat4::Identity(), wing, 0}};
+    motion.bones = {{Mat4::Identity(), 0, {-.8f, 0, .5f}, .3f},
+                    {Mat4::Identity(), 1, {-.2f, 0, .5f}, .1f}};
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    const D3D11_RECT scissor{0, 0, 64, 64};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetScissorRects(1, &scissor);
+    gpu.context->RSSetState(gpu.windowRaster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+    RenderParams params;
+    params.exteriorDepth.z = 1;
+    params.ambient = {1, 1, 1, 0};
+    params.viewport = {1.f / 64, 1.f / 64, 0, 0};
+    params.camera = {0, 0, 2, 0};
+    const auto render = [&](double elapsed)
+    {
+        std::array<Mat4, 2> transforms, palette;
+        EvaluateMotion(motion, Mat4::Identity(), {}, elapsed, transforms);
+        EvaluateSkin(motion, palette, transforms);
+        const auto [center, radius] = SkinBounds(motion, transforms);
+        const auto movedTip = Transform(palette[1], {-.2f, 0, .5f});
+        Require(Distance2(center, movedTip) <= radius * radius, "animated wing escaped its culling bounds");
+        auto* target = gpu.sceneRTV.Get();
+        const float clear[4]{};
+        gpu.context->ClearRenderTargetView(target, clear);
+        gpu.context->OMSetRenderTargets(1, &target, nullptr);
+        Require(bindings.PrepareDraw(draw, Mat4::Identity(), params, elapsed, palette), "skin binding failed");
+        bindings.DrawRanges(draw);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        return ReadExteriorColor(gpu, 42, 32);
+    };
+    Require(render(0).w == 0 && render(1).w > .9f,
+            "weighted bone playback did not move the wing into the window view");
+    gpu.context->ClearState();
 }
 // Verify that isolated rendering restores the host context.
 void CheckContextRestoration(RenderDevice& gpu)
@@ -1037,6 +1270,8 @@ int main()
         Require(gpu.Initialize(device.Get(), settings), "production GPU initialization failed");
         return test::Run({
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
+            {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
+            {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},

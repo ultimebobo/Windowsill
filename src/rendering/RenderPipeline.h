@@ -48,6 +48,7 @@ class RenderPipeline final
         double animationTime{}, animationElapsed{};
         bool stableCamera{};
         unsigned outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{}, weatherParticles{};
+        unsigned waterDraws{};
     };
     // Initialize camera and shader constants using this frame's glass settings.
     bool PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera, const SceneView& scene,
@@ -60,6 +61,8 @@ class RenderPipeline final
     bool RenderSky(FrameState& state, const Frame& frame);
     // Draw retained outdoor geometry through the mapped window.
     void RenderScenery(FrameState& state, const Frame& frame);
+    // Shade water and record its depth for later draws.
+    void RenderWater(FrameState& state, const std::vector<const Draw*>& water);
     // Draw exterior precipitation behind the glass.
     void RenderWeather(FrameState& state, const Frame& frame);
     // Blend the exterior and original glass into the game's frame.

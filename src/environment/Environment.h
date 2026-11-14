@@ -265,6 +265,8 @@ struct alignas(16) RenderParams
         particleCenter{};
     Float4 apertureCenter{}; // Room-space center and estimated aperture half height.
     Float4 apertureRight{};  // Room-space tangent and estimated aperture half width.
+    Float4 waterDeep{}, waterShallow{}, waterReflection{}, waterLighting{};
+    std::array<Float4, 3> waterLayers{}; // frequency, normal strength, wrapped scroll x/y
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

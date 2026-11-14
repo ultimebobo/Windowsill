@@ -93,13 +93,18 @@ add_library(Windowsill SHARED
   src/environment/WeatherLayers.cpp
   src/environment/WeatherLayers.h
   src/geometry/Billboard.h
+  src/geometry/AnimationTiming.h
   src/geometry/EffectAnimation.h
   src/geometry/GeometryCapture.cpp
   src/geometry/GeometryCapture.h
   src/geometry/GeometryPolicy.h
   src/geometry/GeometryRanges.h
   src/geometry/HostGeometry.h
+  src/geometry/MotionCapture.cpp
+  src/geometry/MotionCapture.h
+  src/geometry/ObjectMotion.h
   src/geometry/SurfacePolicy.h
+  src/geometry/WaterMaterial.h
   src/plugin/GlassMenu.cpp
   src/plugin/GlassTuning.cpp
   src/plugin/GlassTuning.h
@@ -133,6 +138,7 @@ add_library(Windowsill SHARED
   src/scene/SceneDiscovery.cpp
   src/scene/SceneDiscovery.h
   src/scene/SceneTraversal.h
+  src/scene/SceneVisibility.h
   src/scene/SceneTypes.h
   src/scene/TextureIdentity.cpp
   src/scene/TextureIdentity.h

@@ -6,9 +6,17 @@
 #include "geometry/GeometryRanges.h"
 #include "geometry/EffectAnimation.h"
 #include "geometry/Billboard.h"
+#include "geometry/ObjectMotion.h"
+#include "geometry/WaterMaterial.h"
 
 namespace ws
 {
+struct WaterSurface
+{
+    WaterMaterial material;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 3> normals;
+};
+
 struct Draw
 {
     // Keep engine texture owners alive as well as our independent D3D views.
@@ -33,6 +41,9 @@ struct Draw
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
     std::vector<EffectCurve> animation;
     std::vector<BillboardStep> billboards;
+    std::shared_ptr<const ObjectMotion> motion;
+    std::shared_ptr<const WaterSurface> water;
+    unsigned skinOffset{}, skinGroup{};
     unsigned sourceBlend{6}, destinationBlend{7};
     std::string texture, shape, model;
     RE::FormID owner{};

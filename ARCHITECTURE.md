@@ -78,6 +78,10 @@ Budgeting charges each retained GPU resource once, including aliased material vi
 
 Material capture rejects heat-distortion surfaces and effect materials requiring angle-falloff or soft-depth fades. Their missing passes would expose unfaded effect sheets through windows. Exclusion uses authored material type/flags before texture retention and reports a separate effect-fade count. Supported flame materials retain their existing animation; weather-record sprites use the separate precipitation pass.
 
+The exterior capture retains the loaded water system's surfaces and the water LOD tree. The compositor shades water after the solid terrain and before transparent scenery. It copies the opaque depth within the window's scissor so water can read the shoreline depth while writing its own nearest surface into the exterior depth buffer. Water normal layers retain their texture resources and advance from the captured phase on the pause-aware animation clock.
+
+Scenery motion capture samples private clones of active NIF transform and path interpolators. The snapshot holds numeric local transforms, shared sampled tracks and skin-partition bind matrices. The renderer evaluates the hierarchy from the snapshot clock before culling and uploads the retained bone palette for weighted vertex deformation. Moving draws are excluded from the cached static shadow map.
+
 ## Verification
 
 Build with `cmake --build build --config Release`, then run `ctest --test-dir build -C Release --output-on-failure`. The component fixture uses D3D11 WARP to exercise the production budget, binding, aperture-cache, shadow-publication and context-restoration components. The existing geometry, shader, appearance, projection, lifetime and scheduler suites remain required. These checks do not establish live Skyrim visual acceptance.

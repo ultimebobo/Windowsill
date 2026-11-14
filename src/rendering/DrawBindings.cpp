@@ -11,6 +11,7 @@ bool DrawBindings::Bind(const Draw& draw)
     auto it = layouts.find(draw.descriptor);
     if (it == layouts.end())
     {
+        const bool skinned = draw.skinOffset != 0;
         const D3D11_INPUT_ELEMENT_DESC elements[]{
             {"POSITION", 0, draw.fullPrecision ? DXGI_FORMAT_R32G32B32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT,
              0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -19,10 +20,15 @@ bool DrawBindings::Bind(const Draw& draw)
             {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.hasColor ? draw.colorOffset : 0,
              D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.hasVertexNormal ? draw.normalOffset : 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"BLENDWEIGHT", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, draw.skinOffset,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"BLENDINDICES", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, draw.skinOffset + 8,
              D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        auto* code = skinned ? gpu.skinnedCode.Get() : gpu.vertexCode.Get();
         ComPtr<ID3D11InputLayout> layout;
-        if (FAILED(gpu.device->CreateInputLayout(elements, 4, gpu.vertexCode->GetBufferPointer(),
-                                                 gpu.vertexCode->GetBufferSize(), &layout)))
+        if (FAILED(gpu.device->CreateInputLayout(elements, skinned ? 6 : 4, code->GetBufferPointer(),
+                                                 code->GetBufferSize(), &layout)))
         {
             return false;
         }
@@ -78,6 +84,12 @@ bool DrawBindings::Bind(const Draw& draw)
     gpu.context->PSSetShaderResources(13, 1, &palette);
     auto* noise = draw.terrainNoise.Get();
     gpu.context->PSSetShaderResources(14, 1, &noise);
+    if (draw.water)
+    {
+        const auto& normals = draw.water->normals;
+        ID3D11ShaderResourceView* water[]{normals[0].Get(), normals[1].Get(), normals[2].Get()};
+        gpu.context->PSSetShaderResources(16, 3, water);
+    }
     auto* sampler = gpu.samplers[draw.clampMode].Get();
     gpu.context->PSSetSamplers(0, 1, &sampler);
     auto* apertureSampler = gpu.apertureSamplers[draw.clampMode].Get();
@@ -151,12 +163,32 @@ bool DrawBindings::Upload(const RenderParams& params)
 }
 // Bind the material and upload its placement, animation, and aperture mode.
 bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params,
-                               double animationElapsed)
+                               double animationElapsed, std::span<const Mat4> skin)
 {
     if (!Bind(draw))
     {
         return false;
     }
+    if (draw.skinOffset)
+    {
+        if (skin.empty() || skin.size() > maxSkinBones)
+        {
+            return false;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(gpu.context->Map(gpu.skinConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        {
+            return false;
+        }
+        std::memcpy(mapped.pData, skin.data(), skin.size_bytes());
+        // Unused influences can still contain a palette index in the vertex buffer.
+        std::memset(static_cast<std::byte*>(mapped.pData) + skin.size_bytes(), 0,
+                    (maxSkinBones - skin.size()) * sizeof(Mat4));
+        gpu.context->Unmap(gpu.skinConstants.Get(), 0);
+        auto* constants = gpu.skinConstants.Get();
+        gpu.context->VSSetConstantBuffers(1, 1, &constants);
+    }
+    gpu.context->VSSetShader(draw.skinOffset ? gpu.skinnedVS.Get() : gpu.vertex.Get(), nullptr, 0);
     params.model = model;
     params.viewport.w = draw.hasUV ? 1.0f : 0.0f;
     params.uvTransform = draw.uvTransform;
@@ -178,6 +210,27 @@ bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams
     params.quality.y = draw.hasColor ? 1.f : 0.f;
     ApplyEffectCurves(draw.animation, animationElapsed, params);
     return Upload(params);
+}
+
+// Bind water and advance its authored UV offsets from the snapshot phase.
+bool DrawBindings::PrepareWater(const Draw& draw, const Mat4& model, RenderParams& params, double elapsed)
+{
+    const auto& water = draw.water->material;
+    params.waterDeep = water.deep;
+    params.waterShallow = water.shallow;
+    params.waterReflection = water.reflection;
+    params.waterLighting = water.lighting;
+    params.waterLighting.w *= draw.hasColor ? 1.f : 0.f;
+    params.waterDeep.w = water.useVertexUV && draw.hasUV ? 1.f : 0.f;
+    params.waterLayers = WaterLayersAt(water, elapsed);
+    for (unsigned i = 0; i < params.waterLayers.size(); ++i)
+    {
+        if (!draw.water->normals[i])
+        {
+            params.waterLayers[i].y = 0;
+        }
+    }
+    return PrepareDraw(draw, model, params, 0);
 }
 // Submit each retained index range.
 void DrawBindings::DrawRanges(const Draw& draw)

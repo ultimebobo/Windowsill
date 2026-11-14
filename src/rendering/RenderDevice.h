@@ -12,6 +12,8 @@ struct RenderDevice
     bool Initialize(ID3D11Device* device, const Config& settings);
     // Size the private surfaces to the main color allocation.
     bool Resize(unsigned width, unsigned height, unsigned sampleScale);
+    // Allocate a sampleable copy of the opaque exterior depth for visible water.
+    bool PrepareWaterDepth();
 
   private:
     // Compile and create the render shaders.
@@ -28,11 +30,11 @@ struct RenderDevice
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11DeviceContext1> context1;
     ComPtr<ID3DDeviceContextState> isolatedState;
-    ComPtr<ID3D11VertexShader> vertex, skyVS, particleVS;
-    ComPtr<ID3D11PixelShader> scenePS, glassPS, skyPS, entryPS, shadowPS, particlePS;
+    ComPtr<ID3D11VertexShader> vertex, skyVS, particleVS, skinnedVS;
+    ComPtr<ID3D11PixelShader> scenePS, glassPS, skyPS, entryPS, shadowPS, particlePS, waterPS;
     ComPtr<ID3D11ComputeShader> apertureCS, apertureAtlasCS;
-    ComPtr<ID3DBlob> vertexCode;
-    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3DBlob> vertexCode, skinnedCode;
+    ComPtr<ID3D11Buffer> constants, skinConstants;
     std::array<ComPtr<ID3D11SamplerState>, 4> samplers;
     std::array<ComPtr<ID3D11SamplerState>, 4> apertureSamplers;
     ComPtr<ID3D11SamplerState> screenSampler, shadowSampler;
@@ -44,6 +46,8 @@ struct RenderDevice
     ComPtr<ID3D11RenderTargetView> sceneRTV, entryRTV;
     ComPtr<ID3D11ShaderResourceView> sceneSRV, entrySRV;
     ComPtr<ID3D11DepthStencilView> depthDSV;
+    ComPtr<ID3D11Texture2D> waterDepth;
+    ComPtr<ID3D11ShaderResourceView> waterDepthSRV;
     ComPtr<ID3D11ShaderResourceView> depthSRV;
     unsigned width{}, height{}, sceneWidth{}, sceneHeight{};
 };

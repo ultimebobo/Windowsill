@@ -5,9 +5,11 @@
 #include "scene/SceneDiscovery.h"
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryPolicy.h"
+#include "geometry/MotionCapture.h"
 
 namespace ws
 {
+// Capture one exterior visit's loaded world geometry and matching doorway data.
 ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& tes, const Config& settings,
                                         WeatherTransition& transition)
 {
@@ -37,9 +39,11 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
                                 });
     std::unordered_set<RE::BSGeometry*> seen;
     std::unordered_set<RE::FormID> structureRefs;
+    MotionCapture motion;
+    unsigned skinGroup = 0;
     auto& selection = result.selection;
     auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure,
-                       bool staticDetail = false)
+                       bool staticDetail = false, const RE::TESWaterForm* waterType = nullptr)
     {
         if (fresh->geometry.size() >= settings.maxDraws * 4 || seen.contains(geometry))
         {
@@ -51,12 +55,27 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
             return;
         }
         seen.insert(geometry);
-        if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, &selection))
+        if (geometry->GetGeometryRuntimeData().skinInstance)
+        {
+            auto parts = CaptureSkinnedGeometry(*geometry, owner, motion, &selection);
+            if (parts.size() <= settings.maxDraws * 4 - fresh->geometry.size())
+            {
+                ++skinGroup;
+                for (auto& part : parts)
+                {
+                    part.distant |= distant;
+                    part.skinGroup = skinGroup;
+                    fresh->geometry.push_back(std::move(part));
+                }
+            }
+        }
+        else if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, &selection, &motion, waterType))
         {
             draw->distant |= distant;
-            draw->structure = structure && !draw->distant && !draw->alphaBlend && !draw->decal &&
+            const bool stationarySurface = !draw->water && !draw->motion && draw->billboards.empty();
+            draw->structure = structure && stationarySurface && !draw->distant && !draw->alphaBlend && !draw->decal &&
                               !draw->objectLODProxy && draw->effect.x == 0 && draw->radius >= 48;
-            draw->facadeDetail = staticDetail && !draw->distant && !draw->decal &&
+            draw->facadeDetail = staticDetail && stationarySurface && !draw->distant && !draw->decal &&
                                  !draw->objectLODProxy && draw->effect.x == 0;
             fresh->geometry.push_back(std::move(*draw));
         }
@@ -66,6 +85,37 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     const auto collectLOD = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { collect(geometry, owner, true, false); };
     VisitGeometry(tes.lodLandRoot, 0, collectLOD);
+    const auto collectWater = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant,
+                                  const RE::TESWaterForm* type)
+    {
+        auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
+        if (property && property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
+        {
+            collect(geometry, owner, distant, false, false, type);
+        }
+    };
+    // Copy loaded water surfaces even when the exterior camera does not face them.
+    if (auto* water = RE::TESWaterSystem::GetSingleton())
+    {
+        const RE::BSSpinLockGuard guard(water->lock);
+        if (water->worldSpace == world)
+        {
+            for (const auto& object : water->waterObjects)
+            {
+                if (object && object->shape)
+                {
+                    collectWater(object->shape.get(), 0, false, object->waterType);
+                }
+            }
+            VisitGeometry(water->waterRoot.get(), 0,
+                          [&](RE::BSGeometry* geometry, RE::FormID owner)
+                          { collectWater(geometry, owner, false, nullptr); }, GeometryVisibility::IncludeCulled);
+        }
+    }
+    VisitGeometry(tes.objLODWaterRoot, 0,
+                  [&](RE::BSGeometry* geometry, RE::FormID owner)
+                  { collectWater(geometry, owner, true, world->lodWater); },
+                  GeometryVisibility::IncludeStructureBounds);
     VisitGeometry(tes.objLODWaterRoot, 0, collectLOD);
     // Visit known references first. Root-only walks can retain static geometry
     // without a reference owner, making the host-shell exclusion ineffective.
@@ -81,7 +131,7 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
                                 {
                                     auto* root = ref->Get3D();
                                     auto* base = ref->GetBaseObject();
-                                    if (!root || !base || ref->IsDisabled() || ref->IsDeleted())
+                                    if (!root || !base || IsEditorMarker(base) || ref->IsDisabled() || ref->IsDeleted())
                                     {
                                         return RE::BSContainer::ForEachResult::kContinue;
                                     }
@@ -111,8 +161,10 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     { collect(geometry, owner, false, false); };
     for (const auto& [root, owner, staticDetail] : detailRefs)
     {
+        const bool recoverAnimatedRoot = staticDetail && root->GetAppCulled() && root->HasAnimation();
         VisitGeometry(root.get(), owner, [&](RE::BSGeometry* geometry, RE::FormID id)
-                      { collect(geometry, id, false, false, staticDetail); });
+                      { collect(geometry, id, false, false, staticDetail); },
+                      ExteriorDetailVisibility(staticDetail, recoverAnimatedRoot));
     }
     // Add terrain and other unreferenced scene geometry without duplicating it.
     VisitGeometry(tes.objRoot, 0, collectDetail);
@@ -170,6 +222,7 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     result.snapshot = std::move(fresh);
     return result;
 }
+// Summarize the retained resources that expose an actual diffuse texture.
 void LogTextureDiagnostics(const Snapshot& snapshot)
 {
     std::unordered_set<ID3D11ShaderResourceView*> textures;
@@ -177,7 +230,7 @@ void LogTextureDiagnostics(const Snapshot& snapshot)
     for (const auto& draw : snapshot.geometry)
     {
         normalMaps += draw.normal ? 1 : 0;
-        if (!textures.insert(draw.diffuse.Get()).second)
+        if (!draw.diffuse || !textures.insert(draw.diffuse.Get()).second)
         {
             continue;
         }

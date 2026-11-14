@@ -2,6 +2,14 @@
 
 Windowsill is experimental. Automated checks exercise isolated geometry and rendering behavior; they do not establish in-game visual quality or runtime compatibility.
 
+## Exterior water and scenery motion
+
+The College of Winterhold exterior export includes rigid path-driven birds and skinned birds driven by a looping transform sequence. The sampled transforms are evaluated at presentation time and share the same pause-aware clock as effect animation. Capture selects supported controller and material types through the loaded scene.
+
+The native regressions exercise path phase, reverse and clamped playback, weighted vertex motion, shared track accounting and all-or-nothing skin partition retention. The D3D11 WARP fixture runs the production water bindings and shader to verify shoreline coloration, ripple movement, foreground terrain occlusion and depth rejection behind water.
+
+The subsequent live College check confirmed the water and bird animation and reported editor markers in the window view. The local scene export contains 59 position and heading markers and six map markers. Their base records all set the Creation Kit's Is Marker flag. Capture now rejects that authored flag before geometry or facade selection and limits hidden detail traversal to animated roots. The geometry suite checks the marker flag, ordinary hidden detail, animated roots, and hidden children. Visual verification of the marker fix still requires a fresh exterior capture.
+
 ## 0.2.46 Blue Palace cupola openings
 
 The latest Blue Palace capture reports 283 interior and 1,105 exterior surfaces. The exterior markers around the cupola come from the `SBluePalaceRoofMesh:17.*` trim shapes. The automatic mask for the active Riton Solitude 2K `SWindow03` atlas marks much of its stone as glass. Interior dome meshes also contain front and back casing and perpendicular returns. The geometry fallback could promote those pieces when the automatic mask missed them. E50 and E51 each contain two real glazing surfaces joined across the pier between bays.
