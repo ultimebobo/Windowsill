@@ -124,6 +124,8 @@ inline const char* MappingPlacementMethod(WindowPlacementMethod method)
         return "corner";
     case WindowPlacementMethod::Entrance:
         return "entrance";
+    case WindowPlacementMethod::Overlay:
+        return "overlay";
     default:
         return "row";
     }
@@ -140,7 +142,7 @@ inline void WriteMappingSnapshot(
 {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<float>::max_digits10);
-    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v8\",\"cell\":" << cell << ",\"host\":" << host
+    out << "{\"schema\":1,\"algorithm\":\"coherent-facades-v9\",\"cell\":" << cell << ",\"host\":" << host
         << ",\"doorPortal\":";
     MappingMatrix(out, door);
     out << ",\"hostVolume\":{\"valid\":" << (volume.valid ? "true" : "false") << ",\"worldToBox\":";

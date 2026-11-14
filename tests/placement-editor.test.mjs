@@ -56,6 +56,19 @@ test('wall alternatives and no destination have independent acceptance criteria'
   assert.throws(() => readLabels(capture, {...expected, inputFingerprint: 'other'}), /capture’s geometry/);
 });
 
+test('excluded overlays stay in the capture without appearing as reviewable windows', async () => {
+  const snapshot = fixture();
+  const [pane] = snapshot.interior;
+  snapshot.interior.push({...pane, owner: 5, width: 50}, {...pane, owner: 6, center: [0, 90, 0]});
+  snapshot.placements.push({valid: false}, {valid: false});
+  const baseline = await readCapture(snapshot);
+  snapshot.placements[2].method = 'overlay';
+  const filtered = await readCapture(snapshot);
+  assert.equal(filtered.fingerprint, baseline.fingerprint);
+  assert.deepEqual(filtered.inside.map(surface => surface.owner), [1, 1, 5, 6]);
+  assert.deepEqual(filtered.interior.map(opening => opening.owner), [1, 6]);
+});
+
 test('a new opening grouping preserves a review of an individual surface from a legacy capture', async () => {
   const original = fixture();
   delete original.interiorOpenings;

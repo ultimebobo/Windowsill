@@ -507,7 +507,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
         const WindowPlacementInput input{doorPortal, frame.hostVolume, frame.exteriorEntrance,
-                                         inside, outside, outsideSources, framedCircles};
+                                         inside, outside, insideSources, outsideSources, framedCircles};
         placements = PlaceWindows(input, matchReport, walls, glazingWalls.empty() ? entranceWalls : glazingWalls);
         mappingDirty = false;
     }

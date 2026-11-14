@@ -1,4 +1,4 @@
-// Replay the reviewed Blue Palace and Jorrvaskr placements through the live mapping pipeline.
+// Replay reviewed building placements through the live mapping pipeline.
 #include "TestSupport.h"
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementRules.h"
@@ -42,9 +42,11 @@ struct PlacementCapture
     std::span<const CapturedPane> inside, outside;
     std::span<const FramedWindowCircle> framedCircles;
     std::span<const ExpectedPlacement> expected;
+    std::span<const size_t> excluded{};
 };
 
 #include "fixtures/ReviewedPlacementCaptures.h"
+#include "fixtures/CandlehearthPlacementCapture.h"
 
 struct ReplayPanes
 {
@@ -157,7 +159,8 @@ void CheckSharedSlots(const PlacementCapture& capture, std::span<const Mat4> ren
 }
 
 // Change the exterior world frame and reference identifiers while preserving the scene geometry.
-void RelocateCapture(ReplayPanes& outside, std::span<FramedWindowCircle> frames, const Mat4& transform)
+void RelocateCapture(ReplayPanes& inside, ReplayPanes& outside, std::span<FramedWindowCircle> frames,
+                     const Mat4& transform)
 {
     const auto moveSurface = [&](WindowSurface& pane)
     {
@@ -168,11 +171,14 @@ void RelocateCapture(ReplayPanes& outside, std::span<FramedWindowCircle> frames,
     {
         moveSurface(pane);
     }
-    for (auto& source : outside.sources)
+    for (auto* panes : {&inside, &outside})
     {
-        if (source.owner)
+        for (auto& source : panes->sources)
         {
-            source.owner ^= 0x03000000;
+            if (source.owner)
+            {
+                source.owner ^= 0x03000000;
+            }
         }
     }
     for (auto& frame : frames)
@@ -201,11 +207,11 @@ void CheckCapture(const PlacementCapture& capture)
         {
             Mat4 inverse{};
             Require(Inverse(transform, inverse), "fixture transform is singular");
-            const auto inside = ReadPanes(capture.inside, capture.meshes, reverse);
+            auto inside = ReadPanes(capture.inside, capture.meshes, reverse);
             auto outside = ReadPanes(capture.outside, capture.meshes, reverse);
             std::vector<FramedWindowCircle> frames(capture.framedCircles.begin(),
                                                    capture.framedCircles.end());
-            RelocateCapture(outside, frames, transform);
+            RelocateCapture(inside, outside, frames, transform);
             WindowMatchReport report;
             const HostVolume host{capture.hostVolume.worldToBox * inverse, capture.hostVolume.valid};
             const WindowPlacementInput input{capture.doorPortal * inverse,
@@ -213,9 +219,23 @@ void CheckCapture(const PlacementCapture& capture)
                                              Transform(transform, capture.entrance),
                                              inside.surfaces,
                                              outside.surfaces,
+                                             inside.sources,
                                              outside.sources,
                                              frames};
             const auto placements = PlaceWindows(input, report, {});
+            for (const auto index : capture.excluded)
+            {
+                const auto surface = ReplayIndex(index, inside.surfaces.size(), reverse);
+                Require(!placements[surface].valid &&
+                            placements[surface].method == WindowPlacementMethod::Overlay &&
+                            std::none_of(report.interiorOpenings.begin(), report.interiorOpenings.end(),
+                                         [&](const WindowOpening& opening)
+                                         {
+                                             return std::find(opening.pieces.begin(), opening.pieces.end(),
+                                                              surface) != opening.pieces.end();
+                                         }),
+                        "excluded panel participated in window correspondence");
+            }
             size_t failures = 0;
             std::vector<Mat4> rendered(capture.inside.size());
             for (auto label : capture.expected)
@@ -248,9 +268,10 @@ void CheckCapture(const PlacementCapture& capture)
 
 } // namespace
 
-// Run both reviewed captures.
+// Run the reviewed placement captures.
 int main()
 {
     return test::Run({{"Jorrvaskr reviewed windows", [] { CheckCapture(jorrvaskrCapture); }},
-                      {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }}});
+                      {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }},
+                      {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }}});
 }

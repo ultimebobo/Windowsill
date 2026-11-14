@@ -10,7 +10,7 @@ struct WindowPlacementInput
     HostVolume hostVolume;
     std::optional<Vec3> entrance;
     std::span<const WindowSurface> inside, outside;
-    std::span<const MappingSource> outsideSources;
+    std::span<const MappingSource> insideSources, outsideSources;
     std::span<const FramedWindowCircle> framedCircles;
 };
 

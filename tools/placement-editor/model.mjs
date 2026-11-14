@@ -96,7 +96,7 @@ function describeOpening(members) {
 }
 
 // Use physical membership when the capture exports it and expose individual surfaces in older captures.
-function readOpenings(surfaces, groups, hierarchy) {
+function readOpenings(surfaces, groups, hierarchy, excluded = new Set()) {
   const claimed = new Set();
   const openings = new Map();
   // Add a group only once, including identical duplicate surfaces in old snapshots.
@@ -116,7 +116,7 @@ function readOpenings(surfaces, groups, hierarchy) {
     append(group);
   }
   surfaces.forEach((_, index) => {
-    if (!claimed.has(index)) append([index]);
+    if (!claimed.has(index) && !excluded.has(index)) append([index]);
   });
   const floors = new Map();
   for (const row of hierarchy?.rows ?? []) {
@@ -260,8 +260,10 @@ export async function readCapture(snapshot) {
   const shellCenters = new Map((snapshot.buildingSelection?.shells ?? []).filter(shell => shell.valid)
       .map(shell => [shell.owner, inversePoint(shell.worldToBox, [0, 0, 0])]));
   const hostCenter = snapshot.hostVolume?.valid ? inversePoint(snapshot.hostVolume.worldToBox, [0, 0, 0]) : null;
+  const overlays = new Set(snapshot.placements.flatMap((placement, index) =>
+      placement?.method === 'overlay' && placement.valid === false ? [index] : []));
   const interior = displayWindowFaces(
-      readOpenings(inside, snapshot.interiorOpenings, snapshot.interiorHierarchy),
+      readOpenings(inside, snapshot.interiorOpenings, snapshot.interiorHierarchy, overlays),
       face => roomEntrance && subtract(roomEntrance, face.center));
   const exterior = displayWindowFaces(
       readOpenings(outside, snapshot.exteriorOpenings, snapshot.exteriorHierarchy),

@@ -187,7 +187,10 @@ if(BUILD_TESTING)
   target_include_directories(WindowsillWindowAlignmentTests PRIVATE src)
   target_link_libraries(WindowsillWindowAlignmentTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME individual_window_alignment COMMAND WindowsillWindowAlignmentTests)
-  add_executable(WindowsillReviewedPlacementTests tests/ReviewedPlacementTests.cpp tests/fixtures/ReviewedPlacementCaptures.h)
+  add_executable(WindowsillReviewedPlacementTests
+    tests/ReviewedPlacementTests.cpp
+    tests/fixtures/CandlehearthPlacementCapture.h
+    tests/fixtures/ReviewedPlacementCaptures.h)
   target_include_directories(WindowsillReviewedPlacementTests PRIVATE src)
   target_link_libraries(WindowsillReviewedPlacementTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME reviewed_window_placements COMMAND WindowsillReviewedPlacementTests)

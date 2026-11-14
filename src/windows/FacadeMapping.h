@@ -92,7 +92,8 @@ enum class WindowPlacementMethod
     Projection,
     Stack,
     Corner,
-    Entrance
+    Entrance,
+    Overlay
 };
 struct MappingSource
 {
@@ -130,8 +131,11 @@ struct WindowOpening
     std::vector<size_t> pieces;
 };
 // Group glass pieces that belong to the same physical opening.
-inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> surfaces, float scale = 1)
+inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> surfaces, float scale = 1,
+                                                std::span<const std::uint8_t> ignored = {})
 {
+    const auto usable = [&](size_t index)
+    { return (ignored.size() != surfaces.size() || !ignored[index]) && ValidWindowSurface(surfaces[index]); };
     std::vector<size_t> parents(surfaces.size());
     std::iota(parents.begin(), parents.end(), 0);
     const auto root = [&](size_t i)
@@ -144,7 +148,7 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
     };
     for (size_t i = 0; i < surfaces.size(); ++i)
     {
-        if (!ValidWindowSurface(surfaces[i]))
+        if (!usable(i))
         {
             continue;
         }
@@ -153,7 +157,7 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
         for (size_t j = 0; j < i; ++j)
         {
             const auto& b = surfaces[j];
-            if (!ValidWindowSurface(b) || WindowDot(a.normal, b.normal) < .999f ||
+            if (!usable(j) || WindowDot(a.normal, b.normal) < .999f ||
                 std::abs(WindowDot(a.center - b.center, a.normal)) > 4 * scale)
             {
                 continue;
@@ -174,7 +178,7 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
     std::map<size_t, std::vector<size_t>> groups;
     for (size_t i = 0; i < surfaces.size(); ++i)
     {
-        if (ValidWindowSurface(surfaces[i]))
+        if (usable(i))
         {
             groups[root(i)].push_back(i);
         }
@@ -1524,7 +1528,8 @@ inline std::vector<WindowPlacement>
 AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurface> outside,
              const Mat4& doorPortal, const HostVolume& host = {}, std::optional<Vec3> entrance = {},
              WindowMatchReport* output = nullptr, std::span<const FramedWindowCircle> framedCircles = {},
-             std::span<const std::uint32_t> exteriorOwners = {})
+             std::span<const std::uint32_t> exteriorOwners = {},
+             std::span<const std::uint8_t> ignoredInterior = {})
 {
     std::vector<WindowPlacement> placements(inside.size());
     Mat4 inverse{};
@@ -1534,7 +1539,7 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
         return placements;
     }
     WindowMatchReport report;
-    report.interiorOpenings = WindowOpenings(inside, scale);
+    report.interiorOpenings = WindowOpenings(inside, scale, ignoredInterior);
     report.exteriorOpenings = WindowOpenings(outside);
     auto raw = report.interiorOpenings;
     for (auto& opening : raw)
@@ -2054,7 +2059,11 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
     for (size_t i = 0; i < inside.size(); ++i)
     {
         auto& placement = placements[i];
-        if (!placement.valid && ValidWindowSurface(inside[i]))
+        if (ignoredInterior.size() == inside.size() && ignoredInterior[i])
+        {
+            placement.method = WindowPlacementMethod::Overlay;
+        }
+        else if (!placement.valid && ValidWindowSurface(inside[i]))
         {
             placement.portal = doorPortal;
             placement.valid = placement.estimated = true;

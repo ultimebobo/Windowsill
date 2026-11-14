@@ -153,6 +153,48 @@ float WindowRunCost(std::span<const size_t> sourceRun, std::span<const size_t> t
     return lateral + .45f * std::abs(delta.z) / height + .25f * std::log1p(setback) + .35f * shape +
            .2f * std::abs(std::log(pitchRatio));
 }
+
+// Protect bays already claimed by a complete, ordered row on the same storey.
+std::vector<bool> EstablishedWindowBays(std::span<const WindowSurface> inside,
+                                        std::span<const WindowSurface> outside,
+                                        std::span<const WindowView> views, const WindowMatchReport& report,
+                                        std::span<const WindowPlacement> placements)
+{
+    std::vector<bool> established(outside.size());
+    for (const auto& row : report.interiorRows)
+    {
+        if (row.openings.size() < 2)
+        {
+            continue;
+        }
+        const auto firstPiece = report.interiorOpenings[row.openings.front()].pieces.front();
+        const auto targetRow = static_cast<size_t>(placements[firstPiece].exteriorRow);
+        if (targetRow >= report.exteriorRows.size())
+        {
+            continue;
+        }
+        const auto& target = report.exteriorRows[targetRow];
+        if (row.floor != target.floor || WindowDot(row.normal, target.normal) < .995f ||
+            !std::equal(row.openings.begin(), row.openings.end(), target.openings.begin(),
+                        target.openings.end(),
+                        [&](size_t source, size_t exterior)
+                        {
+                            const auto& a = inside[source];
+                            const auto& b = outside[exterior];
+                            return views[source].target == static_cast<int>(exterior) &&
+                                   WindowShapeDifference(a, b) < .45f && a.height < 1.6f * b.height &&
+                                   b.height < 1.6f * a.height;
+                        }))
+        {
+            continue;
+        }
+        for (const auto bay : target.openings)
+        {
+            established[bay] = true;
+        }
+    }
+    return established;
+}
 } // namespace
 
 // Repair isolated bad fits with distinctive glazing at the projected sill and wall coordinate.
@@ -168,6 +210,7 @@ void RefineProjectedWindowViews(std::span<const WindowSurface> inside, std::span
         size_t source, target;
     };
     auto views = CurrentWindowViews(report, placements);
+    const auto established = EstablishedWindowBays(inside, outside, views, report, placements);
     std::vector<int> claims(outside.size(), -1);
     std::vector<Proposal> proposals;
     for (size_t i = 0; i < views.size(); ++i)
@@ -192,6 +235,10 @@ void RefineProjectedWindowViews(std::span<const WindowSurface> inside, std::span
         size_t selected = outside.size();
         for (size_t j = 0; j < outside.size(); ++j)
         {
+            if (established[j] && view.target != static_cast<int>(j))
+            {
+                continue;
+            }
             const auto& target = outside[j];
             float shape = WindowShapeDifference(source, target);
             for (const auto piece : report.interiorOpenings[i].pieces)
