@@ -7,9 +7,9 @@ Texture2D<float4> Color : register(t0);
 Texture2D<float4> Normals : register(t1);
 Texture2D<float> CandidateMask : register(t2);
 Texture2D<float4> EnvironmentMask : register(t3);
-Texture2D<uint> EnvironmentMaskEvidence : register(t4);
+Texture2D<uint> AtlasEvidence : register(t4);
 RWTexture2D<float> Mask : register(u0);
-RWTexture2D<uint> EnvironmentMaskDecision : register(u1);
+RWTexture2D<uint> AtlasDecision : register(u1);
 SamplerState PointClamp : register(s0);
 cbuffer Options : register(b0)
 {
@@ -48,24 +48,52 @@ groupshared uint BrightCounts[64];
 groupshared uint DarkCounts[64];
 groupshared uint BoundaryCounts[64];
 groupshared uint AlignedCounts[64];
+groupshared uint4 ColorCounts[64];
 
-// A companion is useful only if it has both open and opaque regions and its
-// dark boundaries agree with the current diffuse. Reject stale replacer maps.
+static const uint ReflectionMask = 1;
+static const uint CoolGlass = 2;
+static const uint WarmGlass = 3;
+static const uint AtlasSamplesPerAxis = 64;
+
+// Measure the gold pigment common in warm glass, independently of its fine detail.
+float GoldPigment(float3 color)
+{
+    return min(color.r - color.b, min(color.g - color.b + 6.0 / 255, color.r * 0.25));
+}
+
+// Prefer an aligned reflection mask. Otherwise look for a separated glass and
+// frame palette across the atlas before using color to classify individual texels.
 [numthreads(64, 1, 1)]
-void CheckEnvironmentMask(uint lane : SV_GroupIndex)
+void ClassifyAtlas(uint lane : SV_GroupIndex)
 {
     uint bright = 0;
     uint dark = 0;
     uint boundaries = 0;
     uint aligned = 0;
-    uint width, height, levels;
-    EnvironmentMask.GetDimensions(0, width, height, levels);
+    uint4 colors = 0;
+    uint width = 1;
+    uint height = 1;
+    uint levels;
+    if (HasEnvironmentMask)
+    {
+        EnvironmentMask.GetDimensions(0, width, height, levels);
+    }
     float2 edgeStep = max(1.0 / float2(width, height), 1.0 / 256);
     const float2 directions[4] = {float2(-1, 0), float2(1, 0), float2(0, -1), float2(0, 1)};
     [loop]
-    for (uint row = 0; row < 64; ++row)
+    for (uint row = 0; row < AtlasSamplesPerAxis; ++row)
     {
-        float2 uv = (float2(lane, row) + 0.5) / 64;
+        float2 uv = (float2(lane, row) + 0.5) / AtlasSamplesPerAxis;
+        float3 color = At(uv);
+        float blue = color.b - color.r;
+        colors += uint4(blue >= 5.0 / 255, blue <= -2.0 / 255,
+                        GoldPigment(color) >= 20.0 / 255,
+                        color.r < 64.0 / 255 && max(color.r, max(color.g, color.b)) -
+                                                min(color.r, min(color.g, color.b)) < 20.0 / 255);
+        if (!HasEnvironmentMask)
+        {
+            continue;
+        }
         float intensity = EnvironmentMaskAt(uv);
         dark += intensity < 4.0 / 255;
         if (intensity < 12.0 / 255)
@@ -73,7 +101,7 @@ void CheckEnvironmentMask(uint lane : SV_GroupIndex)
             continue;
         }
         ++bright;
-        float diffuse = Light(At(uv));
+        float diffuse = Light(color);
         [unroll]
         for (uint side = 0; side < 4; ++side)
         {
@@ -89,6 +117,7 @@ void CheckEnvironmentMask(uint lane : SV_GroupIndex)
     DarkCounts[lane] = dark;
     BoundaryCounts[lane] = boundaries;
     AlignedCounts[lane] = aligned;
+    ColorCounts[lane] = colors;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint stride = 32; stride > 0; stride >>= 1)
@@ -99,14 +128,33 @@ void CheckEnvironmentMask(uint lane : SV_GroupIndex)
             DarkCounts[lane] += DarkCounts[lane + stride];
             BoundaryCounts[lane] += BoundaryCounts[lane + stride];
             AlignedCounts[lane] += AlignedCounts[lane + stride];
+            ColorCounts[lane] += ColorCounts[lane + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
     if (lane == 0)
     {
-        EnvironmentMaskDecision[uint2(0, 0)] = BrightCounts[0] >= 64 && DarkCounts[0] >= 64 &&
-                                             BoundaryCounts[0] >= 16 && AlignedCounts[0] * 3 >= BoundaryCounts[0] * 2;
+        bool alignedMask = BrightCounts[0] >= 64 && DarkCounts[0] >= 64 && BoundaryCounts[0] >= 16 &&
+                           AlignedCounts[0] * 3 >= BoundaryCounts[0] * 2;
+        uint4 counts = ColorCounts[0];
+        // Both populations must cover a substantial part of the atlas and
+        // together explain nearly all samples. Mixed palettes use the local detector.
+        const uint sampleCount = AtlasSamplesPerAxis * AtlasSamplesPerAxis;
+        const uint substantial = sampleCount / 6;
+        const uint separated = sampleCount * 9 / 10;
+        bool cool = min(counts.x, counts.y) >= substantial && counts.x + counts.y >= separated;
+        bool warm = min(counts.z, counts.w) >= substantial && counts.z + counts.w >= separated;
+        AtlasDecision[uint2(0, 0)] = alignedMask ? ReflectionMask : cool ? CoolGlass : warm ? WarmGlass : 0;
     }
+}
+
+// Keep the pigment boundary at the diffuse resolution, even on a downsampled mask.
+bool PaletteGlass(uint palette, float2 uv, float2 texel)
+{
+    float2 quarter = texel * 0.25;
+    float3 color = (At(uv - quarter) + At(uv + quarter) + At(uv + float2(quarter.x, -quarter.y)) +
+                    At(uv + float2(-quarter.x, quarter.y))) * 0.25;
+    return palette == CoolGlass ? color.b - color.r >= 2.5 / 255 : GoldPigment(color) >= 14.0 / 255;
 }
 
 // Relative brightness follows shaded glass while retaining the dark lead lines.
@@ -330,11 +378,11 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     {
         return;
     }
-    bool useEnvironmentMask = HasEnvironmentMask && EnvironmentMaskEvidence.Load(int3(0, 0, 0)) != 0;
+    uint atlas = AtlasEvidence.Load(int3(0, 0, 0));
     if (Cleanup)
     {
         float candidate = CandidateMask.Load(int3(id.xy, 0));
-        if (useEnvironmentMask)
+        if (atlas)
         {
             // Remove compression flecks on frame and pinholes in the glass.
             // Keep thin strips connected to a frame or to the atlas boundary.
@@ -351,9 +399,10 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     // Classify pane regions, not individual flecks of diffuse/normal detail.
     // Work at mask resolution so replacers do not change the cleanup footprint.
     float2 texel = 1.0 / float2(w, h);
-    if (useEnvironmentMask)
+    if (atlas)
     {
-        Mask[id.xy] = EnvironmentMaskGlass(uv, texel) ? 1 : 0;
+        bool glass = atlas == ReflectionMask ? EnvironmentMaskGlass(uv, texel) : PaletteGlass(atlas, uv, texel);
+        Mask[id.xy] = glass ? 1 : 0;
         return;
     }
     float3 border = At(float2(0, 0));

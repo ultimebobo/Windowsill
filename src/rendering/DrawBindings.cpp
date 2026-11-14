@@ -115,7 +115,7 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
             const auto hr =
                 MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
                                     pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask,
-                                    pane.apertureEnvironmentMask.Get(), gpu.apertureEnvironmentMaskCS.Get());
+                                    gpu.apertureAtlasCS.Get(), pane.apertureEnvironmentMask.Get());
             if (FAILED(hr))
             {
                 spdlog::warn("Texture aperture generation failed: {} ({:08X})", pane.texture,

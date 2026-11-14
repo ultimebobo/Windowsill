@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {projectRoot} from '../lib/project.mjs';
-import {discoverTextures, readAsset, findCompanion, steamDataFolders} from './assets.mjs';
+import {discoverTextures, readAsset, findCompanion, isAuxiliaryApertureTexture, steamDataFolders} from './assets.mjs';
 import {sections, findProfile, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs';
 
 const execute = promisify(execFile);
@@ -127,6 +127,14 @@ export class EditorService {
   // Reuse a bounded set of previews until scanning or a helper rebuild invalidates them.
   async automatic(id, signal) {
     const current = await this.load(id);
+    if (isAuxiliaryApertureTexture(current.entry.texture)) {
+      signal?.throwIfAborted();
+      // Discovery excludes these textures, so preview zero automatic coverage.
+      const {width, height} = current.preview;
+      const scale = Math.min(1, 1024 / Math.max(width, height));
+      const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
+      return {width : w, height : h, pixels : Buffer.alloc(w * h)};
+    }
     const info = fs.statSync(this.helper), version = `${info.size}:${info.mtimeMs}`;
     const key = `${id}:${version}`, cached = this.automaticPreviews.get(key);
     const mask = cached ?? await textureOperation(this.helper, 'auto', current.diffuse, current.normal, signal,

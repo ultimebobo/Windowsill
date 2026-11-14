@@ -55,7 +55,11 @@ inline WindowSelection SelectWindow(const std::vector<ApertureProfile>& profiles
             return result;
         }
     }
-    result.candidate = matches(include);
+    // A glow card or auxiliary mask can be bound to a diffuse slot on its own
+    // mesh. Keep it out of automatic discovery while honoring authored profiles.
+    const bool auxiliaryTexture = name.ends_with("_g.dds") || name.ends_with("_mask.dds") ||
+                                  name.ends_with("_em.dds") || name.ends_with("_m.dds");
+    result.candidate = !auxiliaryTexture && matches(include);
     return result;
 }
 } // namespace ws

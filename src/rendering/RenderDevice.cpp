@@ -74,7 +74,7 @@ bool RenderDevice::CreateShaders()
                                                   nullptr, shader), entry);
     };
     if (!createApertureShader("MakeMask", &apertureCS) ||
-        !createApertureShader("CheckEnvironmentMask", &apertureEnvironmentMaskCS))
+        !createApertureShader("ClassifyAtlas", &apertureAtlasCS))
     {
         return false;
     }

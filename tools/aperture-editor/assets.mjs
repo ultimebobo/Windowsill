@@ -4,6 +4,12 @@ import path from 'node:path';
 import {BsaArchive} from '../lib/bsa.mjs';
 import {assetPath} from './model.mjs';
 
+// Mirror automatic scene discovery for auxiliary textures used by overlay meshes.
+export function isAuxiliaryApertureTexture(texture) {
+  return /(?:_g|_mask|_em|_m)\.dds$/i.test(texture);
+}
+
+// Enumerate diffuse textures and textures that already have authored profiles.
 export function discoverTextures(roots, known = []) {
   const entries = [], warnings = [], knownNames = new Set(known);
   function add(name, location) {

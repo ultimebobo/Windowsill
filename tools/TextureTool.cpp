@@ -132,11 +132,10 @@ int wmain(int argc, wchar_t** argv)
                 return shader;
             };
             const auto shader = compile("MakeMask");
-            const auto environmentMaskCheck =
-                environmentMask ? compile("CheckEnvironmentMask") : ComPtr<ID3D11ComputeShader>{};
+            const auto atlasClassifier = compile("ClassifyAtlas");
             ComPtr<ID3D11ShaderResourceView> mask;
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
-                                          normal.Get(), false, &mask, environmentMask.Get(), environmentMaskCheck.Get()));
+                                          normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get()));
             ComPtr<ID3D11Resource> resource;
             mask->GetResource(&resource);
             ComPtr<ID3D11Texture2D> texture;

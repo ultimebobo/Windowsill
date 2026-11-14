@@ -204,33 +204,61 @@ test('editor uses the selected variant’s environment mask without requiring a 
        assert.deepEqual((await service.automatic(other.id)).pixels, fallback.pixels);
      });
 
+test('reviewable auxiliary overlays have zero automatic coverage', {skip : !fs.existsSync(defaultHelper)}, async () => {
+  const root = path.join(workspace, 'overlay-textures');
+  const output = path.join(workspace, 'overlay-profiles');
+  const textures = ['textures/custom/window_g.dds', 'textures/custom/window_mask.dds'];
+  for (const texture of textures)
+    writeFixture(root, texture, dds(16, 8, () => [180, 180, 180, 255]));
+  writeFixture(output, 'SKSE/Plugins/Windowsill.apertures', textures.map(texture => `[${texture}]`).join('\n'));
+  const service = new EditorService({sources : [root], output});
+  service.scan();
+  assert.equal(service.entries.length, textures.length);
+  for (const entry of service.entries) {
+    const mask = await service.automatic(entry.id);
+    assert.deepEqual(mask, {width : 16, height : 8, pixels : Buffer.alloc(128)});
+  }
+});
+
 const reviewedLabel = process.env.WINDOWSILL_APERTURE_LABEL;
 const reviewedSource = process.env.WINDOWSILL_APERTURE_SOURCE;
-test('detector reproduces a locally reviewed texture mask', {skip : !reviewedLabel && !reviewedSource}, async () => {
+test('detector reproduces the locally reviewed texture masks', {skip : !reviewedLabel && !reviewedSource}, async () => {
   assert(reviewedLabel && reviewedSource, 'Supply WINDOWSILL_APERTURE_LABEL and WINDOWSILL_APERTURE_SOURCE');
-  const label = JSON.parse(fs.readFileSync(reviewedLabel, 'utf8'));
-  const service = new EditorService({sources : [reviewedSource]});
+  const labelFiles = fs.statSync(reviewedLabel).isDirectory()
+      ? fs.readdirSync(reviewedLabel).filter(name => name.endsWith('.expected.json'))
+            .map(name => path.join(reviewedLabel, name))
+      : [reviewedLabel];
+  const labels = labelFiles.map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
+  assert(labels.length > 0, 'Supply one label file or a directory of labels');
+  // Profile names allow reviewed auxiliary textures to appear in the library.
+  const profileIndex = path.join(workspace, 'reviewed-labels');
+  writeFixture(profileIndex, 'SKSE/Plugins/Windowsill.apertures', labels.map(label => `[${label.texture}]`).join('\n'));
+  const service = new EditorService({sources : [reviewedSource], output : profileIndex});
   service.scan();
-  // Fingerprint the exact variant used to paint the reference.
+  // Fingerprint the exact texture variant used to paint each reference.
   const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-  const entry = service.entries.find(candidate => candidate.texture === label.texture &&
-                                                digest(readAsset(candidate)) === label.diffuseSHA256);
-  assert(entry, 'The source must contain the reviewed diffuse DDS');
-  const assets = await service.load(entry.id);
-  assert(assets.environmentMask, 'The source must contain the environment mask');
-  if (label.normalSHA256)
-    assert.equal(assets.normal && digest(assets.normal), label.normalSHA256);
-  // Older labels called this same environment-mask fingerprint emissionSHA256.
-  const environmentMaskDigest = label.environmentMaskSHA256 ?? label.emissionSHA256;
-  if (environmentMaskDigest)
-    assert.equal(digest(assets.environmentMask), environmentMaskDigest);
+  for (const label of labels) {
+    const entry = service.entries.find(candidate => candidate.texture === label.texture &&
+                                                   digest(readAsset(candidate)) === label.diffuseSHA256);
+    assert(entry, 'The source must contain the reviewed diffuse DDS: ' + label.texture);
+    const assets = await service.load(entry.id);
+    if (label.normalSHA256)
+      assert.equal(assets.normal && digest(assets.normal), label.normalSHA256);
+    // Older labels called this same environment-mask fingerprint emissionSHA256.
+    const environmentMaskDigest = label.environmentMaskSHA256 ?? label.emissionSHA256;
+    if (environmentMaskDigest)
+      assert.equal(assets.environmentMask && digest(assets.environmentMask), environmentMaskDigest);
 
-  const expected = decodeRows(label.rows, label.width, label.height);
-  const {width, height, pixels} = await service.automatic(entry.id);
-  const metrics = compareMasks(expected, label.width, label.height, pixels, width, height);
-  console.log('Reviewed aperture overlap', metrics);
-  assert(metrics.iou >= .97 && metrics.precision >= .98 && metrics.recall >= .98,
-         'The detector should closely match the reviewed glass and opaque regions');
+    const expected = decodeRows(label.rows, label.width, label.height);
+    const {width, height, pixels} = await service.automatic(entry.id);
+    const metrics = compareMasks(expected, label.width, label.height, pixels, width, height);
+    console.log(label.texture, metrics);
+    if (label.rows.length === 0)
+      assert.equal(metrics.falseGlass, 0, 'An opaque overlay must have zero automatic coverage');
+    else
+      assert(metrics.iou >= .97 && metrics.precision >= .98 && metrics.recall >= .98,
+             'The detector should closely match reviewed coverage: ' + label.texture);
+  }
 });
 
 test('local API requires a session token and rejects cross-origin writes and DNS rebinding', async () => {

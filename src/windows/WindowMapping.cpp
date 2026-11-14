@@ -142,8 +142,8 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
                 return false;
             }
             MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), draw.diffuse.Get(),
-                                draw.normal.Get(), draw.diffuseSRGB, &mask, draw.apertureEnvironmentMask.Get(),
-                                gpu.apertureEnvironmentMaskCS.Get());
+                                draw.normal.Get(), draw.diffuseSRGB, &mask, gpu.apertureAtlasCS.Get(),
+                                draw.apertureEnvironmentMask.Get());
         }
         valid = static_cast<bool>(mask);
         if (valid)

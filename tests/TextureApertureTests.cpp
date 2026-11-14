@@ -14,7 +14,7 @@ constexpr unsigned w = 64, h = 32;
 class TextureMaskFixture final : public test::SoftwareDevice
 {
   public:
-    ComPtr<ID3D11ComputeShader> shader, environmentMaskCheck;
+    ComPtr<ID3D11ComputeShader> shader, atlasClassifier;
     // Create the WARP device and compile the shared detector.
     TextureMaskFixture()
     {
@@ -28,9 +28,9 @@ class TextureMaskFixture final : public test::SoftwareDevice
         CheckD3D(
             device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
         CheckD3D(ws::CompileTextureAperture(code.ReleaseAndGetAddressOf(), errors.ReleaseAndGetAddressOf(),
-                                            "CheckEnvironmentMask"));
+                                            "ClassifyAtlas"));
         CheckD3D(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
-                                             &environmentMaskCheck));
+                                             &atlasClassifier));
     }
     // Upload an authored RGBA texture for a synthetic material.
     ComPtr<ID3D11ShaderResourceView> MakeTexture(unsigned w, unsigned h,
@@ -56,7 +56,7 @@ class TextureMaskFixture final : public test::SoftwareDevice
     {
         ComPtr<ID3D11ShaderResourceView> output;
         CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output,
-                                        environmentMask, environmentMaskCheck.Get()));
+                                        atlasClassifier.Get(), environmentMask));
         ComPtr<ID3D11Resource> resource;
         output->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
@@ -716,6 +716,58 @@ void CheckEnvironmentMask(TextureMaskFixture& fixture)
             "A misplaced or uniform companion changed the fallback detector");
 }
 
+// Verify separated glass palettes preserve shadowed glass and crisp opaque dividers.
+void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    for (bool cool : {true, false})
+    {
+        std::vector<std::uint32_t> diffuse(width * height);
+        std::vector<std::uint32_t> normals(width * height);
+        std::vector<std::uint8_t> expected(width * height);
+        for (unsigned y = 0; y < height; ++y)
+        {
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const auto index = y * width + x;
+                // Slanted leading separates two panes and the lower edge is darkly shaded.
+                const int divider = 83 + static_cast<int>(y / 6);
+                const bool glass = x >= 14 && x < 180 && y >= 15 && y < 114 &&
+                                   std::abs(static_cast<int>(x) - divider) > 2;
+                expected[index] = glass ? 255 : 0;
+                const unsigned grain = (x * 17 + y * 13) % 16;
+                const unsigned shade = (height - y) / 2 + grain;
+                const unsigned red = glass ? (cool ? 3 + shade / 2 : 75 + shade) : 38 + grain;
+                const unsigned green = glass ? (cool ? red + 2 : red - 8) : red - 2;
+                const unsigned blue = glass ? (cool ? red + 7 : red - 30) : red - 5;
+                diffuse[index] = 0xff000000 | (blue << 16) | (green << 8) | red;
+                // Frost embossing produces large point slopes throughout the pane.
+                normals[index] = 0xffff0000 | ((98 + (x % 3) * 30) << 8) | (72 + (y % 3) * 48);
+            }
+        }
+        const auto color = fixture.MakeTexture(width, height, diffuse);
+        const auto srgbColor = fixture.MakeTexture(width, height, diffuse, true);
+        const auto normal = fixture.MakeTexture(width, height, normals);
+        const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
+        Require(mask == expected &&
+                    fixture.GenerateMask(srgbColor.Get(), normal.Get(), true) == expected,
+                "The atlas palette lost shaded glass or crossed a dark divider");
+
+        // Feed the generated texels into the same UV filter and splitter used for placement.
+        const std::vector<ws::Vec3> positions{{0, 0, 0}, {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
+                                              {32, 0, 0}, {48, 0, 0}, {48, 0, 32}, {32, 0, 32}};
+        const std::vector<ws::UVPoint> uv{{.2f, .25f}, {.4f, .25f}, {.4f, .75f}, {.2f, .75f},
+                                          {.01f, .25f}, {.05f, .25f}, {.05f, .75f}, {.01f, .75f}};
+        const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+        const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
+        { return mask[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+        const auto surfaces = ws::SplitWindowSurfaces(
+            positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
+        Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
+                "Placement promoted an opaque atlas region to a window");
+    }
+}
+
 // Verify mask dimensions stay bounded while preserving aspect ratio.
 void CheckMaskSize(TextureMaskFixture& fixture)
 {
@@ -761,7 +813,7 @@ void CheckInvalidInput(TextureMaskFixture& fixture)
 {
     ComPtr<ID3D11ShaderResourceView> invalid;
     Require(FAILED(ws::MakeTextureAperture(fixture.device.Get(), fixture.context.Get(), fixture.shader.Get(),
-                                           nullptr, nullptr, false, &invalid)) &&
+                                           nullptr, nullptr, false, &invalid, fixture.atlasClassifier.Get())) &&
                 !invalid,
             "Invalid texture did not preserve the original window");
 }
@@ -785,6 +837,7 @@ int main()
         {"CheckBroadDarkFrames", [&] { CheckBroadDarkFrames(fixture); }},
         {"CheckDirectionalWarmGrain", [&] { CheckDirectionalWarmGrain(fixture); }},
         {"CheckEnvironmentMask", [&] { CheckEnvironmentMask(fixture); }},
+        {"CheckSeparatedGlassPalettes", [&] { CheckSeparatedGlassPalettes(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},
         {"CheckInvalidInput", [&] { CheckInvalidInput(fixture); }},

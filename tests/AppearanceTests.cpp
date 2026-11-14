@@ -461,6 +461,27 @@ void CheckPixelMasks()
     Require(replaced.candidate && UseTextureAperture(profiles, replaced.aperture, 2),
             "An empty authored mask suppressed a different same-name texture");
 }
+
+// Prevent auxiliary textures from forming openings when drawn on their own geometry.
+void CheckAuxiliaryWindowTextures()
+{
+    const std::string digest(64, 'd');
+    std::istringstream text("[textures/testwindow_g.dds]\nDiffuseSHA256=" + digest +
+                            "\nMaskSize=1,1\nMaskRow=0 0,1\n");
+    const auto profiles = ReadApertures(text);
+    for (const auto* texture : {"Data\\Textures\\TestWindow_G.dds", "textures/window_mask.dds",
+                                "textures/window_em.dds", "textures/window_m.dds"})
+    {
+        Require(!SelectWindow(profiles, texture, {}, "", "", {"window"}, {}).candidate,
+                "An unprofiled auxiliary map was treated as a physical window");
+    }
+    const auto authored = SelectWindow(profiles, "textures/testwindow_g.dds", ReadTextureDigest(digest),
+                                       "", "", {"window"}, {});
+    Require(authored.candidate && !UseTextureAperture(profiles, authored.aperture, 1),
+            "Auxiliary discovery exclusions overrode a verified author decision");
+    Require(SelectWindow(profiles, "textures/window.dds", {}, "", "", {"window"}, {}).candidate,
+            "Auxiliary discovery exclusions suppressed ordinary glazing");
+}
 } // namespace
 // Run appearance and authored-mask checks with the shipped profiles.
 int main(int argc, char** argv)
@@ -473,6 +494,7 @@ int main(int argc, char** argv)
                       {"bounded shadow batches", CheckShadowBatches},
                       {"aperture selection", CheckAperturePolicies},
                       {"authored pixel masks", CheckPixelMasks},
+                      {"auxiliary window textures", CheckAuxiliaryWindowTextures},
                       {"portal inverse", CheckPortalInverse},
                       {"shipped window profiles", [&]
                        {

@@ -22,13 +22,12 @@ inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors, const 
 inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* context,
                                    ID3D11ComputeShader* shader, ID3D11ShaderResourceView* diffuse,
                                    ID3D11ShaderResourceView* normal, bool srgb,
-                                   ID3D11ShaderResourceView** output,
-                                   ID3D11ShaderResourceView* environmentMask = nullptr,
-                                   ID3D11ComputeShader* environmentMaskCheck = nullptr)
+                                   ID3D11ShaderResourceView** output, ID3D11ComputeShader* atlasClassifier,
+                                   ID3D11ShaderResourceView* environmentMask = nullptr)
 {
     using Microsoft::WRL::ComPtr;
     *output = nullptr;
-    if (!diffuse || !shader)
+    if (!diffuse || !shader || !atlasClassifier)
     {
         return E_INVALIDARG;
     }
@@ -82,23 +81,19 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
             return hr;
         }
     }
-    const bool hasEnvironmentMask = environmentMask && environmentMaskCheck;
     ComPtr<ID3D11ShaderResourceView> evidence;
     ComPtr<ID3D11UnorderedAccessView> decision;
-    if (hasEnvironmentMask)
+    auto evidenceDesc = desc;
+    evidenceDesc.Width = evidenceDesc.Height = 1;
+    evidenceDesc.Format = DXGI_FORMAT_R32_UINT;
+    ComPtr<ID3D11Texture2D> atlasDecision;
+    if (FAILED(hr = device->CreateTexture2D(&evidenceDesc, nullptr, &atlasDecision)) ||
+        FAILED(hr = device->CreateShaderResourceView(atlasDecision.Get(), nullptr, &evidence)) ||
+        FAILED(hr = device->CreateUnorderedAccessView(atlasDecision.Get(), nullptr, &decision)))
     {
-        auto evidenceDesc = desc;
-        evidenceDesc.Width = evidenceDesc.Height = 1;
-        evidenceDesc.Format = DXGI_FORMAT_R32_UINT;
-        ComPtr<ID3D11Texture2D> texture;
-        if (FAILED(hr = device->CreateTexture2D(&evidenceDesc, nullptr, &texture)) ||
-            FAILED(hr = device->CreateShaderResourceView(texture.Get(), nullptr, &evidence)) ||
-            FAILED(hr = device->CreateUnorderedAccessView(texture.Get(), nullptr, &decision)))
-        {
-            return hr;
-        }
+        return hr;
     }
-    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, hasEnvironmentMask ? 1u : 0u};
+    unsigned options[]{normal ? 1u : 0u, srgb ? 1u : 0u, 0, environmentMask ? 1u : 0u};
     D3D11_BUFFER_DESC cb{};
     cb.ByteWidth = sizeof(options);
     cb.Usage = D3D11_USAGE_DEFAULT;
@@ -124,20 +119,16 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     context->CSSetConstantBuffers(0, 1, &buffer);
     auto* point = sampler.Get();
     context->CSSetSamplers(0, 1, &point);
-    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr,
-                                      hasEnvironmentMask ? environmentMask : nullptr, nullptr};
+    ID3D11ShaderResourceView* inputs[]{diffuse, normal, nullptr, environmentMask, nullptr};
     context->CSSetShaderResources(0, 5, inputs);
-    if (hasEnvironmentMask)
-    {
-        context->CSSetShader(environmentMaskCheck, nullptr, 0);
-        auto* target = decision.Get();
-        context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
-        context->Dispatch(1, 1, 1);
-        target = nullptr;
-        context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
-        inputs[4] = evidence.Get();
-        context->CSSetShaderResources(4, 1, inputs + 4);
-    }
+    context->CSSetShader(atlasClassifier, nullptr, 0);
+    auto* target = decision.Get();
+    context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
+    context->Dispatch(1, 1, 1);
+    target = nullptr;
+    context->CSSetUnorderedAccessViews(1, 1, &target, nullptr);
+    inputs[4] = evidence.Get();
+    context->CSSetShaderResources(4, 1, inputs + 4);
     context->CSSetShader(shader, nullptr, 0);
     for (unsigned stage = 0; stage < masks.size(); ++stage)
     {

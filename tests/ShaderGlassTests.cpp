@@ -363,6 +363,11 @@ void ShaderFixture::CheckProfileMasks()
     ComPtr<ID3D11ComputeShader> autoCS;
     CheckD3D(device->CreateComputeShader(autoCode->GetBufferPointer(), autoCode->GetBufferSize(), nullptr,
                                          &autoCS));
+    ComPtr<ID3D11ComputeShader> atlasClassifier;
+    CheckD3D(CompileTextureAperture(autoCode.ReleaseAndGetAddressOf(), autoErrors.ReleaseAndGetAddressOf(),
+                                   "ClassifyAtlas"));
+    CheckD3D(device->CreateComputeShader(autoCode->GetBufferPointer(), autoCode->GetBufferSize(), nullptr,
+                                        &atlasClassifier));
     std::array<unsigned, 64 * 64> autoPixels{};
     std::array<unsigned, 64 * 64> autoNormals{};
     autoNormals.fill(0xffff8080);
@@ -405,7 +410,7 @@ void ShaderFixture::CheckProfileMasks()
     auto autoNormal = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoNormals.data(), 256);
     ComPtr<ID3D11ShaderResourceView> autoMask;
     CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), autoSource.srv.Get(),
-                                 autoNormal.srv.Get(), false, &autoMask));
+                                 autoNormal.srv.Get(), false, &autoMask, atlasClassifier.Get()));
     auto* autoView = autoMask.Get();
     context->PSSetShaderResources(3, 1, &autoView);
     params.material.z = 1;
@@ -488,7 +493,7 @@ void ShaderFixture::CheckProfileMasks()
     auto frostedNormal = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, autoNormals.data(), 256);
     ComPtr<ID3D11ShaderResourceView> tintedMask;
     CheckD3D(MakeTextureAperture(device.Get(), context.Get(), autoCS.Get(), tintedSource.srv.Get(),
-                                 frostedNormal.srv.Get(), false, &tintedMask));
+                                 frostedNormal.srv.Get(), false, &tintedMask, atlasClassifier.Get()));
     autoView = tintedMask.Get();
     context->PSSetShaderResources(3, 1, &autoView);
     for (const float u : {.125f, .5f, .875f})
