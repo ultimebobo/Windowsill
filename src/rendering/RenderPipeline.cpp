@@ -1,5 +1,6 @@
 // Schedule aperture preparation and the passes that render the exterior through windows.
 #include "rendering/RenderPipeline.h"
+#include "config/SettingsStore.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/PipelineStateGuard.h"
 
@@ -7,12 +8,22 @@ namespace ws
 {
 // Render the captured room and its mapped windows in isolated D3D state.
 void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
-                            RE::NiCamera& camera, double animationTime,
-                            const std::optional<GlassSettings>& glassPreview)
+                            RE::NiCamera& camera, double animationTime)
 {
     if (failed)
     {
         return;
+    }
+    const auto snapshot = live.Read();
+    if (snapshot.current != appliedSettings)
+    {
+        if ((!settings.mappingDiagnostics && snapshot.current->mappingDiagnostics) ||
+            (!settings.diagnostics && snapshot.current->diagnostics))
+        {
+            windowMapping.RequestDiagnostics();
+        }
+        static_cast<LiveSettings&>(settings) = *snapshot.current;
+        appliedSettings = snapshot.current;
     }
     D3D11_RENDER_TARGET_VIEW_DESC colorView{};
     D3D11_SHADER_RESOURCE_VIEW_DESC depthView{};
@@ -57,6 +68,7 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
                      settings.anisotropy);
     }
     if (currentDevice.Get() != gpu.device.Get() ||
+        !gpu.SetAnisotropy(settings.anisotropy) ||
         !gpu.Resize(colorTexture.Width, colorTexture.Height, settings.exteriorSampleScale))
     {
         return;
@@ -68,7 +80,7 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     {
         return;
     }
-    const auto& glass = glassPreview ? *glassPreview : settings.glass;
+    const auto& glass = snapshot.EffectiveGlass();
     FrameState state;
     state.viewport = {0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
     state.colorWidth = SceneViewportExtent(gpu.width, scene.screenWidth, scene.widthRatio);
@@ -103,7 +115,7 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
                                     Distance2(b->pane.center, packet->playerPosition);
                          });
     }
-    if (!shadows.Render(packet, gpu, bindings, settings, state.params, state.viewport,
+    if (!shadows.Render(packet, gpu, bindings, state.params, state.viewport,
                         state.animationElapsed))
     {
         return;
@@ -261,7 +273,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     const bool linearScene = settings.linearSceneColor || colorFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                              colorFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
                              colorFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
-    state.params.quality = {static_cast<float>(settings.debugView), 0, 1 / settings.interiorScale,
+    state.params.quality = {static_cast<float>(settings.debugView), 0, 1 / frame.interiorScale,
                             linearScene ? 1.0f : 0.0f};
     std::array<ID3D11ShaderResourceView*, 4> cloudViews{};
     for (unsigned i = 0; i < 4; ++i)

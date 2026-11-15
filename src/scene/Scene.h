@@ -6,11 +6,13 @@
 
 namespace ws
 {
+class SettingsStore;
+
 class Scene final : public FrameSource
 {
   public:
     // Use the active configuration for scene capture.
-    explicit Scene(const Config& settings) : settings(settings) {}
+    explicit Scene(const Config& settings, const SettingsStore& live) : settings(settings), live(live) {}
     // Return the process-wide scene manager.
     static Scene& Get();
     // Update scene capture on the game thread.
@@ -21,7 +23,11 @@ class Scene final : public FrameSource
     std::shared_ptr<const Frame> GetFrame() override;
 
   private:
-    const Config& settings;
+    Config settings;
+    const SettingsStore& live;
+    std::shared_ptr<const LiveSettings> appliedSettings;
+    // Refresh the game-thread copy and invalidate capture or discovery when needed.
+    void ApplySettings();
     // Stop publishing an interior frame.
     void ClearFrame();
     // Find the captured exterior entrance for this room.

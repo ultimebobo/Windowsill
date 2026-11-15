@@ -6,11 +6,12 @@
 namespace ws
 {
 class RenderPipeline;
+class SettingsStore;
 class Renderer final
 {
   public:
     // Bind configuration and captured frames to the engine-facing renderer.
-    Renderer(const Config& settings, FrameSource& frames);
+    Renderer(const Config& settings, const SettingsStore& live, FrameSource& frames);
     // Release the owned compositor.
     ~Renderer();
     // Access the renderer retained for the life of the game process.

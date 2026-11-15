@@ -41,8 +41,7 @@ bool ShadowPass::Initialize(ID3D11Device* device)
 }
 // Schedule shadow updates and bind the two completed maps for lighting.
 bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice& gpu, DrawBindings& bindings,
-                        const Config& settings, RenderParams& params, const D3D11_VIEWPORT& viewport,
-                        double animationElapsed)
+                        RenderParams& params, const D3D11_VIEWPORT& viewport, double animationElapsed)
 {
     // Build into a spare map over bounded batches. Interpolate the two completed
     // maps every Present; never expose partially drawn shadows.
@@ -56,9 +55,11 @@ bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice
     const auto shadowNow = std::chrono::steady_clock::now();
     const float shadowMix =
         ShadowBlend(std::chrono::duration<float>(shadowNow - shadowPublished).count(), shadowBlendSeconds);
-    const bool sameShadowScene = shadowCell == packet->cell && shadowSnapshot.lock() == packet->exterior;
+    const bool sameShadowScene = shadowCell == packet->cell && shadowSnapshot.lock() == packet->exterior &&
+                                 std::memcmp(&shadowPortal, &packet->portal, sizeof(Mat4)) == 0;
     if (pendingShadowFrame &&
         (pendingShadowFrame->cell != packet->cell || pendingShadowFrame->exterior != packet->exterior ||
+         std::memcmp(&pendingShadowFrame->portal, &packet->portal, sizeof(Mat4)) != 0 ||
          std::abs(std::remainder(pendingShadowFrame->environment.hour - packet->environment.hour, 24.f)) >
              0.25f))
     {
@@ -68,7 +69,7 @@ bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice
         (!sameShadowScene || ShadowLightChanged({shadowLight.x, shadowLight.y, shadowLight.z},
                                                 {normalizedLight.x, normalizedLight.y, normalizedLight.z})))
     {
-        const float radius = settings.captureRadius * settings.interiorScale;
+        const float radius = packet->exterior->captureRadius * packet->interiorScale;
         pendingShadowView = DirectionalShadowView(Transform(packet->portal, packet->exterior->origin),
                                                   normalizedLight, radius, shadowResolution);
         pendingShadowFrame = packet;
@@ -82,12 +83,13 @@ bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice
         RenderPendingBatch(*packet, gpu, bindings, params, viewport, animationElapsed);
     }
     // Preserve the blend source until interpolation has finished.
-    if (pendingShadowFrame && pendingShadowComplete && (!sameShadowScene || shadowMix >= 1))
+    const bool publish = pendingShadowFrame && pendingShadowComplete && (!sameShadowScene || shadowMix >= 1);
+    if (publish)
     {
         PublishCompleted(sameShadowScene, shadowNow);
     }
     params.shadowView = cachedShadowView;
-    params.shadow.x = shadowCell == packet->cell && shadowSnapshot.lock() == packet->exterior ? 1.f : 0.f;
+    params.shadow.x = sameShadowScene || publish ? 1.f : 0.f;
     params.shadow.y = 1.f / shadowResolution;
     params.shadow.z = 0.00004f;
     params.previousShadowView = previousShadowView;
@@ -154,6 +156,7 @@ void ShadowPass::PublishCompleted(bool sameShadowScene, std::chrono::steady_cloc
     shadowLight = pendingShadowLight;
     shadowSnapshot = pendingShadowFrame->exterior;
     shadowCell = pendingShadowFrame->cell;
+    shadowPortal = pendingShadowFrame->portal;
     pendingShadowFrame.reset();
     // Match the interpolation to the generation cadence, evaluated at Present
     // frequency, not at the 10 Hz game-thread environment sampling frequency.

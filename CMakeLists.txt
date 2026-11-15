@@ -72,6 +72,10 @@ add_library(Windowsill SHARED
   src/config/Config.cpp
   src/config/Config.h
   src/config/GlassSettings.h
+  src/config/LiveSettings.h
+  src/config/SettingPresentation.h
+  src/config/SettingsStore.cpp
+  src/config/SettingsStore.h
   src/core/AssetPath.h
   src/core/GameTaskPump.h
   src/core/PCH.h
@@ -105,9 +109,10 @@ add_library(Windowsill SHARED
   src/geometry/ObjectMotion.h
   src/geometry/SurfacePolicy.h
   src/geometry/WaterMaterial.h
-  src/plugin/GlassMenu.cpp
   src/plugin/GlassTuning.cpp
   src/plugin/GlassTuning.h
+  src/plugin/SettingsMenu.cpp
+  src/plugin/SettingsMenuHelp.h
   src/plugin/Plugin.cpp
   src/plugin/Windowsill.h
   src/rendering/D3DHelpers.h
@@ -189,6 +194,10 @@ target_compile_definitions(WindowsillTextureTool PRIVATE WIN32_LEAN_AND_MEAN NOM
 target_link_libraries(WindowsillTextureTool PRIVATE WindowsillShaderSources Microsoft::DirectXTK d3d11 d3dcompiler)
 set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(BUILD_TESTING)
+  add_executable(WindowsillSettingsTests tests/SettingsTests.cpp src/config/SettingsStore.cpp)
+  target_include_directories(WindowsillSettingsTests PRIVATE src)
+  target_compile_definitions(WindowsillSettingsTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  add_test(NAME live_settings_persistence COMMAND WindowsillSettingsTests "${CMAKE_SOURCE_DIR}/config/Windowsill.ini")
   add_executable(WindowsillWindowAlignmentTests tests/WindowAlignmentTests.cpp)
   target_include_directories(WindowsillWindowAlignmentTests PRIVATE src)
   target_link_libraries(WindowsillWindowAlignmentTests PRIVATE WindowsillFacadeRefinement)

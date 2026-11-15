@@ -45,7 +45,8 @@ bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
     {
         return false;
     }
-    return CreateShaders() && CreateConstants() && CreateSamplers(settings) && CreatePipelineStates();
+    return CreateShaders() && CreateConstants() && SetAnisotropy(settings.anisotropy) && CreateFixedSamplers() &&
+           CreatePipelineStates();
 }
 
 // Compile and create the shaders for each rendering and aperture pass.
@@ -147,12 +148,17 @@ bool RenderDevice::CreateConstants()
     return Check(device->CreateBuffer(&cb, nullptr, &skinConstants), "Skin palette constant buffer");
 }
 
-// Create samplers for captured materials, aperture masks, sky, and shadows.
-bool RenderDevice::CreateSamplers(const Config& settings)
+// Build a complete sampler set before replacing the active material samplers.
+bool RenderDevice::SetAnisotropy(unsigned value)
 {
+    if (activeAnisotropy == value)
+    {
+        return true;
+    }
+    decltype(samplers) updated;
     D3D11_SAMPLER_DESC sm{};
     sm.Filter = D3D11_FILTER_ANISOTROPIC;
-    sm.MaxAnisotropy = settings.anisotropy;
+    sm.MaxAnisotropy = value;
     sm.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
     sm.MaxLOD = D3D11_FLOAT32_MAX;
     sm.ComparisonFunc = D3D11_COMPARISON_NEVER;
@@ -160,11 +166,22 @@ bool RenderDevice::CreateSamplers(const Config& settings)
     {
         sm.AddressU = i & 2 ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
         sm.AddressV = i & 1 ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
-        if (!Check(device->CreateSamplerState(&sm, &samplers[i]), "Surface sampler"))
+        if (!Check(device->CreateSamplerState(&sm, &updated[i]), "Surface sampler"))
         {
             return false;
         }
     }
+    samplers = std::move(updated);
+    activeAnisotropy = value;
+    return true;
+}
+
+// Create the samplers for aperture detection, composition, and shadows.
+bool RenderDevice::CreateFixedSamplers()
+{
+    D3D11_SAMPLER_DESC sm{};
+    sm.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    sm.ComparisonFunc = D3D11_COMPARISON_NEVER;
     sm.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sm.MaxAnisotropy = 1;
     sm.MaxLOD = 0;
@@ -273,8 +290,10 @@ bool RenderDevice::CreatePipelineStates()
 // Recreate private targets only when the color allocation changes.
 bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sampleScale)
 {
-    if (colorWidth == width && colorHeight == height && sceneTexture && sceneSRV && sceneRTV && depthDSV &&
-        depthSRV && entrySRV && entryRTV)
+    const unsigned scale = ExteriorSampleScale(colorWidth, colorHeight, sampleScale);
+    if (colorWidth == width && colorHeight == height && sceneWidth == colorWidth * scale &&
+        sceneHeight == colorHeight * scale && sceneTexture && sceneSRV && sceneRTV && depthDSV && depthSRV &&
+        entrySRV && entryRTV)
     {
         return true;
     }
@@ -288,7 +307,6 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     depthTexture.Reset();
     width = colorWidth;
     height = colorHeight;
-    const unsigned scale = ExteriorSampleScale(width, height, sampleScale);
     sceneWidth = width * scale;
     sceneHeight = height * scale;
     D3D11_TEXTURE2D_DESC desc{};

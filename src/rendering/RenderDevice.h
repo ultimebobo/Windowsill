@@ -10,6 +10,8 @@ struct RenderDevice
 {
     // Allocate device-wide shaders, states, and bindings.
     bool Initialize(ID3D11Device* device, const Config& settings);
+    // Replace material samplers when the requested filtering changes.
+    bool SetAnisotropy(unsigned value);
     // Size the private surfaces to the main color allocation.
     bool Resize(unsigned width, unsigned height, unsigned sampleScale);
     // Allocate a sampleable copy of the opaque exterior depth for visible water.
@@ -20,10 +22,11 @@ struct RenderDevice
     bool CreateShaders();
     // Allocate the per-draw constant buffer.
     bool CreateConstants();
-    // Create the material and screen-space samplers.
-    bool CreateSamplers(const Config& settings);
+    // Create the fixed aperture, screen, and shadow samplers.
+    bool CreateFixedSamplers();
     // Create rasterization, depth, and blend states.
     bool CreatePipelineStates();
+    unsigned activeAnisotropy{};
 
   public:
     ComPtr<ID3D11Device> device;

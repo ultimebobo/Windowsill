@@ -22,6 +22,7 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     auto fresh = std::make_shared<Snapshot>();
     fresh->worldspace = world->GetFormID();
     fresh->origin = ToVector(player.GetPosition());
+    fresh->captureRadius = settings.captureRadius;
     fresh->animationTime = AnimationTime();
     if (auto* calendar = RE::Calendar::GetSingleton())
     {

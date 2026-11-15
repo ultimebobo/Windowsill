@@ -49,6 +49,8 @@ class WindowMapping
     explicit WindowMapping(const Config& settings) : settings(settings) {}
     // Release mapped windows and pending staging resources.
     void Reset();
+    // Refresh diagnostic output for a room whose placement is already available.
+    void RequestDiagnostics() { dirty = true; }
     // Advance asynchronous analysis and return the available mapped windows.
     const std::vector<MappedWindow>& Update(const Frame& frame, RenderDevice& gpu, DrawBindings& bindings);
 

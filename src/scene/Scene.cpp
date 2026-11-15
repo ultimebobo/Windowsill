@@ -1,10 +1,12 @@
 // Capture the exterior and publish interior frames from the game thread.
 #include "scene/Scene.h"
+#include "config/SettingsStore.h"
 #include "scene/ExteriorCapture.h"
 #include "environment/EnvironmentSampling.h"
 #include "scene/SceneDiscovery.h"
 #include "scene/SceneTraversal.h"
 #include "core/ProcessLifetime.h"
+#include <numbers>
 
 namespace ws
 {
@@ -12,7 +14,7 @@ namespace ws
 Scene& Scene::Get()
 {
     // Engine and GPU owners may be gone at DLL detach; see ProcessLifetime.h.
-    static auto* instance = new Scene(config);
+    static auto* instance = new Scene(config, GameSettings());
     return *instance;
 }
 // Stop publishing a renderable interior frame.
@@ -52,6 +54,26 @@ void Scene::Status(std::string message)
         lastStatus = std::move(message);
     }
 }
+// Apply one settings snapshot for the entire capture or interior update.
+void Scene::ApplySettings()
+{
+    auto latest = live.Read().current;
+    if (latest == appliedSettings)
+    {
+        return;
+    }
+    if (CaptureInputsChanged(settings, *latest))
+    {
+        lastCapture = {};
+    }
+    if (DiscoveryInputsChanged(settings, *latest))
+    {
+        lastPanes = {};
+    }
+    static_cast<LiveSettings&>(settings) = *latest;
+    appliedSettings = std::move(latest);
+}
+
 // Advance scene capture for the player's current cell.
 void Scene::Tick()
 {
@@ -61,6 +83,7 @@ void Scene::Tick()
     {
         return;
     }
+    ApplySettings();
     AnimationTime();
     auto* player = RE::PlayerCharacter::GetSingleton();
     auto* ui = RE::UI::GetSingleton();
@@ -291,7 +314,9 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
         next->hostVolume = MergeHostVolume(next->hostVolume, shell.volume);
     }
     next->portal = ExteriorToInterior(link.inside, link.insideYaw, link.outside, link.outsideYaw,
-                                      settings.yawCorrection, settings.interiorScale);
+                                      settings.yawCorrectionDegrees * std::numbers::pi_v<float> / 180,
+                                      settings.interiorScale);
+    next->interiorScale = settings.interiorScale;
     auto* calendar = RE::Calendar::GetSingleton();
     const float hour = calendar ? calendar->GetHour() : snapshot->hour;
     next->environment = SampleEnvironment(snapshot.get(), hour, &weatherTransition);

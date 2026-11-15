@@ -68,9 +68,10 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
         }
         break;
     case SKSE::MessagingInterface::kDataLoaded:
-        if (sceneHookInstalled && ws::RegisterGlassConsole())
+        if (sceneHookInstalled)
         {
-            ws::RegisterGlassMenu();
+            ws::RegisterGlassConsole();
+            ws::RegisterSettingsMenu();
         }
         StartScenePump();
         break;

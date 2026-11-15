@@ -1,15 +1,15 @@
-// Select the current room, scene targets, and glass settings for each world frame.
+// Select the current room and scene targets for each world frame.
 #include "rendering/Renderer.h"
 #include "rendering/RenderPipeline.h"
 #include "scene/Scene.h"
 #include "environment/EnvironmentSampling.h"
-#include "plugin/GlassTuning.h"
+#include "config/SettingsStore.h"
 
 namespace ws
 {
 // Bind the engine-facing renderer to its configuration and captured frames.
-Renderer::Renderer(const Config& settings, FrameSource& frames)
-    : frames(frames), pipeline(std::make_unique<RenderPipeline>(settings))
+Renderer::Renderer(const Config& settings, const SettingsStore& live, FrameSource& frames)
+    : frames(frames), pipeline(std::make_unique<RenderPipeline>(settings, live))
 {
 }
 // Release the owned pipeline where normal destruction is safe.
@@ -19,10 +19,10 @@ Renderer::~Renderer() = default;
 Renderer& Renderer::Get()
 {
     // Engine and GPU owners may be gone at DLL detach; see ProcessLifetime.h.
-    static auto* instance = new Renderer(config, Scene::Get());
+    static auto* instance = new Renderer(config, GameSettings(), Scene::Get());
     return *instance;
 }
-// Validate the current scene and pass a consistent glass preview to the pipeline.
+// Validate the current scene and pass active render targets to the pipeline.
 void Renderer::Render()
 {
     if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
@@ -63,8 +63,6 @@ void Renderer::Render()
     {
         return;
     }
-    const auto preview = ReadGlassPreview();
-    const auto glass = preview && !preview->compareWithIni ? std::optional{preview->values} : std::nullopt;
     const auto& resolution = graphics->GetRuntimeData();
     const SceneView scene{gameColor,
                           gameDepth,
@@ -74,6 +72,6 @@ void Renderer::Render()
                           resolution.dynamicResolutionHeightRatio,
                           graphics->projectionPosScaleX,
                           graphics->projectionPosScaleY};
-    pipeline->Render(scene, packet, *camera, animationTime, glass);
+    pipeline->Render(scene, packet, *camera, animationTime);
 }
 } // namespace ws

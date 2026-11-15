@@ -516,7 +516,29 @@ void CheckContextRestoration(RenderDevice& gpu)
     }
     gpu.context->ClearState();
 }
-// Exercise shadow scheduling across retained captures.
+// Check that GPU objects follow edits even when the game's color size stays the same.
+void CheckLiveRenderResources(RenderDevice& gpu, const Config& settings)
+{
+    Require(gpu.Resize(64, 48, 1) && gpu.sceneWidth == 64 && gpu.sceneHeight == 48,
+            "native sample mode did not use the color allocation size");
+    Require(gpu.Resize(64, 48, 2) && gpu.sceneWidth == 128 && gpu.sceneHeight == 96,
+            "sample mode edit did not resize the existing exterior targets");
+    Require(gpu.Resize(64, 48, 1) && gpu.sceneWidth == 64 && gpu.sceneHeight == 48,
+            "returning to native mode did not resize the targets again");
+
+    const auto previousApertureSampler = gpu.apertureSamplers.front();
+    Require(gpu.SetAnisotropy(4), "could not update material filtering");
+    for (const auto& sampler : gpu.samplers)
+    {
+        D3D11_SAMPLER_DESC desc{};
+        sampler->GetDesc(&desc);
+        Require(desc.MaxAnisotropy == 4, "a material sampler did not receive the filtering change");
+    }
+    Require(previousApertureSampler == gpu.apertureSamplers.front(), "material filtering changed aperture sampling");
+    Require(gpu.SetAnisotropy(settings.anisotropy), "could not restore material filtering");
+}
+
+// Exercise shadow scheduling across retained captures and live portal calibration.
 void CheckShadows(RenderDevice& gpu, const Config& settings)
 {
     ShadowPass shadows;
@@ -529,7 +551,7 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
     params.view = Mat4::Identity();
     params.lightDirection = {0, 0, -1, 0};
     const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
-    Require(shadows.Render(packet, gpu, bindings, settings, params, viewport, 0), "shadow update failed");
+    Require(shadows.Render(packet, gpu, bindings, params, viewport, 0), "shadow update failed");
     Require(params.shadow.x == 1 && params.shadowTransition.x == 1,
             "first completed generation was not published without interpolation");
     Require(params.view.m[0][0] == 1 && params.view.m[2][3] == 0,
@@ -537,8 +559,16 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
     ComPtr<ID3D11ShaderResourceView> published;
     gpu.context->PSGetShaderResources(12, 1, &published);
     Require(published != nullptr, "completed shadow map was not exposed to the color pass");
+    auto calibrated = std::make_shared<Frame>(*packet);
+    calibrated->portal.m[0][3] = 500;
+    calibrated->interiorScale = 2;
+    const auto beforeCalibration = params.shadowView;
+    Require(shadows.Render(calibrated, gpu, bindings, params, viewport, 0), "portal edit shadow update failed");
+    Require(params.shadow.x == 1 && params.shadowTransition.x == 1 &&
+                std::memcmp(&beforeCalibration, &params.shadowView, sizeof(Mat4)) != 0,
+            "a live portal edit reused shadows from the old transform");
     packet->cell = 2;
-    Require(shadows.Render(packet, gpu, bindings, settings, params, viewport, 0), "scene switch failed");
+    Require(shadows.Render(packet, gpu, bindings, params, viewport, 0), "scene switch failed");
     Require(params.shadow.x == 1 && params.shadowTransition.x == 1,
             "scene switch interpolated against another cell's shadows");
     gpu.context->ClearState();
@@ -1269,6 +1299,7 @@ int main()
         ws::RenderDevice gpu;
         Require(gpu.Initialize(device.Get(), settings), "production GPU initialization failed");
         return test::Run({
+            {"live sampling and material filtering", [&] { CheckLiveRenderResources(gpu, settings); }},
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},

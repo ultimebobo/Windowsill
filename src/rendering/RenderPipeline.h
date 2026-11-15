@@ -6,6 +6,8 @@
 
 namespace ws
 {
+class SettingsStore;
+
 struct SceneView
 {
     ID3D11RenderTargetView* color;
@@ -18,9 +20,9 @@ struct SceneView
 class RenderPipeline final
 {
   public:
-    // Bind the pipeline to the startup configuration.
-    explicit RenderPipeline(const Config& settings)
-        : settings(settings), bindings(gpu, settings), windowMapping(settings)
+    // Bind render components to a render-thread copy of the configuration.
+    RenderPipeline(const Config& initial, const SettingsStore& live)
+        : settings(initial), live(live), bindings(gpu, settings), windowMapping(settings)
     {
     }
     // Drop cached aperture, shadow, and mapping work for the previous room.
@@ -32,8 +34,7 @@ class RenderPipeline final
     }
     // Render the retained scenery through the room's visible glass.
     void Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
-                double animationTime,
-                const std::optional<GlassSettings>& glassPreview);
+                double animationTime);
 
   private:
     struct FrameState
@@ -69,7 +70,9 @@ class RenderPipeline final
     void CompositeGlass(FrameState& state, const SceneView& scene);
     // Report per-room rendering statistics.
     void LogFrame(const FrameState& state, const Frame& frame, const RE::NiCamera& camera);
-    const Config& settings;
+    Config settings;
+    const SettingsStore& live;
+    std::shared_ptr<const LiveSettings> appliedSettings;
     RenderDevice gpu;
     DrawBindings bindings;
     ShadowPass shadows;

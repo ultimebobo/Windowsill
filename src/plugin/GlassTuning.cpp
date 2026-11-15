@@ -1,6 +1,7 @@
 // Register Skyrim console controls and publish validated glass values to rendering.
 #include "plugin/GlassTuning.h"
-#include "config/Config.h"
+#include "config/SettingsStore.h"
+#include "core/PCH.h"
 #include "core/ProcessLifetime.h"
 
 namespace ws
@@ -12,8 +13,6 @@ struct GlassTuningState
     // The engine settings are accessed only on the game thread.
     std::array<RE::Setting*, glassSettings.size()> controls{};
     RE::Setting* comparison{};
-    std::mutex previewMutex;
-    std::optional<GlassPreview> preview;
 };
 constexpr auto comparisonKey = "iWindowsillGlassCompare";
 } // namespace
@@ -47,10 +46,11 @@ bool RegisterGlassConsole()
         spdlog::warn("Windowsill glass controls unavailable: {} already registered", comparisonKey);
         return false;
     }
+    const auto configured = GameSettings().Read();
     for (std::size_t index = 0; index < names.size(); ++index)
     {
         const auto& setting = glassSettings[index];
-        state.controls[index] = new RE::Setting(names[index], config.glass.*setting.value);
+        state.controls[index] = new RE::Setting(names[index], configured.current->glass.*setting.value);
         collection->InsertSetting(state.controls[index]);
     }
     state.comparison = new RE::Setting(comparisonKey, std::int32_t{0});
@@ -68,55 +68,74 @@ void RefreshGlassPreview()
     {
         return;
     }
-    GlassPreview preview;
-    preview.compareWithIni = state.comparison->GetInteger() != 0;
+    auto& store = GameSettings();
+    const auto snapshot = store.Read();
+    auto glass = snapshot.current->glass;
     for (std::size_t index = 0; index < glassSettings.size(); ++index)
     {
         const auto& setting = glassSettings[index];
         auto* control = state.controls[index];
         const float input = control->GetFloat();
         const float value = std::isfinite(input) ? std::clamp(input, setting.minimum, setting.maximum)
-                                                : config.glass.*setting.value;
+                                                : snapshot.saved->glass.*setting.value;
         if (value != input)
         {
             control->SetFloat(value);
         }
-        preview.values.*setting.value = value;
+        glass.*setting.value = value;
     }
-    const std::scoped_lock lock(state.previewMutex);
-    state.preview = preview;
-}
-
-// Read the whole preview without touching Skyrim's settings from the render thread.
-std::optional<GlassPreview> ReadGlassPreview()
-{
-    auto& state = ProcessLifetime<GlassTuningState>();
-    const std::scoped_lock lock(state.previewMutex);
-    return state.preview;
+    const bool compare = state.comparison->GetInteger() != 0;
+    if (glass != snapshot.current->glass || compare != snapshot.compareGlass)
+    {
+        auto edited = *snapshot.current;
+        edited.glass = glass;
+        store.Publish(std::move(edited), compare);
+    }
 }
 
 // Apply one slider edit and publish it immediately for the next render.
 void SetGlassValue(std::size_t index, float value)
 {
-    ProcessLifetime<GlassTuningState>().controls[index]->SetFloat(value);
-    RefreshGlassPreview();
+    auto& store = GameSettings();
+    const auto snapshot = store.Read();
+    const auto& setting = glassSettings[index];
+    auto edited = *snapshot.current;
+    auto& current = edited.glass.*setting.value;
+    current = std::isfinite(value) ? std::clamp(value, setting.minimum, setting.maximum) : current;
+    if (auto* control = ProcessLifetime<GlassTuningState>().controls[index])
+    {
+        control->SetFloat(current);
+    }
+    store.Publish(std::move(edited), snapshot.compareGlass);
 }
 
-// Switch between the INI baseline and the session edits.
+// Switch between the saved baseline and the session edits.
 void CompareGlassWithIni(bool enabled)
 {
-    ProcessLifetime<GlassTuningState>().comparison->SetInteger(enabled ? 1 : 0);
-    RefreshGlassPreview();
+    if (auto* control = ProcessLifetime<GlassTuningState>().comparison)
+    {
+        control->SetInteger(enabled ? 1 : 0);
+    }
+    auto& store = GameSettings();
+    store.Publish(*store.Read().current, enabled);
 }
 
-// Copy all startup values back into the session controls.
+// Copy all saved glass values back into the session controls.
 void ResetGlassPreview()
 {
     auto& state = ProcessLifetime<GlassTuningState>();
-    for (std::size_t index = 0; index < glassSettings.size(); ++index)
+    auto& store = GameSettings();
+    const auto snapshot = store.Read();
+    if (state.comparison)
     {
-        state.controls[index]->SetFloat(config.glass.*glassSettings[index].value);
+        for (std::size_t index = 0; index < state.controls.size(); ++index)
+        {
+            state.controls[index]->SetFloat(snapshot.saved->glass.*glassSettings[index].value);
+        }
+        state.comparison->SetInteger(0);
     }
-    CompareGlassWithIni(false);
+    auto edited = *snapshot.current;
+    edited.glass = snapshot.saved->glass;
+    store.Publish(std::move(edited), false);
 }
 } // namespace ws

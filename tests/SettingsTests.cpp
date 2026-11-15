@@ -1,0 +1,272 @@
+// Verify menu presentation, the production settings store, and configuration change policies.
+#include "TestSupport.h"
+#include "config/SettingsStore.h"
+#include "plugin/SettingsMenuHelp.h"
+#include <Windows.h>
+#include <fstream>
+#include <map>
+#include <set>
+
+namespace
+{
+using namespace ws;
+using test::Require;
+
+struct SettingsFiles
+{
+    std::filesystem::path directory;
+    std::filesystem::path base;
+    std::filesystem::path user;
+
+    // Give this test case its own INI paths, isolated from the game installation.
+    explicit SettingsFiles(std::string_view name)
+        : directory(std::filesystem::temp_directory_path() /
+                    ("WindowsillSettingsTest-" + std::to_string(GetCurrentProcessId()) + "-" + std::string(name))),
+          base(directory / "Windowsill.ini"), user(directory / "Windowsill.user.ini")
+    {
+        Require(std::filesystem::create_directory(directory), "could not create INI fixture directory");
+    }
+
+    // Remove the test's files and empty directory even when an assertion fails.
+    ~SettingsFiles()
+    {
+        std::error_code error;
+        std::filesystem::remove(base, error);
+        std::filesystem::remove(user, error);
+        std::filesystem::remove(directory, error);
+    }
+};
+
+// List the shipped keys and verify each runtime property has exactly one menu descriptor.
+void CheckMenuCoverage(const std::filesystem::path& ini)
+{
+    std::ifstream file(ini);
+    Require(static_cast<bool>(file), "could not open the shipped INI");
+    std::set<std::string> shipped;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        const auto equals = line.find('=');
+        if (!line.empty() && line.front() != ';' && equals != std::string::npos)
+        {
+            shipped.insert(line.substr(0, equals));
+        }
+    }
+    Require(shipped.erase("Enabled") == 1, "the plugin's startup gate was missing");
+    const auto check = [&](const auto& settings)
+    {
+        for (const auto& setting : settings)
+        {
+            Require(shipped.erase(setting.key) == 1, setting.key);
+            Require(setting.presentation.tooltip && *setting.presentation.tooltip,
+                    "an INI setting was missing its menu tooltip");
+        }
+    };
+    check(floatSettings);
+    check(integerSettings);
+    check(booleanSettings);
+    check(textureSettings);
+    check(glassSettings);
+    Require(shipped.empty(), "a live INI property was missing from the menu");
+}
+
+// Verify the unit-bearing formats and attach inline guidance only to its relevant controls.
+void CheckMenuPresentation()
+{
+    std::map<std::string_view, std::string_view> units{
+        {"PaneRange", " units"}, {"CaptureRadius", " units"}, {"DoorRadius", " units"},
+        {"CaptureSeconds", " s"}, {"YawCorrectionDegrees", " deg"}, {"MaxRetainedMiB", " MiB"},
+        {"GlassDistortionPixels", " px"}, {"MaxDraws", " draws"}, {"MaxPanes", " panes"},
+        {"Anisotropy", "x"}, {"Brightness", "x"}, {"InteriorScale", "x"},
+    };
+    std::set<std::string_view> hinted{
+        "ExteriorSampleScale", "CaptureSeconds", "AutoApertures", "IncludeTextures", "DebugView",
+    };
+    const auto check = [&](const auto& settings)
+    {
+        for (const auto& setting : settings)
+        {
+            const auto unit = units.find(setting.key);
+            if (unit != units.end())
+            {
+                Require(setting.presentation.format &&
+                            std::string_view(setting.presentation.format).ends_with(unit->second),
+                        setting.key);
+                units.erase(unit);
+            }
+            if (setting.presentation.hint)
+            {
+                Require(hinted.erase(setting.key) == 1, "inline guidance belongs to a different control");
+            }
+        }
+    };
+    check(floatSettings);
+    check(integerSettings);
+    check(booleanSettings);
+    check(textureSettings);
+    check(glassSettings);
+    Require(units.empty() && hinted.empty(), "a control was missing its units or inline guidance");
+}
+
+// Exercise the production widget order with and without a visible tooltip.
+void CheckMenuHelpOrder()
+{
+    static std::vector<std::string_view> events;
+    static bool hovered;
+    const SettingsMenuHelp help{
+        [](const char* text, const char*) { events.emplace_back(text); },
+        [] { events.emplace_back("hover check"); return hovered; },
+        [] { events.emplace_back("end tooltip"); },
+    };
+    const SettingPresentation presentation{"tooltip", nullptr, "inline hint"};
+    const auto draw = [] { events.emplace_back("control"); return true; };
+
+    events.clear();
+    hovered = true;
+    Require(help.Draw(presentation, draw), "drawing help swallowed a control edit");
+    Require(events == std::vector<std::string_view>{"inline hint", "control", "hover check", "tooltip", "end tooltip"},
+            "guidance was not drawn next to and attached to its control");
+
+    events.clear();
+    hovered = false;
+    help.Draw(presentation, draw);
+    Require(events == std::vector<std::string_view>{"inline hint", "control", "hover check"},
+            "a tooltip appeared without a hover");
+
+    events.clear();
+    auto partialApi = help;
+    partialApi.endTooltip = nullptr;
+    partialApi.Draw(presentation, draw);
+    Require(events == std::vector<std::string_view>{"inline hint", "control"},
+            "an incomplete tooltip API interfered with the control");
+}
+
+// Exercise the same typed values and save/load path used by the menu and runtime.
+void CheckRoundTrip()
+{
+    const SettingsFiles files("roundtrip");
+    {
+        std::ofstream ini(files.base);
+        ini << "; user configuration\n[Windowsill]\nEnabled=0\nGlassTint=0.42\n"
+               "IncludeTextures= Window, Glass ,\nExcludeTextures=\nPaneRange=999999\n"
+               "LinearSceneColor=0.25\nBrightness=nan\n[Other]\nKeep=1\n";
+    }
+    SettingsStore store;
+    store.Load(files.base);
+    const auto initial = store.Read();
+    Require(initial.current == initial.saved && !initial.compareGlass, "initial menu state differed from startup");
+    Require(initial.current->paneRange == 20000 && initial.current->brightness == 1 &&
+                initial.current->linearSceneColor && initial.current->glass.tint == 0.42f,
+            "base INI values were not loaded and validated");
+    Require(initial.current->include == TextureTerms{"window", "glass"} && initial.current->exclude.empty(),
+            "texture terms were not normalized or a blank list was lost");
+
+    auto edited = *initial.current;
+    for (const auto& setting : floatSettings)
+    {
+        auto& value = edited.*setting.member;
+        const float chosen = value == setting.minimum ? setting.maximum : setting.minimum;
+        value = NormalizeSetting(setting, chosen, value);
+    }
+    for (const auto& setting : integerSettings)
+    {
+        auto& value = edited.*setting.member;
+        const float chosen = value == setting.minimum ? setting.maximum : setting.minimum;
+        value = NormalizeSetting(setting, chosen, value);
+    }
+    for (const auto& setting : booleanSettings)
+    {
+        auto& value = edited.*setting.member;
+        value = !value;
+    }
+    for (const auto& setting : glassSettings)
+    {
+        edited.glass.*setting.value = setting.minimum;
+    }
+    edited.include.clear();
+    edited.exclude = ParseTextureTerms(" FxWindow, verri\xC3\xA8" "re ");
+    edited.depthTolerance = 0.00012345678f;
+    store.Publish(edited, true);
+    const auto preview = store.Read();
+    Require(preview.EffectiveGlass() == initial.saved->glass && *preview.current == edited,
+            "comparison did not keep the original view while retaining edits");
+    Require(initial.current->paneRange == 20000 && !std::filesystem::exists(files.user),
+            "a live edit modified the previous snapshot or wrote to disk before Save");
+
+    Require(store.Save(), "save failed");
+    Require(store.Read().EffectiveGlass() == edited.glass &&
+                store.Read().saveStatus == SettingsSaveStatus::Saved,
+            "the saved glass baseline or status did not advance");
+    SettingsStore restarted;
+    restarted.Load(files.base);
+    const auto reloaded = restarted.Read();
+    Require(*reloaded.current == edited && reloaded.current == reloaded.saved && !reloaded.compareGlass,
+            "saved controls did not round-trip or the session comparison survived restart");
+    std::ifstream base(files.base);
+    const std::string content((std::istreambuf_iterator<char>(base)), {});
+    Require(content.find("; user configuration") != std::string::npos &&
+                content.find("Enabled=0") != std::string::npos && content.find("Keep=1") != std::string::npos,
+            "saving rewrote the base INI");
+}
+
+// Verify edits remain active after a save failure and can be saved on retry.
+void CheckFailedSave()
+{
+    const SettingsFiles files("failure");
+    SettingsStore store;
+    store.Load(files.base);
+    auto edited = *store.Read().current;
+    edited.debugView = 3;
+    store.Publish(edited, false);
+    Require(std::filesystem::create_directory(files.user), "could not block the destination file");
+    Require(!store.Save(), "an unwritable path was reported as saved");
+    const auto failed = store.Read();
+    Require(failed.current->debugView == 3 && failed.saved->debugView == 0 &&
+                failed.saveStatus == SettingsSaveStatus::Failed,
+            "a failed save discarded edits, changed the baseline, or hid its status");
+    Require(std::filesystem::remove(files.user) && store.Save(), "saving the live edit on retry failed");
+    SettingsStore restarted;
+    restarted.Load(files.base);
+    Require(restarted.Read().current->debugView == 3, "retry did not persist the pending edit");
+    restarted.Publish(LiveSettings{}, false);
+    Require(restarted.Save(), "could not remove the override by returning to the base value");
+    store.Load(files.base);
+    Require(store.Read().current->debugView == 0, "a replaced override file retained the old value");
+}
+
+// Cover the production comparisons that schedule new capture and pane discovery.
+void CheckCaptureChanges()
+{
+    const LiveSettings previous;
+    auto updated = previous;
+    updated.brightness = 1.5f;
+    Require(!CaptureInputsChanged(previous, updated) && !DiscoveryInputsChanged(previous, updated),
+            "an appearance edit invalidated captured scenery");
+    updated.maxRetainedMiB = 512;
+    Require(CaptureInputsChanged(previous, updated) && !DiscoveryInputsChanged(previous, updated),
+            "a retention edit did not target the next outdoor capture");
+    updated = previous;
+    updated.exclude = {"decorative"};
+    Require(CaptureInputsChanged(previous, updated) && DiscoveryInputsChanged(previous, updated),
+            "a window filter edit did not refresh both sides of window discovery");
+    updated = previous;
+    updated.legacyTextureMask = true;
+    Require(!CaptureInputsChanged(previous, updated) && DiscoveryInputsChanged(previous, updated),
+            "a legacy mask toggle did not refresh the interior panes");
+}
+} // namespace
+
+// Run the settings regressions independently of Skyrim and its menu framework.
+int main(int argc, char** argv)
+{
+    if (argc != 2)
+    {
+        return 1;
+    }
+    return test::Run({{"menu coverage", [&] { CheckMenuCoverage(argv[1]); }},
+                      {"menu units and inline guidance", CheckMenuPresentation},
+                      {"per-control tooltip order and fallback", CheckMenuHelpOrder},
+                      {"live edits and restart persistence", CheckRoundTrip},
+                      {"save error and retry", CheckFailedSave},
+                      {"live capture and discovery changes", CheckCaptureChanges}});
+}

@@ -53,7 +53,7 @@ Starting directly indoors provides no exterior snapshot until you go outside and
 
 ## Configuration
 
-Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim to set your startup values. The [shipped configuration](config/Windowsill.ini) documents all settings.
+`SKSE/Plugins/Windowsill.ini` supplies startup values. Changing `Enabled` requires restarting Skyrim. The [shipped configuration](config/Windowsill.ini) documents all settings.
 
 | Settings | Purpose |
 | --- | --- |
@@ -68,13 +68,21 @@ Edit `SKSE/Plugins/Windowsill.ini` and restart Skyrim to set your startup values
 | `LinearSceneColor` | Set to `1` if your lighting mod stores linear RGB in Skyrim's main scene buffer |
 | `IncludeTextures`, `ExcludeTextures` | Filter candidate window materials |
 | `AutoApertures` | `1`: detect unprofiled windows; `2`: also regenerate general profiles from textures; `0`: profiles only |
+| `LegacyTextureMask`, `LeadCutoff` | Enable and tune the legacy brightness-based mask when auto apertures are off |
 | `YawCorrectionDegrees`, `InteriorScale` | Calibrate entrance orientation and fallback scale; paired apertures set their own scale |
+| `DepthTolerance` | Adjust the depth comparison used when composing glass |
 | `MappingDiagnostics` | Save numeric correspondence snapshots beside the SKSE log (default enabled) |
 | `Diagnostics`, `DebugView` | Inspect materials and rendering |
 
-### Compare glass settings in game
+### Change settings in game
 
-Face a working Windowsill window. With a compatible SKSE Menu Framework loaded, open its Mod Control Panel and choose **Windowsill → Glass**. Adjust the seven sliders and use **Compare with INI** to switch between your edits and the values loaded at startup. **Reset to INI values** discards the edits. Close the panel to see the result, or use **Options → Resume Game** if your framework version offers it. [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352)
+With a compatible framework loaded, open its Mod Control Panel and select **Windowsill**. The **Glass**, **Rendering**, **Capture**, **Discovery**, and **Diagnostics** pages apply edits during play. Close the panel to see the result, or use **Options → Resume Game** if your framework version offers it. Capture limits and exterior discovery take effect on the next outdoor capture. Press Enter to apply a comma-separated texture filter. [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352)
+
+Hover over a control for details. Sliders show units where applicable, and numeric mode options appear directly above their sliders.
+
+Select **Save settings** on any Windowsill page to save all pending edits. Skyrim reads `SKSE/Plugins/Windowsill.user.ini` over `Windowsill.ini` on startup. To change an overridden value outside the game, edit or remove its entry in `Windowsill.user.ini` before launching Skyrim.
+
+On the **Glass** page, **Compare with saved glass values** switches the rendered appearance between your edits and the last saved values. **Reset to saved glass values** discards the pending glass edits.
 
 Skyrim's console also supports all seven controls. Use `setgs fWindowsillGlassOpacity 0.7`, then close the console to see the new appearance. Use `getgs fWindowsillGlassOpacity` to read the edited value.
 
@@ -88,7 +96,7 @@ Skyrim's console also supports all seven controls. Use `setgs fWindowsillGlassOp
 | `GlassNormalStrength` | `fWindowsillGlassNormalStrength` | 0–1 |
 | `GlassDistortionPixels` | `fWindowsillGlassDistortionPixels` | 0–3 |
 
-Run `setgs iWindowsillGlassCompare 1` to see the startup INI values and `setgs iWindowsillGlassCompare 0` to see your edits again. Preview edits last for the current Skyrim session. Copy values you want to keep into `Windowsill.ini`.
+Run `setgs iWindowsillGlassCompare 1` to see the saved glass values and `setgs iWindowsillGlassCompare 0` to see your edits again. Use **Save settings** to keep console edits after restarting Skyrim.
 
 Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays unchanged, check the `Window alignment` matched/interior/exterior counts and shell ID, texture discovery filters, aperture diagnostics, missing exterior capture or weather data, and shader initialization errors. `DebugView` selects normal rendering (`0`), aperture coverage (`1`), transformed UVs (`2`), or the exterior before glass shading (`3`).
 

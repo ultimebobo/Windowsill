@@ -71,6 +71,7 @@ struct Snapshot
     std::vector<Shell> shells;
     RE::FormID worldspace{};
     Vec3 origin;
+    float captureRadius{30000};
     float hour{12};
     Environment environment;
     std::uint64_t retainedBytes{};
@@ -90,6 +91,7 @@ struct Frame
     std::vector<Draw> panes;
     Vec3 playerPosition{};
     Mat4 portal{Mat4::Identity()};
+    float interiorScale{1};
     RE::FormID cell{};
     HostVolume hostVolume;
     RE::FormID host{};
