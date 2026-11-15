@@ -44,8 +44,8 @@ The plugin enforces the runtime allowlist in [Plugin.cpp](src/plugin/Plugin.cpp)
 
 ## Installation
 
-1. Install a packaged Windowsill mod archive with Mod Organizer 2 or another mod manager. A GitHub source download is not an installable mod archive.
-2. Enable the mod and `Windowsill.esp`. Ensure `Windowsill.dll` and `Windowsill.ini` are installed under `SKSE/Plugins`. The optional `Windowsill.apertures` supplies precise overrides for known layouts.
+1. Drag the `Windowsill-<version>.zip` release into Mod Organizer 2's mod list.
+2. Enable the mod and `Windowsill.esp`. MO2 installs the DLL, settings, and aperture profiles under `SKSE/Plugins`.
 3. Launch Skyrim through SKSE.
 4. Start outdoors, approach a building's entrance, wait at least two seconds for capture, and enter normally.
 
@@ -200,7 +200,18 @@ ctest --test-dir build -C Release --output-on-failure
 
 The DLL and release debug symbols are written to `build/bin/Release`. Keep the matching PDB when investigating a crash. Tests cover plugin resource lifetime, environment interpolation, aperture parsing and rasterization, geometry selection, scheduling, portal mapping, and software-rendered Direct3D shader behavior.
 
-For a full build and mod archive, use [Build.ps1](Build.ps1) with `-DependenciesRoot` pointing to your installed dependency tree. Packaging also requires corresponding dependency source archives and notices; supply `-DependencyDownloads` and `-VcpkgRoot` when using a vcpkg tree. The [source packaging tool](tools/source-package.mjs) lists the expected inputs. A complete source distribution includes those inputs and can use [Build-Dependencies.ps1](Build-Dependencies.ps1) to build dependencies. Package validation runs with `node --test tests/package.test.mjs` after packaging.
+Build, validate, and package the installable ZIP in `dist` with [Build.ps1](Build.ps1). The installed dependency tree supplies the license notices for the archive.
+
+```powershell
+./Build.ps1 -DependenciesRoot ./build/dependencies/install
+```
+
+When publishing the mod, generate and offer the corresponding-source ZIP alongside the installable ZIP. Use the CommonLib checkout and dependency tree that built the DLL. If the upstream archives and port files are in vcpkg, pass the downloads directory and vcpkg root as the final two arguments to [source-package.mjs](tools/source-package.mjs). [THIRD_PARTY.md](THIRD_PARTY.md) lists the source inputs.
+
+```powershell
+node tools/source-package.mjs ./external/CommonLibSSE-NG ./build/dependencies/install
+node --test tests/validate-source-package.mjs
+```
 
 ## License
 

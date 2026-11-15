@@ -1,3 +1,5 @@
+# Prepare the game files and profiles for the isolated smoke test.
+# Read the format and runtime version from an Address Library file.
 function Read-AddressLibraryInfo {
     param([string]$Path)
     $stream = [IO.File]::OpenRead([IO.Path]::GetFullPath($Path))
@@ -10,6 +12,7 @@ function Read-AddressLibraryInfo {
         $reader.Dispose()
     }
 }
+# Check that the Skyrim, SKSE, and Address Library runtimes agree.
 function Get-ValidatedSmokeRuntime {
     param([string]$GameDirectory, [string]$AddressLibrary, [version]$RuntimeVersion)
     if (!$RuntimeVersion) {
@@ -36,6 +39,7 @@ function Get-ValidatedSmokeRuntime {
         AddressLibraryRuntime = $library.Version.ToString()
     }
 }
+# Copy the executable and supporting runtime files for the isolated game.
 function Copy-SmokeGameRuntime {
     param([string]$GameDirectory, [string]$Destination, [string]$SkseRuntime)
     # Runtime files are copied so writes cannot reach the original installation through a link.
@@ -46,6 +50,7 @@ function Copy-SmokeGameRuntime {
         }
     }
 }
+# Link the original game assets into the isolated game data directory.
 function Link-SmokeGameData {
     param([string]$GameDirectory, [string]$Destination)
     # Large game archives/masters are read-only inputs within the workspace test installation.
@@ -58,15 +63,24 @@ function Link-SmokeGameData {
         }
     }
 }
-function Copy-SmokePlugin {
-    param([string]$WorkspaceRoot, [string]$GameTarget, [string]$AddressLibrary)
-    $plugins = Join-Path $GameTarget 'Data/SKSE/Plugins'
-    Copy-Item -LiteralPath $AddressLibrary -Destination $plugins -Force
-    foreach ($relative in @('build/bin/Release/Windowsill.dll', 'config/Windowsill.ini', 'config/Windowsill.apertures')) {
-        Copy-Item -LiteralPath (Join-Path $WorkspaceRoot $relative) -Destination $plugins -Force
+# Find the single versioned mod ZIP in the release directory.
+function Find-SmokeModArchive {
+    param([string]$DistributionDirectory)
+    $archives = @(Get-ChildItem -LiteralPath $DistributionDirectory -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^Windowsill-\d+\.\d+\.\d+\.zip$' })
+    if ($archives.Count -ne 1) {
+        throw 'Build the mod ZIP with Build.ps1 or pass the release ZIP path with -ModArchive.'
     }
-    Copy-Item -LiteralPath (Join-Path $WorkspaceRoot 'dist/Windowsill.esp') -Destination (Join-Path $GameTarget 'Data') -Force
+    return $archives[0].FullName
 }
+# Install the release ZIP and Address Library into the isolated game.
+function Install-SmokePlugin {
+    param([string]$ModArchive, [string]$GameTarget, [string]$AddressLibrary)
+    $data = Join-Path $GameTarget 'Data'
+    Expand-Archive -LiteralPath $ModArchive -DestinationPath $data -Force
+    Copy-Item -LiteralPath $AddressLibrary -Destination (Join-Path $data 'SKSE/Plugins') -Force
+}
+# Copy MO2 into the isolated directory and enable portable mode.
 function Copy-SmokeModManager {
     param([string]$MO2Directory, [string]$Destination)
     if (!(Test-Path -LiteralPath (Join-Path $Destination 'ModOrganizer.exe'))) {
@@ -78,6 +92,7 @@ function Copy-SmokeModManager {
     }
     Set-Content -LiteralPath (Join-Path $Destination 'portable.txt') -Value '' -Encoding ascii
 }
+# Render the MO2 and Skyrim profile templates for the isolated game.
 function Write-SmokeProfile {
     param([string]$GameDirectory, [string]$GameTarget, [string]$ManagerTarget, [string]$TemplateDirectory)
     $profile = Join-Path $ManagerTarget 'profiles/Windowsill Test'

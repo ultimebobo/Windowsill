@@ -1,12 +1,15 @@
+# Verify script syntax, command failures, and the isolated smoke-test setup.
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $projectRoot 'tools/Build-Utilities.ps1')
 . (Join-Path $projectRoot 'tools/SmokeTest-Utilities.ps1')
 
+# Fail the test when its expected condition is false.
 function Assert-Condition {
     param([bool]$Condition, [string]$Message)
     if (!$Condition) { throw $Message }
 }
+# Require an action to fail with the expected error message.
 function Assert-Throws {
     param([scriptblock]$Action, [string]$Expected)
     try { & $Action } catch {
@@ -15,6 +18,7 @@ function Assert-Throws {
     }
     throw "Expected failure matching: $Expected"
 }
+# Write a synthetic Address Library header for a given runtime.
 function Write-LibraryFixture {
     param([string]$Path, [uint32]$Format, [int[]]$Version)
     $stream = [IO.File]::Create($Path)
@@ -24,6 +28,7 @@ function Write-LibraryFixture {
         foreach ($part in $Version) { $writer.Write($part) }
     } finally { $writer.Dispose() }
 }
+# Parse each PowerShell entry point and utility script.
 function Test-ScriptSyntax {
     $scripts = @('Build.ps1', 'Build-Dependencies.ps1') + @(
         Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tools') -Filter '*.ps1' -File | ForEach-Object { $_.FullName }
@@ -36,10 +41,12 @@ function Test-ScriptSyntax {
         Assert-Condition ($parseErrors.Count -eq 0) "PowerShell parse errors in $filename : $parseErrors"
     }
 }
+# Confirm that nonzero native exits surface as script errors.
 function Test-NativeCommandFailures {
     Invoke-CheckedCommand node @('-e', 'process.exit(0)') 'success fixture'
     Assert-Throws { Invoke-CheckedCommand node @('-e', 'process.exit(7)') 'failure fixture' } 'failure fixture.*7'
 }
+# Check supported and mismatched runtime and Address Library versions.
 function Test-RuntimeValidation {
     param([string]$FixtureRoot)
     $game = Join-Path $FixtureRoot 'game-input'
@@ -57,6 +64,38 @@ function Test-RuntimeValidation {
     Assert-Throws { Get-ValidatedSmokeRuntime $game $library ([version]'1.7.104.0') } 'targets.*but SkyrimSE.exe'
     Assert-Throws { Get-ValidatedSmokeRuntime $game $library ([version]'1.6.1170.0') } 'requires skse64_1_6_1170.dll'
 }
+# Verify release ZIP discovery and installation into the game's Data layout.
+function Test-SmokePackage {
+    param([string]$FixtureRoot)
+    $staging = Join-Path $FixtureRoot 'archive-input'
+    $plugins = Join-Path $staging 'SKSE/Plugins'
+    New-Item -ItemType Directory -Path $plugins -Force | Out-Null
+    $runtimeFiles = @('Windowsill.esp', 'SKSE/Plugins/Windowsill.dll', 'SKSE/Plugins/Windowsill.ini', 'SKSE/Plugins/Windowsill.apertures')
+    foreach ($name in $runtimeFiles) {
+        Set-Content -LiteralPath (Join-Path $staging $name) -Value $name
+    }
+
+    $dist = Join-Path $FixtureRoot 'dist'
+    New-Item -ItemType Directory -Path $dist -Force | Out-Null
+    $archive = Join-Path $dist 'Windowsill-1.2.3.zip'
+    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $archive
+    Copy-Item -LiteralPath $archive -Destination (Join-Path $dist 'Windowsill-1.2.3-source.zip')
+    Copy-Item -LiteralPath $archive -Destination (Join-Path $dist 'Windowsill-1.2.3-experimental.zip')
+    $modArchive = Find-SmokeModArchive $dist
+    Assert-Condition ($modArchive -eq $archive) 'Smoke test selected the wrong release archive'
+    $addressLibrary = Join-Path $FixtureRoot 'address-library.bin'
+    Set-Content -LiteralPath $addressLibrary -Value 'Address Library'
+    $game = Join-Path $FixtureRoot 'archive-game'
+    Install-SmokePlugin $modArchive $game $addressLibrary
+    $data = Join-Path $game 'Data'
+    foreach ($name in $runtimeFiles) {
+        $installed = Get-Content -LiteralPath (Join-Path $data $name)
+        Assert-Condition ($installed -eq $name) "Incorrect archive installation for $name"
+    }
+    $installedLibrary = Get-Content -LiteralPath (Join-Path $data 'SKSE/Plugins/address-library.bin')
+    Assert-Condition ($installedLibrary -eq 'Address Library') 'Address Library was not installed'
+}
+# Render the smoke profile and verify that its paths and settings were substituted.
 function Test-SmokeProfile {
     param([string]$FixtureRoot)
     $source = Join-Path $FixtureRoot 'source'
@@ -80,6 +119,7 @@ New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
 Test-ScriptSyntax
 Test-NativeCommandFailures
 Test-RuntimeValidation $fixtureRoot
+Test-SmokePackage $fixtureRoot
 Test-SmokeProfile $fixtureRoot
-Write-Output 'PowerShell syntax, native failures, runtime validation and profile templates passed'
+Write-Output 'PowerShell syntax, native failures, runtime validation, archive installation and profile templates passed'
 exit 0

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {crc32, makeZip} from '../tools/lib/zip.mjs';
 import {makeESP} from '../tools/lib/esp.mjs';
-import {projectRoot, sourceArchiveName} from '../tools/lib/project.mjs';
+import {projectRoot, release} from '../tools/lib/project.mjs';
 import {sha256} from '../tools/lib/package-files.mjs';
 import {createModPackage} from '../tools/package.mjs';
 import {createSourcePackage} from '../tools/source-package.mjs';
@@ -23,7 +23,8 @@ import {
   writeFixture,
   addressLibrary,
   singleAssetBsa,
-  createPackagingInputs
+  createModPackagingInputs,
+  createSourcePackagingInputs
 } from './support/tool-fixtures.mjs';
 
 const workspace = temporaryWorkspace(projectRoot);
@@ -146,23 +147,25 @@ test('SKSE metadata reader checks the real Release DLL without executing it', ()
   assert.equal(metadata.addressLibraryV5, true);
   assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
 });
-test('source and mod packaging preserve current inputs and manifest hashes', () => {
-  const inputs = createPackagingInputs(path.join(workspace, 'packaging'));
+test('source packaging preserves dependency archives and manifest hashes', () => {
+  const inputs = createSourcePackagingInputs(path.join(workspace, 'source-package'));
   const source = createSourcePackage(inputs);
   const sourceFiles = unzip(fs.readFileSync(source.filename));
   assert.equal(sourceFiles.get('src/example.cpp').toString(), 'source fixture');
   const manifest = JSON.parse(sourceFiles.get('SOURCE-MANIFEST.json'));
   assert.equal(manifest.archives.length, 3);
+  for (const archive of manifest.archives)
+    assert.equal(archive.sha256, sha256(sourceFiles.get(`third_party/dist/${archive.file}`)));
   assert.equal(manifest.rapidcsvHeaderSHA256, sha256(Buffer.from('header fixture')));
-  const result = createModPackage({...inputs, bundle : inputs.commonlib});
+});
+test('mod packaging needs only runtime files and notices and writes a single reproducible ZIP', () => {
+  const inputs = createModPackagingInputs(path.join(workspace, 'mod-package'));
+  const result = createModPackage(inputs);
+  assert.deepEqual(fs.readdirSync(path.join(inputs.root, 'dist')), [`Windowsill-${release.version}.zip`]);
   const data = fs.readFileSync(result.filename);
   const entries = unzip(data);
-  assert.ok(entries.has('Docs/Windowsill/ARCHITECTURE.md'));
-  assert.deepEqual(entries.get(`Docs/Windowsill/${sourceArchiveName}`), fs.readFileSync(source.filename));
-  for (const item of JSON.parse(entries.get('Docs/Windowsill/manifest.json')).files) {
-    assert.equal(entries.get(item.name).length, item.bytes);
-    assert.equal(sha256(entries.get(item.name)), item.sha256);
-  }
-  createModPackage({...inputs, bundle : inputs.commonlib});
+  assert.equal(entries.get('SKSE/Plugins/Windowsill.dll').toString(), 'DLL fixture');
+  assert.equal(entries.get('Docs/Windowsill/licenses/rapidcsv.txt').toString(), 'rapidcsv');
+  createModPackage(inputs);
   assert.deepEqual(fs.readFileSync(result.filename), data);
 });

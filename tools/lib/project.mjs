@@ -6,7 +6,7 @@ export const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.me
 export const release =
     Object.freeze({version : '0.2.46', companionVersion : 246, commonLibVersion : '15.2.0'});
 export const sourceArchiveName = `Windowsill-${release.version}-source.zip`;
-export const modArchiveName = `Windowsill-${release.version}-experimental.zip`;
+export const modArchiveName = `Windowsill-${release.version}.zip`;
 export const dependencyArchives = Object.freeze([
   'fmtlib-fmt-12.1.0.tar.gz',
   'gabime-spdlog-v1.17.0.tar.gz',

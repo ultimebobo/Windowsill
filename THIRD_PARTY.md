@@ -2,7 +2,7 @@
 
 Windowsill's own source files are MIT licensed (see LICENSE). The distributed DLL statically links CommonLibSSE-NG v15.2.0, which is GPL-3.0-or-later with its Modding Exception and Linking Exception. The combined DLL is distributed on those GPL terms; the exceptions and full license text accompany it. Original CommonLib MIT notices are preserved as well.
 
-The generated mod archive includes a corresponding-source ZIP under `Docs/Windowsill`, containing Windowsill's buildable source, the exact CommonLib source and the upstream source archives for the linked dependencies. It contains no Bethesda game assets or binaries. `SOURCE-MANIFEST.json` records the source revision and archive hashes. The source archive is also generated separately beside the mod archive. These generated distributions and dependency trees are excluded from Git.
+The installable mod ZIP carries the license notices. The separate `Windowsill-<version>-source.zip` contains Windowsill's buildable source, the exact CommonLib source, and the upstream source archives for the linked dependencies. `SOURCE-MANIFEST.json` records the source revision and archive hashes. For online distribution, offer the source ZIP alongside the installable ZIP with equivalent download access. [GPLv3 section 6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6)
 
 | Dependency | Version used | License | Source |
 | --- | --- | --- | --- |

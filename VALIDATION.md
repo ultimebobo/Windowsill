@@ -328,12 +328,14 @@ Run the native checks after compiling:
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The five package checks verify the companion ESP structure, x64 DLL and SKSE metadata, required documentation and all current project source, archive integrity, and manifest hashes. They require generated packages in `dist`. Nine additional tool checks use synthetic local inputs for ZIP/ESP generation, aperture output, Address Library decoding, BSA/LZ4 inspection, metadata and packaging:
+The package checks verify the companion ESP structure, current x64 DLL and SKSE metadata, ZIP integrity, and the exact runtime and license paths in the installable ZIP in `dist`. The tool checks exercise reproducible packaging, aperture output, Address Library decoding, BSA/LZ4 inspection, and metadata.
 
 ```powershell
 node --test tests/package.test.mjs tests/tools.test.mjs
 pwsh -NoProfile -File tests/ScriptTests.ps1
 ```
+
+After generating the separate corresponding-source ZIP, run `node --test tests/validate-source-package.mjs` to verify the archived sources and dependency hashes.
 
 ## Source-texture glass appearance
 

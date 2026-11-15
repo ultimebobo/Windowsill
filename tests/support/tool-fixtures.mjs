@@ -1,23 +1,28 @@
+// Create local binary and packaging fixtures for the Node tool tests.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
+// Create an isolated workspace under the ignored build directory.
 export function temporaryWorkspace(root) {
   const build = path.join(root, 'build');
   fs.mkdirSync(build, {recursive : true});
   return fs.mkdtempSync(path.join(build, 'tool-tests-'));
 }
+// Write a fixture file and create its parent directories.
 export function writeFixture(root, relative, data) {
   const filename = path.join(root, relative);
   fs.mkdirSync(path.dirname(filename), {recursive : true});
   fs.writeFileSync(filename, data);
   return filename;
 }
+// Encode a sequence of little-endian 32-bit integers.
 export function integers(values) {
   const data = Buffer.alloc(values.length * 4);
   values.forEach((value, index) => data.writeUInt32LE(value, index * 4));
   return data;
 }
+// Build a small Address Library file with the requested header format.
 export function addressLibrary(format) {
   const header = integers([ format, 1, 6, 1170, 0 ]);
   if (format === 5)
@@ -26,6 +31,7 @@ export function addressLibrary(format) {
     header, integers([ 0, 8, 2 ]), Buffer.from([ 0x77 ]), integers([ 10, 0x1234 ]), Buffer.from([ 0x91 ])
   ]);
 }
+// Build a one-file BSA with optional compression.
 export function singleAssetBsa({version = 105, compressed = false, name = 'window.dds'} = {}) {
   const body = Buffer.from('glass.dds');
   const directory = Buffer.from('textures\\windows\0');
@@ -57,25 +63,33 @@ export function singleAssetBsa({version = 105, compressed = false, name = 'windo
     body
   };
 }
-export function createPackagingInputs(root) {
-  for (const directory of ['src', 'tests', 'tools', 'config', 'licenses'])
-    fs.mkdirSync(path.join(root, directory), {recursive : true});
-  for (const name of ['CMakeLists.txt', 'Build.ps1', 'Build-Dependencies.ps1', 'README.md', 'ARCHITECTURE.md',
-                      'VALIDATION.md', 'IMPLEMENTATION_PLAN.md', 'THIRD_PARTY.md', 'LICENSE', '.gitignore',
-                      '.clang-format'])
-    writeFixture(root, name, name);
-  writeFixture(root, 'src/example.cpp', 'source fixture');
+// Create only the files needed to package an installable mod ZIP.
+export function createModPackagingInputs(root) {
+  writeFixture(root, 'LICENSE', 'Windowsill license fixture');
   for (const name of ['Windowsill.ini', 'Windowsill.apertures'])
     writeFixture(root, 'config/' + name, name);
   for (const name of ['CommonLibSSE-NG.txt', 'CommonLibSSE-NG-MIT.txt', 'CommonLibSSE-NG-EXCEPTIONS.md'])
     writeFixture(root, 'licenses/' + name, name);
-  const commonlib = path.join(root, 'commonlib'), dependencies = path.join(root, 'dependencies');
-  writeFixture(commonlib, 'example.cpp', 'CommonLib fixture');
-  writeFixture(dependencies, 'include/rapidcsv.h', 'header fixture');
+  const dependencies = path.join(root, 'dependencies');
   for (const name of ['fmt', 'spdlog', 'directxtk', 'rapidcsv'])
     writeFixture(dependencies, `share/${name}/copyright`, name);
+  const bundle = path.join(root, 'commonlib');
+  return {root, bundle, dependencies, dll : writeFixture(root, 'fixture.dll', 'DLL fixture')};
+}
+
+// Add source trees and upstream dependency inputs for the source distribution.
+export function createSourcePackagingInputs(root) {
+  const {bundle : commonlib, dependencies} = createModPackagingInputs(root);
+  for (const directory of ['tests', 'tools'])
+    fs.mkdirSync(path.join(root, directory), {recursive : true});
+  for (const name of ['CMakeLists.txt', 'Build.ps1', 'Build-Dependencies.ps1', 'README.md', 'ARCHITECTURE.md',
+                      'VALIDATION.md', 'IMPLEMENTATION_PLAN.md', 'THIRD_PARTY.md', '.gitignore', '.clang-format'])
+    writeFixture(root, name, name);
+  writeFixture(root, 'src/example.cpp', 'source fixture');
+  writeFixture(commonlib, 'example.cpp', 'CommonLib fixture');
+  writeFixture(dependencies, 'include/rapidcsv.h', 'header fixture');
   for (const archive of ['fmtlib-fmt-12.1.0.tar.gz', 'gabime-spdlog-v1.17.0.tar.gz',
                          'Microsoft-DirectXTK-oct2025.tar.gz'])
     writeFixture(root, 'third_party/dist/' + archive, archive);
-  return {root, commonlib, dependencies, dll : writeFixture(root, 'fixture.dll', 'DLL fixture')};
+  return {root, commonlib, dependencies};
 }

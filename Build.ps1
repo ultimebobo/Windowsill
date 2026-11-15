@@ -1,10 +1,8 @@
-# Build Windowsill, run its checks, and create the source and mod archives.
+# Build Windowsill, run its checks, and create the installable mod ZIP.
 param(
     [string]$CommonLibBundle,
     [string]$CommonLibSource = './external/CommonLibSSE-NG',
-    [Parameter(Mandatory = $true)][string]$DependenciesRoot,
-    [string]$DependencyDownloads,
-    [string]$VcpkgRoot = $env:VCPKG_ROOT
+    [Parameter(Mandatory = $true)][string]$DependenciesRoot
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tools/Build-Utilities.ps1')
@@ -24,13 +22,6 @@ try {
     Invoke-CheckedCommand cmake @('--build', 'build', '--config', 'Release') 'Build failed'
     Invoke-CheckedCommand ctest @('--test-dir', 'build', '-C', 'Release', '--output-on-failure') 'Native checks failed'
 
-    if (!$DependencyDownloads -and $VcpkgRoot) {
-        $DependencyDownloads = Join-Path $VcpkgRoot 'downloads'
-    }
-    if ($CommonLibSource) {
-        $sourceArguments = @('tools/source-package.mjs', $CommonLibSource, $DependenciesRoot, $DependencyDownloads, $VcpkgRoot)
-        Invoke-CheckedCommand node $sourceArguments 'Corresponding source packaging failed'
-    }
     $commonLib = if ($CommonLibSource) { $CommonLibSource } else { $CommonLibBundle }
     $packageArguments = @('tools/package.mjs', 'build/bin/Release/Windowsill.dll', $commonLib, $DependenciesRoot)
     Invoke-CheckedCommand node $packageArguments 'Packaging failed'
