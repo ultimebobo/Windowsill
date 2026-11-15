@@ -643,20 +643,11 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             windows.back().apertureCenter = {center.x, center.y, center.z, .375f * inside[i].height};
             windows.back().apertureRight = {-normal.y, normal.x, 0, .375f * inside[i].width};
         }
-        // Allow a little space past the measured window face for separate
-        // decorations such as Haelga's one-unit exterior glow overlay.
-        constexpr float glazingClearance = 4.f;
         const auto exteriorIndex = static_cast<size_t>(placements[i].exterior);
         const float frameDepth =
             placements[i].matched && exteriorIndex < outside.size() ? outside[exteriorIndex].frontDepth : 0.f;
-        const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
-        // The portal already moved toward the wall; apply only the remaining frame depth.
-        const float remainingDepth =
-            frameDepth +
-            WindowDot(windows.back().roomNormal, TransformDirection(portal, placements[i].facadeOffset)) /
-                scale;
         windows.back().exteriorClearance =
-            std::max({0.f, remainingDepth, placements[i].facadeClearance}) + glazingClearance;
+            ExteriorGlazingClearance(placements[i], portal, windows.back().roomNormal, frameDepth);
         paired += placements[i].matched;
         estimated += placements[i].estimated;
         unsupportedFacades += !placements[i].facadeSupported;
@@ -666,6 +657,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             if (Inverse(portal, inverse))
             {
                 const auto target = Transform(inverse, inside[i].center);
+                const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
                 spdlog::info("Window placement {}: paired={}, exterior={}, inside=({:.1f},{:.1f},{:.1f}), "
                              "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, clearance={:.2f}, model={}, shape={}",
                              i, placements[i].matched, placements[i].exterior, inside[i].center.x,

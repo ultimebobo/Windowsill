@@ -150,6 +150,72 @@ void CompleteWindowLightPairs(const WindowMatchReport& report, std::span<WindowP
         claimed[*targetNeighbor] = true;
     }
 }
+
+// Identify a measured pane just in front of a fitted neighborhood estimate.
+bool CoversEstimatedWindow(const WindowSurface& source, const WindowView& view, const WindowSurface& target)
+{
+    const float width = source.width / view.scale, height = source.height / view.scale;
+    const auto delta = target.center - view.center;
+    const Vec3 tangent{-view.normal.y, view.normal.x, 0};
+    const float depth = WindowDot(delta, view.normal);
+    return WindowDot(view.normal, target.normal) >= .995f && depth >= 0 && depth <= 32.f &&
+           std::abs(WindowDot(delta, tangent)) <= .1f * width && std::abs(delta.z) <= .1f * height &&
+           std::abs(target.width - width) <= .1f * width && std::abs(target.height - height) <= .1f * height;
+}
+
+// Replace an estimate only when the same-sized exterior opening is unclaimed and unambiguous on both sides.
+void CompleteEstimatedWindowPairs(const WindowMatchReport& report, std::span<WindowPlacement> placements)
+{
+    const auto views = CurrentWindowViews(report, placements);
+    const auto& exterior = report.exteriorOpenings;
+    std::vector<bool> claimed(exterior.size());
+    for (const auto& view : views)
+    {
+        if (view.target >= 0)
+        {
+            claimed[view.target] = true;
+        }
+    }
+    std::vector<std::optional<size_t>> matches(views.size());
+    std::vector<size_t> contenders(exterior.size());
+    for (size_t index = 0; index < views.size(); ++index)
+    {
+        const auto& view = views[index];
+        const auto& opening = report.interiorOpenings[index];
+        const auto& placement = placements[opening.pieces.front()];
+        if (!view.valid || view.scale <= 0 || view.target >= 0 || placement.registeredFacade ||
+            placement.method != WindowPlacementMethod::Neighborhood)
+        {
+            continue;
+        }
+        size_t count = 0;
+        for (size_t target = 0; target < exterior.size(); ++target)
+        {
+            if (!claimed[target] && CoversEstimatedWindow(opening.surface, view, exterior[target].surface))
+            {
+                ++contenders[target];
+                matches[index] = target;
+                ++count;
+            }
+        }
+        if (count != 1)
+        {
+            matches[index].reset();
+        }
+    }
+    for (size_t index = 0; index < matches.size(); ++index)
+    {
+        if (matches[index] && contenders[*matches[index]] == 1)
+        {
+            const auto target = *matches[index];
+            const auto& source = report.interiorOpenings[index].surface;
+            const auto& pane = exterior[target].surface;
+            const WindowView view{pane.center, pane.normal, WindowOpeningScale(source, pane),
+                                  static_cast<int>(target), true};
+            StoreRefinedWindowView(index, view, report, placements);
+        }
+    }
+}
 } // namespace
 
 // Run the same complete placement pipeline for live geometry and numeric replays.
@@ -170,6 +236,7 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
     auto placements = AlignWindows(input.inside, input.outside, input.doorPortal, input.hostVolume,
                                    input.entrance, &report, input.framedCircles, exteriorOwners, overlays);
     CompleteWindowLightPairs(report, placements);
+    CompleteEstimatedWindowPairs(report, placements);
     ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);
     return placements;
 }

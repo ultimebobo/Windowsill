@@ -231,7 +231,7 @@ void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
     panes = std::move(discovered.panes);
     if (changed)
     {
-        spdlog::info("Interior {:08X}: {} qualifying panes; exterior entrance {:08X}, shell {:08X}",
+        spdlog::info("Interior {:08X}: {} qualifying panes; used exterior door {:08X}, local shell {:08X}",
                      currentCell, panes.size(), link.exterior, link.host);
         spdlog::info("Exterior coverage for {:08X}: {} of {} draws, {} of {} supported structures retained "
                      "({} enabled structure references with loaded roots)",
@@ -295,25 +295,13 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
     next->exterior = snapshot;
     next->panes = panes;
     next->cell = currentCell;
-    next->host = link.host;
-    next->exteriorEntrance = link.outside;
-    std::vector<HostEntrance> entrances;
-    for (const auto& door : snapshot->buildingEntrances)
-    {
-        entrances.push_back({door.host, door.cell});
-    }
-    for (const auto& door : snapshot->doors)
-    {
-        entrances.push_back({door.host, door.cell});
-    }
-    for (const auto index : ConnectedHostShells(std::span<const Snapshot::Shell>(snapshot->shells), link.host,
-                                                entrances, link.cell))
-    {
-        const auto& shell = snapshot->shells[index];
-        next->hostOwners.push_back(shell.owner);
-        next->hostVolume = MergeHostVolume(next->hostVolume, shell.volume);
-    }
-    next->portal = ExteriorToInterior(link.inside, link.insideYaw, link.outside, link.outsideYaw,
+    auto facade = BindBuildingFacade(link, snapshot->shells, snapshot->buildingEntrances, snapshot->doors);
+    const auto& anchor = facade.anchor;
+    next->host = anchor.host;
+    next->exteriorEntrance = anchor.outside;
+    next->hostOwners = std::move(facade.owners);
+    next->hostVolume = facade.volume;
+    next->portal = ExteriorToInterior(anchor.inside, anchor.insideYaw, anchor.outside, anchor.outsideYaw,
                                       settings.yawCorrectionDegrees * std::numbers::pi_v<float> / 180,
                                       settings.interiorScale);
     next->interiorScale = settings.interiorScale;

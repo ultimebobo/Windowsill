@@ -1,9 +1,11 @@
 // Replay reviewed building placements through the live mapping pipeline.
 #include "TestSupport.h"
+#include "scene/BuildingFacade.h"
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementRules.h"
 #include <map>
 #include <numbers>
+#include <numeric>
 
 namespace
 {
@@ -48,6 +50,7 @@ struct PlacementCapture
 #include "fixtures/ReviewedPlacementCaptures.h"
 #include "fixtures/CandlehearthPlacementCapture.h"
 #include "fixtures/FacadePlacementCaptures.h"
+#include "fixtures/MultipleEntrancePlacementCapture.h"
 
 struct ReplayPanes
 {
@@ -295,6 +298,153 @@ void AddWallSection(std::vector<FacadeTriangle>& walls, Vec3 center, Vec3 outwar
     walls.insert(walls.end(), triangles.begin(), triangles.end());
 }
 
+// Check the paired exterior glazing against the same clip plane used to draw scenery.
+void CheckChapelGlazingClip(const WindowPlacement& placement, const WindowSurface& pane,
+                           const WindowSurface& target)
+{
+    const auto portal = FacadeWindowPortal(placement);
+    const float clearance = ExteriorGlazingClearance(placement, portal, pane.normal, target.frontDepth);
+    const auto clip = WindowExteriorClipPlane(portal, pane.center, pane.normal, clearance);
+    const Vec3 tangent{-target.normal.y, target.normal.x, 0};
+    for (const float side : {-1.f, 1.f})
+    {
+        const float edge = side * .5f * target.width;
+        const auto point = Transform(portal, target.center + Vec3{edge * tangent.x, edge * tangent.y, 0});
+        Require(WindowDot({clip[0], clip[1], clip[2]}, point) + clip[3] < 0,
+                "paired exterior glazing remains visible through the interior pane");
+    }
+}
+
+// Reorder exterior mesh batches while preserving the surface order within each mesh.
+std::vector<size_t> ChapelExteriorOrder(bool reverse)
+{
+    static_assert(std::accumulate(std::begin(chapelExteriorMeshSizes), std::end(chapelExteriorMeshSizes),
+                                  size_t{0}) == std::size(chapelOutside));
+    std::vector<size_t> order(std::size(chapelOutside));
+    if (!reverse)
+    {
+        std::iota(order.begin(), order.end(), 0);
+        return order;
+    }
+    auto destination = order.begin();
+    size_t begin = order.size();
+    for (auto mesh = std::rbegin(chapelExteriorMeshSizes); mesh != std::rend(chapelExteriorMeshSizes); ++mesh)
+    {
+        begin -= *mesh;
+        std::iota(destination, destination + *mesh, begin);
+        destination += *mesh;
+    }
+    return order;
+}
+
+// Compare the portal center and the physical counterpart against the reviewed capture.
+void CheckChapelPlacement(size_t index, const WindowPlacement& placement, const WindowSurface& pane,
+                          const WindowMatchReport& report, std::span<const size_t> exteriorOrder,
+                          std::span<const WindowSurface> outside)
+{
+    const auto& label = chapelPlacements[index];
+    const auto name = "chapel surface " + std::to_string(index);
+    Require(placement.valid && placement.matched == (label.exterior >= 0), (name + " lost its placement").c_str());
+    Mat4 inverse{};
+    Require(Inverse(placement.portal, inverse), (name + " has a singular portal").c_str());
+    // Reordered groups can select a different coplanar piece as the opening's representative.
+    constexpr float centerTolerance = 4.f;
+    Require(Distance2(Transform(inverse, pane.center), label.center) <= centerTolerance * centerTolerance,
+            (name + " moved away from the reviewed center").c_str());
+    if (placement.matched)
+    {
+        const auto expected = static_cast<size_t>(std::find(exteriorOrder.begin(), exteriorOrder.end(),
+                                                           label.exterior) - exteriorOrder.begin());
+        const auto actual = static_cast<size_t>(placement.exterior);
+        Require(std::any_of(report.exteriorOpenings.begin(), report.exteriorOpenings.end(),
+                            [&](const WindowOpening& opening)
+                            {
+                                const auto& pieces = opening.pieces;
+                                return std::find(pieces.begin(), pieces.end(), expected) != pieces.end() &&
+                                       std::find(pieces.begin(), pieces.end(), actual) != pieces.end();
+                            }),
+                (name + " changed exterior opening").c_str());
+        CheckChapelGlazingClip(placement, pane, outside[actual]);
+    }
+}
+
+// Replay all chapel door links against the last capture's measured exterior glazing.
+void CheckChapelEntrances()
+{
+    const auto inside = ReadPanes(chapelInside, chapelMeshes, false);
+    static_assert(std::size(chapelPlacements) == std::size(chapelInside));
+    auto doors = std::to_array(chapelDoors);
+    auto shells = std::to_array(chapelShells);
+    for (auto& door : doors)
+    {
+        door.host = FindHost(std::span<const FacadeShell>(chapelShells), door.outside);
+    }
+    Require(std::count_if(doors.begin(), doors.end(), [](const Door& door) { return !door.host; }) == 4,
+            "the chapel capture no longer reproduces the unhosted doors");
+    for (const bool reverse : {false, true})
+    {
+        if (reverse)
+        {
+            std::reverse(doors.begin(), doors.end());
+            std::reverse(shells.begin(), shells.end());
+        }
+        const auto exteriorOrder = ChapelExteriorOrder(reverse);
+        for (const auto& door : doors)
+        {
+            // Only the used door needs to have been retained by the transition search.
+            const auto facade = BindBuildingFacade(door, shells, doors, std::span(&door, 1));
+            Require(facade.anchor.exterior == reviewedChapelEntrance,
+                    "a chapel door changed the placement anchor");
+            std::vector<CapturedPane> selected;
+            for (const auto surface : exteriorOrder)
+            {
+                const auto& pane = chapelOutside[surface];
+                if (std::find(facade.owners.begin(), facade.owners.end(), pane.owner) != facade.owners.end())
+                {
+                    selected.push_back(pane);
+                }
+            }
+            Require(selected.size() == std::size(chapelOutside), "an entrance lost exterior glazing shells");
+            const auto outside = ReadPanes(selected, chapelMeshes, false);
+            const auto portal = ExteriorToInterior(facade.anchor.inside, facade.anchor.insideYaw,
+                                                   facade.anchor.outside, facade.anchor.outsideYaw);
+            const WindowPlacementInput input{portal, facade.volume, facade.anchor.outside,
+                                             inside.surfaces, outside.surfaces, inside.sources, outside.sources, {}};
+            WindowMatchReport report;
+            const auto placements = PlaceWindows(input, report, {});
+            for (size_t index = 0; index < placements.size(); ++index)
+            {
+                CheckChapelPlacement(index, placements[index], inside.surfaces[index], report, exteriorOrder,
+                                     outside.surfaces);
+            }
+        }
+    }
+}
+
+// Keep independent facades and distant links out of the placement anchor selection.
+void CheckUnrelatedFacadeEntrances()
+{
+    const std::array shells{
+        FacadeShell{10, {}, 0, MakeHostVolume(Mat4::Identity(), {-100, -500, 0}, {100, 500, 500})},
+        FacadeShell{20, {}, 0, MakeHostVolume(Mat4::Identity(), {1000, -500, 0}, {1200, 500, 500})},
+        FacadeShell{30, {}, 0, MakeHostVolume(Mat4::Identity(), {40, -400, 0}, {400, 400, 500})}};
+    const std::array doors{Door{1, 0, 100, 1, 10, {0, -520, 100}},
+                           Door{2, 0, 100, 1, 20, {1100, -520, 100}},
+                           Door{3, 0, 200, 1, 30, {300, 0, 100}},
+                           Door{4, 0, 100, 2, 30, {300, 0, 100}}};
+    const Door vestibule{5, 0, 100, 1, 0, {300, 0, 100}};
+    const auto connected = BindBuildingFacade(vestibule, shells, doors);
+    Require(connected.anchor.exterior == doors[0].exterior && connected.owners == std::vector<std::uint32_t>{10},
+            "an entrance to another cell or worldspace claimed the vestibule");
+    const auto independent = BindBuildingFacade(doors[1], shells, doors);
+    Require(independent.anchor.exterior == doors[1].exterior && independent.owners == std::vector<std::uint32_t>{20},
+            "a disconnected building lost its own placement anchor");
+    const Door remote{6, 0, 100, 1, 0, {4800, 0, 100}};
+    const auto unbound = BindBuildingFacade(remote, shells, doors);
+    Require(unbound.anchor.exterior == remote.exterior && unbound.owners.empty(),
+            "a distant unhosted entrance took over a different building's facade");
+}
+
 // Ensure attached exterior windows and their trim sit behind the rendered Mistveil portal.
 void CheckKeepAttachedWindows()
 {
@@ -443,6 +593,8 @@ int main()
     return test::Run({{"Jorrvaskr reviewed windows", [] { CheckCapture(jorrvaskrCapture); }},
                       {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }},
                       {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }},
+                      {"Chapel placement is shared by all exterior doors", CheckChapelEntrances},
+                      {"Independent and remote doors keep separate facades", CheckUnrelatedFacadeEntrances},
                       {"Mistveil reviewed stacked lights", [] { CheckCapture(keepFacadeCapture); }},
                       {"Mistveil attached exterior windows", CheckKeepAttachedWindows},
                       {"Inn measured glazing rows stay aligned", CheckInnWindowRows},

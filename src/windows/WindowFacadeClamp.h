@@ -633,4 +633,15 @@ inline Mat4 FacadeWindowPortal(const WindowPlacement& placement)
     portal.m[2][3] -= offset.z;
     return portal;
 }
+
+// Reserve enough depth beyond the fitted portal to clip exterior glazing and its trim.
+inline float ExteriorGlazingClearance(const WindowPlacement& placement, const Mat4& portal,
+                                      Vec3 roomNormal, float frameDepth)
+{
+    constexpr float glazingMargin = 4.f;
+    const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
+    const float remainingDepth =
+        frameDepth + WindowDot(roomNormal, TransformDirection(portal, placement.facadeOffset)) / scale;
+    return std::max({0.f, remainingDepth, placement.facadeClearance}) + glazingMargin;
+}
 } // namespace ws

@@ -2,7 +2,7 @@
 #pragma once
 #include "core/PCH.h"
 #include "environment/Environment.h"
-#include "geometry/HostGeometry.h"
+#include "scene/BuildingFacade.h"
 #include "geometry/GeometryRanges.h"
 #include "geometry/EffectAnimation.h"
 #include "geometry/Billboard.h"
@@ -48,21 +48,9 @@ struct Draw
     std::string texture, shape, model;
     RE::FormID owner{};
 };
-struct Door
-{
-    RE::FormID exterior{}, interior{}, cell{}, worldspace{}, host{};
-    Vec3 outside{}, inside{};
-    float outsideYaw{}, insideYaw{};
-};
 struct Snapshot
 {
-    struct Shell
-    {
-        RE::FormID owner;
-        Vec3 center;
-        float radius;
-        HostVolume volume;
-    };
+    using Shell = FacadeShell;
     std::vector<Draw> geometry;
     std::vector<Door> doors;
     // Entrance evidence over the shell-discovery area, independent of the
