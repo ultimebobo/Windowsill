@@ -82,9 +82,11 @@ struct Frame
     float interiorScale{1};
     RE::FormID cell{};
     HostVolume hostVolume;
+    HostVolume entranceVolume;
     RE::FormID host{};
     std::vector<RE::FormID> hostOwners;
     std::optional<Vec3> exteriorEntrance;
+    InteriorHeightRange interiorHeight;
     Environment environment;
     Float4 reflection{0.04f, 0.04f, 0.04f, 0};
     struct Cloud

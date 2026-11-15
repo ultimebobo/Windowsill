@@ -2,6 +2,7 @@
 #pragma once
 #include "config/Config.h"
 #include "scene/FrameSource.h"
+#include "scene/SceneTransition.h"
 #include "core/ProcessLifetime.h"
 
 namespace ws
@@ -20,7 +21,7 @@ class Scene final : public FrameSource
     // Release captured state after a save or game transition.
     void Reset();
     // Get the latest renderable interior frame.
-    std::shared_ptr<const Frame> GetFrame() override;
+    FramePublication GetFrame() override;
 
   private:
     Config settings;
@@ -33,7 +34,7 @@ class Scene final : public FrameSource
     // Find the captured exterior entrance for this room.
     const Door* ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCELL& cell);
     // Assemble the retained scenery and lighting inputs for the room.
-    std::shared_ptr<Frame> BuildFrame(RE::TESObjectCELL& cell, const Door& link);
+    std::shared_ptr<Frame> BuildFrame(RE::TESObjectCELL& cell, const BuildingFacade& facade);
     // Log exterior weather transitions.
     void LogEnvironment(const Environment& environment, std::chrono::steady_clock::time_point now);
     // Capture scenery and door links around the player.
@@ -50,9 +51,12 @@ class Scene final : public FrameSource
     void Status(std::string message);
     std::mutex mutex;
     std::shared_ptr<const Frame> frame;
+    SceneTransition transition;
+    std::atomic_bool transitioning{true};
     std::shared_ptr<const Snapshot> snapshot;
-    std::chrono::steady_clock::time_point lastCapture{}, lastPanes{};
+    std::chrono::steady_clock::time_point lastCapture{}, lastPanes{}, lastWeatherLog{};
     RE::FormID currentCell{}, anchorDoor{};
+    InteriorHeightRange interiorHeight;
     std::vector<Draw> panes;
     std::string lastStatus;
     RE::FormID loggedWeather{};

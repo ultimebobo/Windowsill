@@ -7,6 +7,19 @@
 
 namespace ws
 {
+// Retain references under the engine's cell lock and inspect them after it is released.
+template <class Enumerate>
+std::vector<RE::NiPointer<RE::TESObjectREFR>> CollectSceneReferences(Enumerate enumerate)
+{
+    std::vector<RE::NiPointer<RE::TESObjectREFR>> references;
+    enumerate([&](RE::TESObjectREFR* reference)
+    {
+        references.emplace_back(reference);
+        return RE::BSContainer::ForEachResult::kContinue;
+    });
+    return references;
+}
+
 // Convert an engine point into a retained vector.
 inline Vec3 ToVector(RE::NiPoint3 property)
 {

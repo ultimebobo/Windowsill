@@ -93,7 +93,8 @@ enum class WindowPlacementMethod
     Stack,
     Corner,
     Entrance,
-    Overlay
+    Overlay,
+    Registration
 };
 struct MappingSource
 {

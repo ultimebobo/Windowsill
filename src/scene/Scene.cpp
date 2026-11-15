@@ -20,30 +20,37 @@ Scene& Scene::Get()
 // Stop publishing a renderable interior frame.
 void Scene::ClearFrame()
 {
-    std::scoped_lock lock(mutex);
-    frame.reset();
+    std::shared_ptr<const Frame> previous;
+    {
+        std::scoped_lock lock(mutex);
+        previous = std::move(frame);
+    }
 }
 // Drop scene state when the game or save changes.
 void Scene::Reset()
 {
     std::scoped_lock updateLock(updateMutex);
-    std::scoped_lock lock(mutex);
-    frame.reset();
+    transitioning = true;
+    ClearFrame();
     snapshot.reset();
     panes.clear();
     currentCell = 0;
     anchorDoor = 0;
+    interiorHeight = {};
     loggedWeather = 0;
     lastCapture = {};
     lastPanes = {};
+    lastWeatherLog = {};
+    transition = {};
     lastStatus.clear();
     weatherTransition = {};
 }
 // Share the current immutable frame with the renderer.
-std::shared_ptr<const Frame> Scene::GetFrame()
+FramePublication Scene::GetFrame()
 {
     std::scoped_lock lock(mutex);
-    return frame;
+    const bool waiting = transitioning;
+    return {waiting ? nullptr : frame, waiting};
 }
 // Log a scene status when its text changes.
 void Scene::Status(std::string message)
@@ -83,34 +90,52 @@ void Scene::Tick()
     {
         return;
     }
-    ApplySettings();
-    AnimationTime();
     auto* player = RE::PlayerCharacter::GetSingleton();
     auto* ui = RE::UI::GetSingleton();
-    auto* cell = player ? player->GetParentCell() : nullptr;
-    if (!settings.enabled || !cell || !ui || ui->GameIsPaused() ||
-        ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME))
+    const bool loading = !player || player->GetPlayerFlags().isLoading || !ui ||
+                         ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+    auto* cell = loading ? nullptr : player->GetParentCell();
+    auto* tes = RE::TES::GetSingleton();
+    // The loading menu can disappear while the player's parent and TES still
+    // describe different sides of a door transition. Never walk that scene.
+    const bool available = CellAvailable(loading, cell && cell->IsAttached(),
+                                        cell && tes && tes->interiorCell == (cell->IsInteriorCell() ? cell : nullptr));
+    if (ui && ui->GameIsPaused() && available)
     {
-        Status(!settings.enabled ? "disabled"
-               : !cell           ? "waiting for player cell"
-               : !ui             ? "waiting for UI"
-                                 : "paused or loading");
-        ClearFrame();
+        AnimationTime();
+        return;
+    }
+    const auto state = transition.Observe(cell ? cell->GetFormID() : 0, available);
+    if (state == SceneTransition::State::Waiting)
+    {
+        transitioning = true;
+        AnimationTime(true);
+        Status(loading ? "paused or loading" : "waiting for stable attached destination cell");
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    auto* tes = RE::TES::GetSingleton();
-    if (!tes)
+    if (state == SceneTransition::State::Arrived)
     {
-        Status("TES singleton unavailable");
-        return;
+        ClearFrame();
+        if (currentCell)
+        {
+            currentCell = anchorDoor = 0;
+            panes.clear();
+            // Keep the previous complete outdoor capture available for a quick return.
+            const auto* world = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
+            if (world && snapshot && snapshot->worldspace == world->GetFormID() &&
+                Distance2(snapshot->origin, ToVector(player->GetPosition())) <= settings.doorRadius * settings.doorRadius)
+            {
+                lastCapture = now;
+            }
+        }
+        transitioning = false;
     }
-    // The loading menu can disappear while the player's parent and TES still
-    // describe different sides of a door transition. Never walk that scene.
-    if (!cell->IsAttached() ||
-        (cell->IsInteriorCell() ? tes->interiorCell != cell : tes->interiorCell != nullptr))
+    ApplySettings();
+    AnimationTime();
+    if (!settings.enabled)
     {
-        Status("waiting for attached destination cell");
+        Status("disabled");
         ClearFrame();
         return;
     }
@@ -206,7 +231,10 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
     {
         RefreshPanes(cell, *link, now);
     }
-    auto next = BuildFrame(cell, *link);
+    const auto facade = BindBuildingFacade(*link, snapshot->shells, snapshot->buildingEntrances,
+                                           snapshot->doors, settings.interiorScale);
+    interiorHeight = facade.interiorHeight;
+    auto next = BuildFrame(cell, facade);
     next->playerPosition = ToVector(player.GetPosition());
     if (!next->environment.current)
     {
@@ -215,8 +243,11 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
         return;
     }
     LogEnvironment(next->environment, now);
-    std::scoped_lock lock(mutex);
-    frame = std::move(next);
+    std::shared_ptr<const Frame> published = std::move(next);
+    {
+        std::scoped_lock lock(mutex);
+        frame.swap(published);
+    }
 }
 
 // Refresh the cell's pane inputs and report discovery coverage.
@@ -256,16 +287,18 @@ const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCEL
 {
     const Door* link = nullptr;
     float best = 1e30f;
+    const auto position = ToVector(player.GetPosition());
     for (const auto& door : snapshot->doors)
     {
         if (door.cell == cell.GetFormID())
         {
-            if (currentCell == cell.GetFormID() && anchorDoor == door.exterior)
+            if (currentCell == cell.GetFormID() && anchorDoor == door.exterior &&
+                interiorHeight.Contains(position.z))
             {
                 link = &door;
                 break;
             }
-            const auto distance = Distance2(ToVector(player.GetPosition()), door.inside);
+            const auto distance = Distance2(position, door.inside);
             if (distance < best)
             {
                 best = distance;
@@ -289,18 +322,25 @@ const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCEL
     return link;
 }
 // Assemble render inputs for the current room and its connected exterior shells.
-std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& link)
+std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const BuildingFacade& facade)
 {
     auto next = std::make_shared<Frame>();
     next->exterior = snapshot;
-    next->panes = panes;
+    for (const auto& pane : panes)
+    {
+        if (facade.interiorHeight.Contains(pane.center.z, pane.radius))
+        {
+            next->panes.push_back(pane);
+        }
+    }
     next->cell = currentCell;
-    auto facade = BindBuildingFacade(link, snapshot->shells, snapshot->buildingEntrances, snapshot->doors);
     const auto& anchor = facade.anchor;
     next->host = anchor.host;
     next->exteriorEntrance = anchor.outside;
-    next->hostOwners = std::move(facade.owners);
+    next->hostOwners = facade.owners;
     next->hostVolume = facade.volume;
+    next->entranceVolume = facade.entranceVolume;
+    next->interiorHeight = facade.interiorHeight;
     next->portal = ExteriorToInterior(anchor.inside, anchor.insideYaw, anchor.outside, anchor.outsideYaw,
                                       settings.yawCorrectionDegrees * std::numbers::pi_v<float> / 180,
                                       settings.interiorScale);
@@ -324,10 +364,10 @@ std::shared_ptr<Frame> Scene::BuildFrame(RE::TESObjectCELL& cell, const Door& li
 void Scene::LogEnvironment(const Environment& environment, std::chrono::steady_clock::time_point now)
 {
     if (loggedWeather != environment.current ||
-        (settings.diagnostics && now - lastCapture > std::chrono::seconds(10)))
+        (settings.diagnostics && now - lastWeatherLog > std::chrono::seconds(10)))
     {
         loggedWeather = environment.current;
-        lastCapture = now;
+        lastWeatherLog = now;
         auto* sky = RE::Sky::GetSingleton();
         spdlog::info("Exterior environment: weather={:08X}, previous={:08X}, blend={:.3f}, climate={:08X}, "
                      "hour={:.2f}, source={}, sky colors={}, sky mode={}, sky clock={:.2f}",

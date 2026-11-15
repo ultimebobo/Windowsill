@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {isMain} from './lib/project.mjs';
-import {readGeometry, sceneAnchorMeshes} from './placement-editor/geometry.mjs';
+import {captureSceneAnchors, readGeometry} from './placement-editor/geometry.mjs';
 import {formId, readCapture} from './placement-editor/model.mjs';
 
 // Preserve relevant architecture, including custom models used by captured references.
@@ -73,7 +73,7 @@ export function prepareSceneGeometry(geometry, snapshot, side) {
     }
   }
   if (surfaces.some(surface => surface.model && Number.isInteger(surface.owner))) {
-    const anchors = sceneAnchorMeshes(geometry, surfaces);
+    const anchors = captureSceneAnchors(geometry, snapshot, side);
     if (!anchors.size) {
       throw Error('No captured window reference lines up with this export. Check the exported cell and mod profile.');
     }

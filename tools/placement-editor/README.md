@@ -54,8 +54,10 @@ The capture list shows known locations by name, including the Blue Palace,
 the Winking Skeever, and the Temple of the Divines. When the local library has
 an earlier export for the selected cell, the relevant view offers **Load
 suggested scene**. The editor checks that a captured window reference and
-model line up with the export before showing it. The scene stays marked as an
-earlier export because other parts may differ from the current load order.
+model line up with the export before showing it. When the exterior host uses
+a different reference ID, its model and mesh must line up with at least two
+captured windows. The scene stays marked as an earlier export because other
+parts may differ from the current load order.
 This works for captures opened from disk as well as from the capture list.
 
 Use Navmesh Generator's render-layer `scene.glb` for the interior and the

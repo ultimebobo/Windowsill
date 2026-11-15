@@ -79,100 +79,100 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
     // Prefer shells with glass. Keep bounded architecture as a fallback for
     // buildings whose exterior has no recognized window material at all.
     std::vector<Snapshot::Shell> fallbackShells;
-    tes.ForEachReferenceInRange(
-        &player, settings.doorRadius + 4096,
-        [&](RE::TESObjectREFR* ref)
+    const auto references = CollectSceneReferences([&](auto visit)
+    { tes.ForEachReferenceInRange(&player, settings.doorRadius + 4096, visit); });
+    for (const auto& reference : references)
+    {
+        auto* ref = reference.get();
+        if (auto door = DoorLink(ref))
         {
-            if (auto door = DoorLink(ref))
+            snapshot.buildingEntrances.push_back(*door);
+        }
+        auto* root = ref->Get3D();
+        auto* base = ref->GetBaseObject();
+        if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base) ||
+            root->worldBound.radius < 250)
+        {
+            continue;
+        }
+        const auto model = ModelName(base);
+        bool glass = false;
+        VisitGeometry(
+            root, ref->GetFormID(),
+            [&](RE::BSGeometry* geometry, RE::FormID)
             {
-                snapshot.buildingEntrances.push_back(*door);
-            }
-            auto* root = ref->Get3D();
-            auto* base = ref->GetBaseObject();
-            if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base) ||
-                root->worldBound.radius < 250)
-            {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            const auto model = ModelName(base);
-            bool glass = false;
-            VisitGeometry(
-                root, ref->GetFormID(),
-                [&](RE::BSGeometry* geometry, RE::FormID)
+                const auto* diffuse = WindowDiffuse(geometry);
+                const auto digest = IdentifyDiffuseTexture(diffuse, settings.apertures);
+                const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
+                const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest,
+                                                   model, shape, settings.include, settings.exclude);
+                if (selected.candidate)
                 {
-                    const auto* diffuse = WindowDiffuse(geometry);
-                    const auto digest = IdentifyDiffuseTexture(diffuse, settings.apertures);
-                    const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
-                    const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest,
-                                                       model, shape, settings.include, settings.exclude);
-                    if (selected.candidate)
+                    glass = true;
+                    // Preserve the actual exterior openings even when their
+                    // side of the facade was camera/occlusion culled. These
+                    // draws pass through the ordinary retention budget.
+                    auto* data = geometry->GetGeometryRuntimeData().rendererData;
+                    auto* view = diffuse && diffuse->rendererTexture
+                                     ? reinterpret_cast<ID3D11ShaderResourceView*>(
+                                           diffuse->rendererTexture->resourceView)
+                                     : nullptr;
+                    const auto world = ToMatrix(geometry->world);
+                    const auto found =
+                        std::find_if(snapshot.geometry.begin(), snapshot.geometry.end(),
+                                     [&](const Draw& draw)
+                                     {
+                                         return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
+                                                draw.vertices.Get() ==
+                                                    reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
+                                                draw.indices.Get() ==
+                                                    reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
+                                                std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
+                                                SameTexture2DView(draw.diffuse.Get(), view);
+                                     });
+                    if (found != snapshot.geometry.end())
                     {
-                        glass = true;
-                        // Preserve the actual exterior openings even when their
-                        // side of the facade was camera/occlusion culled. These
-                        // draws pass through the ordinary retention budget.
-                        auto* data = geometry->GetGeometryRuntimeData().rendererData;
-                        auto* view = diffuse && diffuse->rendererTexture
-                                         ? reinterpret_cast<ID3D11ShaderResourceView*>(
-                                               diffuse->rendererTexture->resourceView)
-                                         : nullptr;
-                        const auto world = ToMatrix(geometry->world);
-                        const auto found =
-                            std::find_if(snapshot.geometry.begin(), snapshot.geometry.end(),
-                                         [&](const Draw& draw)
-                                         {
-                                             return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
-                                                    draw.vertices.Get() ==
-                                                        reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
-                                                    draw.indices.Get() ==
-                                                        reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
-                                                    std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
-                                                    SameTexture2DView(draw.diffuse.Get(), view);
-                                         });
-                        if (found != snapshot.geometry.end())
+                        ApplyWindowSelection(*found, selected, settings);
+                        found->model = model;
+                    }
+                    else if (snapshot.geometry.size() < settings.maxDraws * 4)
+                    {
+                        if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior))
                         {
-                            ApplyWindowSelection(*found, selected, settings);
-                            found->model = model;
-                        }
-                        else if (snapshot.geometry.size() < settings.maxDraws * 4)
-                        {
-                            if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior))
-                            {
-                                ApplyWindowSelection(*draw, selected, settings);
-                                draw->model = model;
-                                snapshot.geometry.push_back(std::move(*draw));
-                            }
+                            ApplyWindowSelection(*draw, selected, settings);
+                            draw->model = model;
+                            snapshot.geometry.push_back(std::move(*draw));
                         }
                     }
-                },
-                GeometryVisibility::IncludeCulled); // Shell identity must not depend on outdoor
-                                                    // camera/occlusion culling.
-            if (glass || model.starts_with("architecture/") || model.starts_with("meshes/architecture/"))
+                }
+            },
+            GeometryVisibility::IncludeCulled); // Shell identity must not depend on outdoor
+                                                // camera/occlusion culling.
+        if (glass || model.starts_with("architecture/") || model.starts_with("meshes/architecture/"))
+        {
+            const auto& bounds = base->boundData;
+            RE::NiTransform placement{};
+            const bool hasRotation = ref->GetRotationMatrix(&placement.rotate) != nullptr;
+            placement.translate = ref->GetPosition();
+            placement.scale = ref->GetScale();
+            const auto& low = bounds.boundMin;
+            const auto& high = bounds.boundMax;
+            Snapshot::Shell shell{
+                ref->GetFormID(), ToVector(root->worldBound.center), root->worldBound.radius,
+                hasRotation
+                    ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
+                                     {float(high.x), float(high.y), float(high.z)})
+                    : HostVolume{}};
+            if (glass)
             {
-                const auto& bounds = base->boundData;
-                RE::NiTransform placement{};
-                const bool hasRotation = ref->GetRotationMatrix(&placement.rotate) != nullptr;
-                placement.translate = ref->GetPosition();
-                placement.scale = ref->GetScale();
-                const auto& low = bounds.boundMin;
-                const auto& high = bounds.boundMax;
-                Snapshot::Shell shell{
-                    ref->GetFormID(), ToVector(root->worldBound.center), root->worldBound.radius,
-                    hasRotation
-                        ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
-                                         {float(high.x), float(high.y), float(high.z)})
-                        : HostVolume{}};
-                if (glass)
-                {
-                    snapshot.shells.push_back(shell);
-                }
-                else if (shell.volume.valid)
-                {
-                    fallbackShells.push_back(shell);
-                }
+                snapshot.shells.push_back(shell);
             }
-            return RE::BSContainer::ForEachResult::kContinue;
-        });
+            else if (shell.volume.valid)
+            {
+                fallbackShells.push_back(shell);
+            }
+        }
+    }
     for (auto& door : snapshot.doors)
     {
         door.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), door.outside);
@@ -209,46 +209,46 @@ std::optional<Door> RecoverEntrance(const Snapshot& snapshot, RE::TESObjectCELL&
 {
     std::optional<Door> recovered;
     float best = 1e30f;
-    cell.ForEachReference(
-        [&](RE::TESObjectREFR* ref)
+    const auto references = CollectSceneReferences([&](auto visit) { cell.ForEachReference(visit); });
+    for (const auto& reference : references)
+    {
+        auto* ref = reference.get();
+        auto* base = ref->GetBaseObject();
+        if (!base || !base->Is(RE::FormType::Door))
         {
-            auto* base = ref->GetBaseObject();
-            if (!base || !base->Is(RE::FormType::Door))
-            {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            auto* extra = ref->extraList.GetByType<RE::ExtraTeleport>();
-            if (!extra || !extra->teleportData)
-            {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            auto outside = extra->teleportData->linkedDoor.get();
-            auto* world = outside ? outside->GetWorldspace() : nullptr;
-            if (!world || world->GetFormID() != snapshot.worldspace ||
-                Distance2(ToVector(outside->GetPosition()), snapshot.origin) >
-                    settings.doorRadius * settings.doorRadius)
-            {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            const auto distance = Distance2(ToVector(ref->GetPosition()), ToVector(player.GetPosition()));
-            if (distance >= best)
-            {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            best = distance;
-            Door draw;
-            draw.exterior = outside->GetFormID();
-            draw.interior = ref->GetFormID();
-            draw.cell = cell.GetFormID();
-            draw.worldspace = world->GetFormID();
-            draw.outside = ToVector(outside->GetPosition());
-            draw.inside = ToVector(ref->GetPosition());
-            draw.outsideYaw = outside->GetAngleZ();
-            draw.insideYaw = ref->GetAngleZ();
-            draw.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), draw.outside);
-            recovered = draw;
-            return RE::BSContainer::ForEachResult::kContinue;
-        });
+            continue;
+        }
+        auto* extra = ref->extraList.GetByType<RE::ExtraTeleport>();
+        if (!extra || !extra->teleportData)
+        {
+            continue;
+        }
+        auto outside = extra->teleportData->linkedDoor.get();
+        auto* world = outside ? outside->GetWorldspace() : nullptr;
+        if (!world || world->GetFormID() != snapshot.worldspace ||
+            Distance2(ToVector(outside->GetPosition()), snapshot.origin) >
+                settings.doorRadius * settings.doorRadius)
+        {
+            continue;
+        }
+        const auto distance = Distance2(ToVector(ref->GetPosition()), ToVector(player.GetPosition()));
+        if (distance >= best)
+        {
+            continue;
+        }
+        best = distance;
+        Door draw;
+        draw.exterior = outside->GetFormID();
+        draw.interior = ref->GetFormID();
+        draw.cell = cell.GetFormID();
+        draw.worldspace = world->GetFormID();
+        draw.outside = ToVector(outside->GetPosition());
+        draw.inside = ToVector(ref->GetPosition());
+        draw.outsideYaw = outside->GetAngleZ();
+        draw.insideYaw = ref->GetAngleZ();
+        draw.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), draw.outside);
+        recovered = draw;
+    }
     return recovered;
 }
 
@@ -260,78 +260,78 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
     auto& windowTextures = result.windowTextures;
     auto& unsupported = result.unsupported;
     auto& unprofiled = result.unprofiled;
-    cell.ForEachReference(
-        [&](RE::TESObjectREFR* ref)
+    const auto references = CollectSceneReferences([&](auto visit) { cell.ForEachReference(visit); });
+    for (const auto& reference : references)
+    {
+        auto* ref = reference.get();
+        auto* base = ref->GetBaseObject();
+        if (!base || !base->Is(RE::FormType::Static, RE::FormType::MovableStatic) || IsEditorMarker(base))
         {
-            auto* base = ref->GetBaseObject();
-            if (!base || !base->Is(RE::FormType::Static, RE::FormType::MovableStatic) || IsEditorMarker(base))
+            continue;
+        }
+        const auto model = ModelName(base);
+        VisitGeometry(
+            ref->Get3D(), ref->GetFormID(),
+            [&](RE::BSGeometry* geometry, RE::FormID owner)
             {
-                return RE::BSContainer::ForEachResult::kContinue;
-            }
-            const auto model = ModelName(base);
-            VisitGeometry(
-                ref->Get3D(), ref->GetFormID(),
-                [&](RE::BSGeometry* geometry, RE::FormID owner)
+                const auto name = TextureName(geometry);
+                const auto digest = IdentifyDiffuseTexture(WindowDiffuse(geometry), settings.apertures);
+                const auto selected = SelectWindow(settings.apertures, name, digest, model,
+                                                   geometry->name.empty() ? "" : geometry->name.c_str(),
+                                                   settings.include, settings.exclude);
+                if (selected.candidate)
                 {
-                    const auto name = TextureName(geometry);
-                    const auto digest = IdentifyDiffuseTexture(WindowDiffuse(geometry), settings.apertures);
-                    const auto selected = SelectWindow(settings.apertures, name, digest, model,
-                                                       geometry->name.empty() ? "" : geometry->name.c_str(),
-                                                       settings.include, settings.exclude);
-                    if (selected.candidate)
+                    ++windowTextures;
+                    if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass))
                     {
-                        ++windowTextures;
-                        if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass))
+                        draw->model = model;
+                        ApplyWindowSelection(*draw, selected, settings);
+                        const bool glassOnly = draw->aperture < settings.apertures.size() &&
+                                               settings.apertures[draw->aperture].glassOnly;
+                        if ((!draw->hasUV && !draw->autoAperture && !glassOnly) ||
+                            (!draw->autoAperture && !settings.legacyTextureMask && draw->aperture == UINT_MAX))
                         {
-                            draw->model = model;
-                            ApplyWindowSelection(*draw, selected, settings);
-                            const bool glassOnly = draw->aperture < settings.apertures.size() &&
-                                                   settings.apertures[draw->aperture].glassOnly;
-                            if ((!draw->hasUV && !draw->autoAperture && !glassOnly) ||
-                                (!draw->autoAperture && !settings.legacyTextureMask && draw->aperture == UINT_MAX))
+                            ++unprofiled;
+                            if (changed || settings.diagnostics)
                             {
-                                ++unprofiled;
-                                if (changed || settings.diagnostics)
-                                {
-                                    spdlog::info("Window retained: no verified aperture for model={}, "
-                                                 "shape={}, texture={}",
-                                                 draw->model, draw->shape, name);
-                                }
-                                return;
+                                spdlog::info("Window retained: no verified aperture for model={}, "
+                                             "shape={}, texture={}",
+                                             draw->model, draw->shape, name);
                             }
-                            if (changed && settings.diagnostics)
-                            {
-                                ComPtr<ID3D11Resource> resource;
-                                draw->diffuse->GetResource(&resource);
-                                ComPtr<ID3D11Texture2D> texture;
-                                resource.As(&texture);
-                                D3D11_TEXTURE2D_DESC tex{};
-                                if (texture)
-                                {
-                                    texture->GetDesc(&tex);
-                                }
-                                D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-                                draw->diffuse->GetDesc(&srv);
-                                spdlog::info(
-                                    "Pane {:08X}: model={}, shape={}, texture={}, {}x{}, mips={}, SRV "
-                                    "mip={}, profile={}, UV offset={}, scale=({},{}), offset=({},{})",
-                                    owner, draw->model, draw->shape, name, tex.Width, tex.Height,
-                                    tex.MipLevels, srv.Texture2D.MostDetailedMip, draw->aperture,
-                                    draw->uvOffset, draw->uvTransform.x, draw->uvTransform.y,
-                                    draw->uvTransform.z, draw->uvTransform.w);
-                            }
-                            panes.push_back(std::move(*draw));
+                            return;
                         }
-                        else
+                        if (changed && settings.diagnostics)
                         {
-                            ++unsupported;
+                            ComPtr<ID3D11Resource> resource;
+                            draw->diffuse->GetResource(&resource);
+                            ComPtr<ID3D11Texture2D> texture;
+                            resource.As(&texture);
+                            D3D11_TEXTURE2D_DESC tex{};
+                            if (texture)
+                            {
+                                texture->GetDesc(&tex);
+                            }
+                            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+                            draw->diffuse->GetDesc(&srv);
+                            spdlog::info(
+                                "Pane {:08X}: model={}, shape={}, texture={}, {}x{}, mips={}, SRV "
+                                "mip={}, profile={}, UV offset={}, scale=({},{}), offset=({},{})",
+                                owner, draw->model, draw->shape, name, tex.Width, tex.Height,
+                                tex.MipLevels, srv.Texture2D.MostDetailedMip, draw->aperture,
+                                draw->uvOffset, draw->uvTransform.x, draw->uvTransform.y,
+                                draw->uvTransform.z, draw->uvTransform.w);
                         }
+                        panes.push_back(std::move(*draw));
                     }
-                },
-                GeometryVisibility::IncludeCulled); // Camera/occlusion culling is transient; test pane
-                                                    // visibility at render time.
-            return RE::BSContainer::ForEachResult::kContinue;
-        });
+                    else
+                    {
+                        ++unsupported;
+                    }
+                }
+            },
+            GeometryVisibility::IncludeCulled); // Camera/occlusion culling is transient; test pane
+                                                // visibility at render time.
+    }
     return result;
 }
 } // namespace ws

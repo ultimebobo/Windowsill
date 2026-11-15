@@ -1,4 +1,4 @@
-// Read Navmesh Generator geometry and find wall intersections in Skyrim coordinates.
+// Read scene geometry and match or pick surfaces in Skyrim coordinates.
 import {add, cross, dot, formId, scale, subtract, unit} from './model.mjs';
 
 const positionType = 5126;
@@ -120,9 +120,37 @@ export function sceneAnchorMeshes(geometry, surfaces) {
   return anchors;
 }
 
-// Require at least one captured window to line up with the exported scene.
-export function hasSceneAnchor(geometry, surfaces) {
-  return sceneAnchorMeshes(geometry, surfaces).size > 0;
+// Match a scene to the captured references or to a geometrically identical exterior host.
+export function captureSceneAnchors(geometry, snapshot, side) {
+  const anchors = sceneAnchorMeshes(geometry, snapshot[side]);
+  return anchors.size || side !== 'exterior' ? anchors : sceneHostMeshes(geometry, snapshot.exterior, snapshot.host);
+}
+
+// Recognize a replacement host reference when its model and window geometry coincide.
+function sceneHostMeshes(geometry, surfaces, host) {
+  const tolerance = 2;
+  const anchors = new Set();
+  if (!Number.isInteger(host)) return anchors;
+  const hostSurfaces = surfaces.filter(surface => surface.owner === host && modelPath(surface.model));
+  if (hostSurfaces.length < 2) return anchors;
+  for (const mesh of geometry.meshes) {
+    if (typeof mesh.provenance?.formId !== 'string') continue;
+    const model = modelPath(mesh.provenance?.model);
+    let firstCenter;
+    for (const surface of hostSurfaces) {
+      if (model !== modelPath(surface.model)) continue;
+      const normal = unit(surface.normal);
+      const origin = add(surface.center, scale(normal, tolerance));
+      const hit = pickGeometry({meshes: [mesh]}, origin, scale(normal, -1), () => true);
+      if (!hit || hit.distance > 2 * tolerance || dot(hit.normal, normal) < 0.95) continue;
+      if (firstCenter && Math.hypot(...subtract(surface.center, firstCenter)) > 2 * tolerance) {
+        anchors.add(mesh);
+        break;
+      }
+      firstCenter ??= surface.center;
+    }
+  }
+  return anchors;
 }
 
 // Reject mesh bounds that a picking ray cannot intersect.

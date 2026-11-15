@@ -29,22 +29,33 @@ void Renderer::Render()
     {
         return;
     }
-    const double animationTime = AnimationTime();
-    auto packet = frames.GetFrame();
+    auto* ui = RE::UI::GetSingleton();
+    if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) ||
+        ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::MapMenu::MENU_NAME) ||
+        ui->IsMenuOpen(RE::Console::MENU_NAME))
+    {
+        return;
+    }
+    auto* player = RE::PlayerCharacter::GetSingleton();
+    const bool loading = !player || player->GetPlayerFlags().isLoading;
+    auto* cell = loading ? nullptr : player->GetParentCell();
+    auto* tes = RE::TES::GetSingleton();
+    if (!CellAvailable(loading, cell && cell->IsAttached(),
+                       cell && tes && tes->interiorCell == (cell->IsInteriorCell() ? cell : nullptr)))
+    {
+        return;
+    }
+    auto [packet, transitioning] = frames.GetFrame();
+    if (transitioning)
+    {
+        return;
+    }
     if (!packet || packet->panes.empty() || !packet->exterior)
     {
         pipeline->ResetTransient();
         return;
     }
-    auto* ui = RE::UI::GetSingleton();
-    if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) ||
-        ui->IsMenuOpen(RE::MapMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME))
-    {
-        return;
-    }
-    auto* player = RE::PlayerCharacter::GetSingleton();
-    auto* cell = player ? player->GetParentCell() : nullptr;
-    if (!cell || !cell->IsAttached() || cell->GetFormID() != packet->cell)
+    if (cell->GetFormID() != packet->cell)
     {
         return;
     }
@@ -72,6 +83,6 @@ void Renderer::Render()
                           resolution.dynamicResolutionHeightRatio,
                           graphics->projectionPosScaleX,
                           graphics->projectionPosScaleY};
-    pipeline->Render(scene, packet, *camera, animationTime);
+    pipeline->Render(scene, packet, *camera, AnimationTime());
 }
 } // namespace ws

@@ -3,7 +3,7 @@ import {
   evaluateLabels, facadePose, formId, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings,
   transformPoint
 } from './model.mjs';
-import {hasSceneAnchor, readGeometry} from './geometry.mjs';
+import {captureSceneAnchors, readGeometry} from './geometry.mjs';
 import {Viewport} from './viewport.mjs';
 
 const ui = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), node => [node.id, node]));
@@ -197,7 +197,7 @@ async function loadScene(side, readBytes, {suggestedTitle, successMessage} = {})
 // Attach a Navmesh Generator export in native coordinates to one viewport.
 function attachScene(side, bytes, suggestedTitle) {
   const geometry = readGeometry(bytes);
-  if (suggestedTitle && !hasSceneAnchor(geometry, state.capture.snapshot[side])) {
+  if (suggestedTitle && !captureSceneAnchors(geometry, state.capture.snapshot, side).size) {
     throw Error('No captured window reference lines up with this export.');
   }
   const {view, empty, caption, suggestion} = scenePanels[side];

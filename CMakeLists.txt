@@ -61,6 +61,7 @@ add_library(WindowsillFacadeRefinement STATIC
   src/windows/WindowFacadePlacement.h
   src/windows/WindowFacadeRefinement.cpp
   src/windows/WindowFacadeRefinement.h
+  src/windows/WindowFacadeRegistration.cpp
   src/windows/WindowFacadeTopology.cpp
   src/windows/WindowPlacementRules.cpp
   src/windows/WindowPlacementRules.h
@@ -206,7 +207,10 @@ if(BUILD_TESTING)
     tests/ReviewedPlacementTests.cpp
     tests/fixtures/CandlehearthPlacementCapture.h
     tests/fixtures/ReviewedPlacementCaptures.h
-    tests/fixtures/FacadePlacementCaptures.h)
+    tests/fixtures/FacadePlacementCaptures.h
+    tests/fixtures/DoorwayLevelPlacementCapture.h
+    tests/fixtures/SplitInnPlacementCapture.h
+    tests/fixtures/RotatedInnPlacementCapture.h)
   target_include_directories(WindowsillReviewedPlacementTests PRIVATE src)
   target_link_libraries(WindowsillReviewedPlacementTests PRIVATE WindowsillFacadeRefinement)
   add_test(NAME reviewed_window_placements COMMAND WindowsillReviewedPlacementTests)

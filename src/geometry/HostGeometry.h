@@ -179,7 +179,27 @@ inline bool ConnectedHostVolumes(const HostVolume& a, const HostVolume& b, float
 struct HostEntrance
 {
     std::uint32_t host{}, cell{};
+    bool independentSection{};
 };
+
+// Detect an unclaimed tall structure whose bounds overlap a building from below its base to above its roof.
+inline bool StraddlesHostElevation(const HostVolume& host, const HostVolume& candidate)
+{
+    const auto& a = host.worldToBox.m[2];
+    const auto& b = candidate.worldToBox.m[2];
+    if (!host.valid || !candidate.valid || std::hypot(a[0], a[1]) > .001f * std::abs(a[2]) ||
+        std::hypot(b[0], b[1]) > .001f * std::abs(b[2]) || a[2] <= 0 || b[2] <= 0)
+    {
+        return false;
+    }
+    const float hostHeight = 2 / a[2], candidateHeight = 2 / b[2];
+    const float hostBase = (-1 - a[3]) / a[2], candidateBase = (-1 - b[3]) / b[2];
+    const float allowance = .1f * hostHeight;
+    return candidateHeight >= 1.8f * hostHeight && candidateBase < hostBase - allowance &&
+           candidateBase + candidateHeight > hostBase + hostHeight + allowance;
+}
+
+// Traverse overlapping shells while respecting evidence of independent entrances.
 template <class Shell>
 std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(Shell::owner) owner,
                                         std::span<const HostEntrance> entrances = {}, std::uint32_t cell = 0)
@@ -202,14 +222,15 @@ std::vector<size_t> ConnectedHostShells(std::span<const Shell> shells, decltype(
             {
                 if (cell && entrance.host == shells[i].owner)
                 {
-                    sameInterior |= entrance.cell == cell;
-                    otherInterior |= entrance.cell && entrance.cell != cell;
+                    sameInterior |= entrance.cell == cell && !entrance.independentSection;
+                    otherInterior |= entrance.cell && (entrance.cell != cell || entrance.independentSection);
                 }
             }
             // Overlapping record bounds are connectivity evidence, not shared
             // building identity. An independently entered interior is a graph
             // boundary, including for further shells reachable through it.
-            if (otherInterior && !sameInterior)
+            if (!sameInterior && (otherInterior || StraddlesHostElevation(shells[result.front()].volume,
+                                                                          shells[i].volume)))
             {
                 continue;
             }

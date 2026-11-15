@@ -29,15 +29,15 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         fresh->hour = calendar->GetHour();
     }
     fresh->environment = SampleEnvironment(nullptr, fresh->hour, &transition);
-    tes.ForEachReferenceInRange(&player, settings.doorRadius,
-                                [&](RE::TESObjectREFR* ref)
-                                {
-                                    if (auto door = DoorLink(ref))
-                                    {
-                                        fresh->doors.push_back(*door);
-                                    }
-                                    return RE::BSContainer::ForEachResult::kContinue;
-                                });
+    const auto nearby = CollectSceneReferences([&](auto visit)
+    { tes.ForEachReferenceInRange(&player, settings.doorRadius, visit); });
+    for (const auto& reference : nearby)
+    {
+        if (auto door = DoorLink(reference.get()))
+        {
+            fresh->doors.push_back(*door);
+        }
+    }
     std::unordered_set<RE::BSGeometry*> seen;
     std::unordered_set<RE::FormID> structureRefs;
     MotionCapture motion;
@@ -98,19 +98,33 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
     // Copy loaded water surfaces even when the exterior camera does not face them.
     if (auto* water = RE::TESWaterSystem::GetSingleton())
     {
-        const RE::BSSpinLockGuard guard(water->lock);
-        if (water->worldSpace == world)
+        struct WaterGeometry
         {
-            for (const auto& object : water->waterObjects)
+            RE::NiPointer<RE::BSGeometry> shape;
+            const RE::TESWaterForm* type;
+            RE::FormID owner;
+        };
+        std::vector<WaterGeometry> surfaces;
+        {
+            const RE::BSSpinLockGuard guard(water->lock);
+            if (water->worldSpace == world)
             {
-                if (object && object->shape)
+                for (const auto& object : water->waterObjects)
                 {
-                    collectWater(object->shape.get(), 0, false, object->waterType);
+                    if (object && object->shape)
+                    {
+                        surfaces.push_back({RE::NiPointer<RE::BSGeometry>{object->shape.get()}, object->waterType, 0});
+                    }
                 }
+                VisitGeometry(water->waterRoot.get(), 0,
+                              [&](RE::BSGeometry* geometry, RE::FormID owner)
+                              { surfaces.push_back({RE::NiPointer<RE::BSGeometry>{geometry}, nullptr, owner}); },
+                              GeometryVisibility::IncludeCulled);
             }
-            VisitGeometry(water->waterRoot.get(), 0,
-                          [&](RE::BSGeometry* geometry, RE::FormID owner)
-                          { collectWater(geometry, owner, false, nullptr); }, GeometryVisibility::IncludeCulled);
+        }
+        for (const auto& [shape, type, owner] : surfaces)
+        {
+            collectWater(shape.get(), owner, false, type);
         }
     }
     VisitGeometry(tes.objLODWaterRoot, 0,
@@ -127,37 +141,32 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         bool staticDetail;
     };
     std::vector<ExteriorDetail> detailRefs;
-    tes.ForEachReferenceInRange(&player, settings.captureRadius,
-                                [&](RE::TESObjectREFR* ref)
-                                {
-                                    auto* root = ref->Get3D();
-                                    auto* base = ref->GetBaseObject();
-                                    if (!root || !base || IsEditorMarker(base) || ref->IsDisabled() || ref->IsDeleted())
-                                    {
-                                        return RE::BSContainer::ForEachResult::kContinue;
-                                    }
-                                    const auto owner = ref->GetFormID();
-                                    const auto radius = root->worldBound.radius;
-                                    if (radius >= 256 && base->Is(RE::FormType::Static, RE::FormType::MovableStatic) &&
-                                        IsExteriorStructure(ModelName(base), radius))
-                                    {
-                                        if (structureRefs.insert(owner).second)
-                                        {
-                                            VisitGeometry(root, owner,
-                                                          [&](RE::BSGeometry* geometry, RE::FormID id)
-                                                          { collect(geometry, id, false, true); },
-                                                          GeometryVisibility::IncludeStructureBounds);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        const bool staticDetail = base->Is(RE::FormType::Static,
-                                                                           RE::FormType::MovableStatic);
-                                        detailRefs.push_back({RE::NiPointer<RE::NiAVObject>{root}, owner,
-                                                              staticDetail});
-                                    }
-                                    return RE::BSContainer::ForEachResult::kContinue;
-                                });
+    const auto references = CollectSceneReferences([&](auto visit)
+    { tes.ForEachReferenceInRange(&player, settings.captureRadius, visit); });
+    for (const auto& ref : references)
+    {
+        auto* root = ref->Get3D();
+        auto* base = ref->GetBaseObject();
+        if (!root || !base || IsEditorMarker(base) || ref->IsDisabled() || ref->IsDeleted())
+        {
+            continue;
+        }
+        const auto owner = ref->GetFormID();
+        const auto radius = root->worldBound.radius;
+        const bool staticDetail = base->Is(RE::FormType::Static, RE::FormType::MovableStatic);
+        if (radius >= 256 && staticDetail && IsExteriorStructure(ModelName(base), radius))
+        {
+            if (structureRefs.insert(owner).second)
+            {
+                VisitGeometry(root, owner, [&](RE::BSGeometry* geometry, RE::FormID id)
+                              { collect(geometry, id, false, true); }, GeometryVisibility::IncludeStructureBounds);
+            }
+        }
+        else
+        {
+            detailRefs.push_back({RE::NiPointer<RE::NiAVObject>{root}, owner, staticDetail});
+        }
+    }
     const auto collectDetail = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { collect(geometry, owner, false, false); };
     for (const auto& [root, owner, staticDetail] : detailRefs)

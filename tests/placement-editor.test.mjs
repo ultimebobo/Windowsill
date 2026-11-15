@@ -1,11 +1,16 @@
-// Verify window face selection, placement labels, replay comparison and scene picking.
+// Verify placement review, replay comparison, and local architectural context.
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import path from 'node:path';
 import {test} from 'node:test';
+import {projectRoot} from '../tools/lib/project.mjs';
+import {createPlacementServer} from '../tools/placement-editor.mjs';
 import {
-  evaluateLabels, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings
+  evaluateLabels, formId, labelDocument, openingTarget, readCapture, readLabels, reviewOpenings
 } from '../tools/placement-editor/model.mjs';
-import {hasSceneAnchor, pickGeometry, readGeometry} from '../tools/placement-editor/geometry.mjs';
+import {captureSceneAnchors, pickGeometry, readGeometry} from '../tools/placement-editor/geometry.mjs';
 import {compactScene, prepareSceneGeometry} from '../tools/placement-scene.mjs';
+import {temporaryWorkspace, writeFixture} from './support/tool-fixtures.mjs';
 
 // Produce two pieces of one opening and two competing exterior windows.
 function fixture() {
@@ -162,10 +167,14 @@ test('an earlier scene needs a captured reference with the same model at the sam
     {provenance: {formId: '00000002', model: 'Custom/Wall.nif'}, low: [100, 0, 0], high: [100, 20, 30]}
   ]};
   const surface = {owner: 2, model: 'Meshes\\custom\\wall.nif', center: [101, 10, 15]};
-  assert.equal(hasSceneAnchor(geometry, [surface]), true);
-  assert.equal(hasSceneAnchor(geometry, [{...surface, owner: 3}]), false);
-  assert.equal(hasSceneAnchor(geometry, [{...surface, model: 'Custom/OtherWall.nif'}]), false);
-  assert.equal(hasSceneAnchor(geometry, [{...surface, center: [150, 10, 15]}]), false);
+  assert.equal(captureSceneAnchors(geometry, {interior: [surface]}, 'interior').size, 1);
+  for (const incompatible of [
+    {...surface, owner: 3},
+    {...surface, model: 'Custom/OtherWall.nif'},
+    {...surface, center: [150, 10, 15]}
+  ]) {
+    assert.equal(captureSceneAnchors(geometry, {interior: [incompatible]}, 'interior').size, 0);
+  }
 });
 
 test('scene preparation retains a light reference only when its local ID, model and position align', () => {
@@ -180,7 +189,7 @@ test('scene preparation retains a light reference only when its local ID, model 
   const packed = prepareSceneGeometry(geometry, {interior: [surface]}, 'interior');
   const prepared = readGeometry(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength));
   assert.equal(prepared.triangleCount, 1);
-  assert.equal(hasSceneAnchor(prepared, [surface]), true);
+  assert.equal(captureSceneAnchors(prepared, {interior: [surface]}, 'interior').size, 1);
 
   for (const incompatible of [
     {...surface, owner: 0xfe056835},
@@ -189,5 +198,84 @@ test('scene preparation retains a light reference only when its local ID, model 
   ]) {
     assert.throws(() => prepareSceneGeometry(geometry, {interior: [incompatible]}, 'interior'),
                   /No captured window reference lines up/);
+  }
+});
+
+// Make a vertical, pickable scene triangle centered on a captured surface.
+function sceneTriangle({center: [x, y, z], owner, model}) {
+  return {positions: new Float32Array([x, y - 20, z - 20, x, y + 20, z - 20, x, y, z + 20]),
+          indices: new Uint16Array([0, 1, 2]), low: [x, y - 20, z - 20], high: [x, y + 20, z + 20],
+          layer: 'Render fallback', provenance: {formId: formId(owner), model}};
+}
+
+test('a different exterior host reference needs two captured windows on matching triangles', () => {
+  const {host, exterior: [window]} = fixture();
+  const secondWindow = {...window, center: [100, 60, 0]};
+  const firstTriangle = sceneTriangle({...window, owner: 4});
+  const secondTriangle = sceneTriangle(secondWindow);
+  const hostMesh = {...firstTriangle,
+                    positions: new Float32Array([...firstTriangle.positions, ...secondTriangle.positions]),
+                    indices: new Uint16Array([0, 1, 2, 3, 4, 5]), high: secondTriangle.high};
+  const geometry = {meshes: [hostMesh]};
+  const exterior = [window, secondWindow];
+
+  const packed = prepareSceneGeometry(geometry, {host, exterior}, 'exterior');
+  const prepared = readGeometry(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength));
+  assert.equal(prepared.triangleCount, 2);
+  assert.equal(prepared.meshes[0].provenance.formId, '00000004');
+  assert.throws(() => prepareSceneGeometry(geometry, {host, interior: exterior}, 'interior'), /No captured window/);
+  for (const incompatible of [
+    [window, {...window}],
+    [window, {...secondWindow, center: [100, 30, 0]}],
+    [window, {...secondWindow, owner: 3}],
+    [window, {...secondWindow, model: 'another.nif'}]
+  ]) {
+    assert.throws(() => prepareSceneGeometry(geometry, {host, exterior: incompatible}, 'exterior'), /No captured window/);
+  }
+});
+
+test('the local editor serves both sides of each capture for placement review', async t => {
+  const workspace = temporaryWorkspace(projectRoot);
+  const secondBuilding = {...fixture(), cell: 124};
+  secondBuilding.interior = secondBuilding.interior.map(pane => ({...pane, center: [50, ...pane.center.slice(1)]}));
+  secondBuilding.exterior = secondBuilding.exterior.map(pane => ({...pane, center: [150, ...pane.center.slice(1)]}));
+  const entries = [
+    {title: 'First building', snapshot: fixture()},
+    {title: 'Second building', snapshot: secondBuilding}
+  ];
+  for (const {title, snapshot} of entries) {
+    const cell = formId(snapshot.cell);
+    const {fingerprint} = await readCapture(snapshot);
+    const file = `Windowsill-mapping-${cell}.json`;
+    writeFixture(workspace, `captures/${file}`, JSON.stringify(snapshot));
+    for (const side of ['interior', 'exterior']) {
+      const packed = prepareSceneGeometry({meshes: [sceneTriangle(snapshot[side][0])]}, snapshot, side);
+      writeFixture(workspace, `geometry/${cell}/${side}.json`, JSON.stringify({title, inputFingerprint: fingerprint}));
+      writeFixture(workspace, `geometry/${cell}/${side}.glb`, packed);
+    }
+  }
+
+  const server = createPlacementServer({captureDirectory: path.join(workspace, 'captures'),
+                                        geometryDirectory: path.join(workspace, 'geometry')});
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const captures = await (await fetch(`${base}/captures`)).json();
+  for (const {title, snapshot} of entries) {
+    const cell = formId(snapshot.cell);
+    const entry = captures.find(capture => capture.cell === cell);
+    assert.equal(entry?.title, title);
+    const capture = await readCapture(await (await fetch(`${base}/captures/${entry.file}`)).json());
+    const url = `${base}/geometry/${cell}`;
+    const {scenes} = await (await fetch(url)).json();
+    assert.deepEqual(scenes.map(scene => scene.side), ['interior', 'exterior']);
+    for (const {side, inputFingerprint} of scenes) {
+      assert.equal(inputFingerprint, capture.fingerprint);
+      const geometry = readGeometry(await (await fetch(`${url}/${side}.glb`)).arrayBuffer());
+      const [x, y, z] = capture.snapshot[side][0].center;
+      const hit = pickGeometry(geometry, [x + 50, y, z], [-1, 0, 0], () => true);
+      assert.deepEqual(hit?.center, [x, y, z]);
+    }
   }
 });

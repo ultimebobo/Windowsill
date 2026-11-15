@@ -216,12 +216,191 @@ void CompleteEstimatedWindowPairs(const WindowMatchReport& report, std::span<Win
         }
     }
 }
+
+// Keep a projected ground-floor opening within the footprint of the entrance shell.
+Vec3 ConfineToEntranceFootprint(Vec3 point, const HostVolume& host, const Mat4& boxToWorld)
+{
+    auto local = Transform(host.worldToBox, point);
+    local.x = std::clamp(local.x, -1.f, 1.f);
+    local.y = std::clamp(local.y, -1.f, 1.f);
+    auto confined = Transform(boxToWorld, local);
+    confined.z = point.z;
+    return confined;
+}
+
+// Use glazing at the entrance elevation to recognize the ground floor and estimate the aperture scale.
+void RepairDoorwayLevel(const WindowPlacementInput& input, const WindowMatchReport& report,
+                        FacadeMeshes entranceWalls, std::span<WindowPlacement> placements)
+{
+    Mat4 toExterior{}, boxToWorld{};
+    if (!input.entrance || !input.entranceVolume.valid || !input.entranceOwner ||
+        input.outsideSources.size() != input.outside.size() ||
+        !Inverse(input.doorPortal, toExterior) || !Inverse(input.entranceVolume.worldToBox, boxToWorld))
+    {
+        return;
+    }
+    const auto entrance = *input.entrance;
+    const float geometryScale = std::sqrt(Distance2(TransformDirection(toExterior, {1, 0, 0}), {}));
+    const auto atEntranceLevel = [&](const WindowSurface& pane)
+    { return std::abs(pane.center.z - entrance.z) <= .55f * pane.height; };
+    std::vector<size_t> groundGlazing;
+    std::vector<float> ratios, sills;
+    for (size_t index = 0; index < report.exteriorOpenings.size(); ++index)
+    {
+        const auto& opening = report.exteriorOpenings[index];
+        if (!atEntranceLevel(opening.surface) ||
+            !std::all_of(opening.pieces.begin(), opening.pieces.end(),
+                         [&](size_t piece) { return input.outsideSources[piece].owner == input.entranceOwner; }))
+        {
+            continue;
+        }
+        groundGlazing.push_back(index);
+        sills.push_back(opening.surface.center.z - .5f * opening.surface.height);
+        for (const auto& interior : report.interiorOpenings)
+        {
+            auto source = interior.surface;
+            source.center = Transform(toExterior, source.center);
+            source.width *= geometryScale;
+            source.height *= geometryScale;
+            if (atEntranceLevel(source) && WindowShapeDifference(source, opening.surface) <= .2f)
+            {
+                ratios.push_back(1 / WindowOpeningScale(source, opening.surface));
+            }
+        }
+    }
+    if (groundGlazing.size() < 2 || ratios.empty())
+    {
+        return;
+    }
+    const float apertureScale = std::clamp(WindowMedian(std::move(ratios)), .5f, 1.5f);
+    const float exteriorSill = WindowMedian(std::move(sills));
+    const auto views = CurrentWindowViews(report, placements);
+    std::vector<bool> occupied(report.exteriorOpenings.size());
+    for (const auto& view : views)
+    {
+        if (view.target >= 0)
+        {
+            occupied[view.target] = true;
+        }
+    }
+    for (size_t index = 0; index < views.size(); ++index)
+    {
+        const auto& opening = report.interiorOpenings[index];
+        const auto& pane = opening.surface;
+        const auto& current = placements[opening.pieces.front()];
+        auto source = pane;
+        source.center = Transform(toExterior, pane.center);
+        source.normal = WindowUnit(TransformDirection(toExterior, {-pane.normal.x, -pane.normal.y, 0}));
+        source.width *= geometryScale;
+        source.height *= geometryScale;
+        if (!atEntranceLevel(source) || current.registeredFacade || current.method == WindowPlacementMethod::Curve)
+        {
+            continue;
+        }
+        const auto delta = source.center - entrance;
+        const Vec3 seed = entrance + Vec3{delta.x * apertureScale, delta.y * apertureScale, delta.z * apertureScale};
+        const float width = source.width * apertureScale, height = source.height * apertureScale;
+        auto confined = ConfineToEntranceFootprint(seed, input.entranceVolume, boxToWorld);
+        const Vec3 tangent{-source.normal.y, source.normal.x, 0};
+        const auto& view = views[index];
+        const bool groundedMatch = view.target >= 0 && WindowDot(view.normal, source.normal) >= .965f &&
+            std::find(groundGlazing.begin(), groundGlazing.end(), static_cast<size_t>(view.target)) != groundGlazing.end();
+        const bool pastSide = WindowDot(seed - confined, source.normal) > width ||
+                              (groundedMatch && WindowDot(seed - view.center, source.normal) > 2 * height);
+        if (groundedMatch && !pastSide)
+        {
+            continue;
+        }
+        // If the indoor wing extends past a side of the outdoor shell, use the nearest
+        // opening on the return from the entrance as the anchor on that side.
+        const Vec3 lateralAnchor = pastSide ? entrance : confined;
+        size_t selected = report.exteriorOpenings.size();
+        float bestCost = INFINITY;
+        for (const auto targetIndex : groundGlazing)
+        {
+            const auto& target = report.exteriorOpenings[targetIndex].surface;
+            if ((occupied[targetIndex] && static_cast<int>(targetIndex) != view.target) ||
+                WindowDot(source.normal, target.normal) < .985f ||
+                WindowShapeDifference(source, target) > .45f)
+            {
+                continue;
+            }
+            const auto shift = target.center - lateralAnchor;
+            const float lateral = std::abs(WindowDot(shift, tangent));
+            const float depth = std::abs(WindowDot(shift, source.normal));
+            if (lateral > 2.5f * width || depth > 4 * height)
+            {
+                continue;
+            }
+            const float cost = lateral * lateral + .25f * depth * depth;
+            if (cost < bestCost || (cost == bestCost && targetIndex < selected))
+            {
+                bestCost = cost;
+                selected = targetIndex;
+            }
+        }
+        if (selected < report.exteriorOpenings.size())
+        {
+            const auto& target = report.exteriorOpenings[selected].surface;
+            occupied[selected] = true;
+            StoreRefinedWindowView(index, {target.center, target.normal, WindowOpeningScale(pane, target),
+                                          static_cast<int>(selected), true},
+                                   report, placements, WindowPlacementMethod::Projection, true);
+            continue;
+        }
+        if (groundedMatch)
+        {
+            continue;
+        }
+
+        // Transverse ground glazing marks the end of this facade. An estimate may
+        // reach the corner without stretching onto a wall beyond that return.
+        for (const auto targetIndex : groundGlazing)
+        {
+            const auto& target = report.exteriorOpenings[targetIndex].surface;
+            const float across = WindowDot(target.normal, tangent);
+            if (std::abs(across) < .97f || WindowDot(entrance - target.center, target.normal) > 0)
+            {
+                continue;
+            }
+            const float excess = WindowDot(confined - target.center, target.normal) + .5f * width;
+            if (excess > 0)
+            {
+                confined = confined - Vec3{tangent.x * excess / across, tangent.y * excess / across, 0};
+            }
+        }
+        // Near the door, start at its outdoor depth so a recessed indoor layout
+        // does not send the view to an interior face behind the street wall.
+        const float inset = WindowDot(entrance - confined, source.normal);
+        if (inset > 0 && inset < 2 * height)
+        {
+            confined = confined + Vec3{source.normal.x * inset, source.normal.y * inset, 0};
+        }
+        // Keep a wall estimate in the lower part of the ground glazing band.
+        confined.z = std::clamp(exteriorSill + .4f * height, seed.z - .4f * source.height, seed.z);
+        // Leave a small margin for a reveal or leading around the fitted glass.
+        if (const auto wall = NearestSupportedFacade(confined, source.normal, .8f * width, .8f * height,
+                                                    entranceWalls, {});
+            wall && std::abs(wall->z - source.center.z) <= .55f * source.height)
+        {
+            StoreRefinedWindowView(index, {*wall, source.normal, pane.height / height, -1, true},
+                                   report, placements, WindowPlacementMethod::Projection, true);
+        }
+        else if (!view.valid || std::abs(view.center.z - source.center.z) > .85f * source.height)
+        {
+            for (const auto piece : opening.pieces)
+            {
+                placements[piece].valid = false;
+            }
+        }
+    }
+}
 } // namespace
 
 // Run the same complete placement pipeline for live geometry and numeric replays.
 std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, WindowMatchReport& report,
                                           FacadeMeshes walls, FacadeMeshes preferredWalls,
-                                          FacadeMeshes facadeDetails)
+                                          FacadeMeshes facadeDetails, FacadeMeshes entranceWalls)
 {
     std::vector<std::uint32_t> exteriorOwners;
     if (input.outsideSources.size() == input.outside.size())
@@ -237,6 +416,8 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
                                    input.entrance, &report, input.framedCircles, exteriorOwners, overlays);
     CompleteWindowLightPairs(report, placements);
     CompleteEstimatedWindowPairs(report, placements);
+    RegisterWindowLayout(report, placements);
+    RepairDoorwayLevel(input, report, entranceWalls, placements);
     ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);
     return placements;
 }
