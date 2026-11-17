@@ -1,13 +1,15 @@
+// Configure rasterization for retained surfaces and depth-biased overlays.
 #pragma once
 #include <d3d11.h>
 
 namespace ws
 {
-inline D3D11_RASTERIZER_DESC ExteriorRasterizer(bool decal = false)
+// Preserve an exterior draw's sidedness while selecting its depth bias.
+inline D3D11_RASTERIZER_DESC ExteriorRasterizer(bool decal = false, D3D11_CULL_MODE cull = D3D11_CULL_NONE)
 {
     D3D11_RASTERIZER_DESC result{};
     result.FillMode = D3D11_FILL_SOLID;
-    result.CullMode = D3D11_CULL_NONE;
+    result.CullMode = cull;
     result.DepthClipEnable = true;
     // Decals lie on their base mesh. With reversed depth, positive bias brings
     // the overlay forward. Keep it bounded and never write its biased depth.

@@ -14,10 +14,14 @@ struct RenderDevice
     bool SetAnisotropy(unsigned value);
     // Size the private surfaces to the main color allocation.
     bool Resize(unsigned width, unsigned height, unsigned sampleScale);
-    // Allocate a sampleable copy of the opaque exterior depth for visible water.
-    bool PrepareWaterDepth();
+    // Copy depth through the current viewport and scissor, leaving the next pass to bind its outputs.
+    ID3D11ShaderResourceView* CopySceneryDepth();
+    // Select the exterior color rasterizer for a retained draw.
+    ID3D11RasterizerState* SceneryRasterizer(const Draw& draw) const;
 
   private:
+    // Allocate the sampleable depth copy shared by LOD and water passes.
+    bool PrepareSceneryDepthCopy();
     // Compile and create the render shaders.
     bool CreateShaders();
     // Allocate the per-draw constant buffer.
@@ -34,7 +38,8 @@ struct RenderDevice
     ComPtr<ID3D11DeviceContext1> context1;
     ComPtr<ID3DDeviceContextState> isolatedState;
     ComPtr<ID3D11VertexShader> vertex, skyVS, particleVS, skinnedVS;
-    ComPtr<ID3D11PixelShader> scenePS, glassPS, skyPS, entryPS, shadowPS, particlePS, waterPS;
+    ComPtr<ID3D11PixelShader> scenePS, lodScenePS, glassPS, skyPS, entryPS, shadowPS, particlePS, waterPS;
+    ComPtr<ID3D11PixelShader> copyDepthPS;
     ComPtr<ID3D11ComputeShader> apertureCS, apertureAtlasCS;
     ComPtr<ID3DBlob> vertexCode, skinnedCode;
     ComPtr<ID3D11Buffer> constants, skinConstants;
@@ -42,6 +47,7 @@ struct RenderDevice
     std::array<ComPtr<ID3D11SamplerState>, 4> apertureSamplers;
     ComPtr<ID3D11SamplerState> screenSampler, shadowSampler;
     ComPtr<ID3D11RasterizerState> raster, decalRaster, windowRaster, decalWindowRaster;
+    ComPtr<ID3D11RasterizerState> singleSidedWindowRaster, singleSidedDecalWindowRaster;
     ComPtr<ID3D11DepthStencilState> depthWrite, depthRead, depthOff;
     ComPtr<ID3D11DepthStencilState> exteriorDepthWrite, exteriorDepthRead;
     ComPtr<ID3D11BlendState> opaque, blend, glassBlend;
@@ -49,8 +55,8 @@ struct RenderDevice
     ComPtr<ID3D11RenderTargetView> sceneRTV, entryRTV;
     ComPtr<ID3D11ShaderResourceView> sceneSRV, entrySRV;
     ComPtr<ID3D11DepthStencilView> depthDSV;
-    ComPtr<ID3D11Texture2D> waterDepth;
-    ComPtr<ID3D11ShaderResourceView> waterDepthSRV;
+    ComPtr<ID3D11RenderTargetView> sceneryDepthCopyRTV;
+    ComPtr<ID3D11ShaderResourceView> sceneryDepthCopySRV;
     ComPtr<ID3D11ShaderResourceView> depthSRV;
     unsigned width{}, height{}, sceneWidth{}, sceneHeight{};
 };

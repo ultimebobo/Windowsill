@@ -56,6 +56,8 @@ bool RenderDevice::CreateShaders()
     skinnedCode = Compile("SkinnedVS", "vs_5_0");
     auto water = Compile("WaterPS", "ps_5_0");
     auto scene = Compile("ScenePS", "ps_5_0");
+    auto lodScene = Compile("LODScenePS", "ps_5_0");
+    auto copyDepth = Compile("CopySceneryDepthPS", "ps_5_0");
     auto glass = Compile("GlassPS", "ps_5_0");
     auto skyVertex = Compile("SkyVS", "vs_5_0"), skyPixel = Compile("SkyPS", "ps_5_0"),
          entry = Compile("EntryPS", "ps_5_0");
@@ -81,7 +83,7 @@ bool RenderDevice::CreateShaders()
     {
         return false;
     }
-    if (!vertexCode || !scene || !glass || !skyVertex || !skyPixel || !entry || !shadowCode ||
+    if (!vertexCode || !scene || !lodScene || !copyDepth || !glass || !skyVertex || !skyPixel || !entry || !shadowCode ||
         !particleVertex || !particlePixel || !skinnedCode || !water)
     {
         return false;
@@ -111,6 +113,12 @@ bool RenderDevice::CreateShaders()
         !Check(
             device->CreatePixelShader(scene->GetBufferPointer(), scene->GetBufferSize(), nullptr, &scenePS),
             "Scene shader") ||
+        !Check(device->CreatePixelShader(lodScene->GetBufferPointer(), lodScene->GetBufferSize(), nullptr,
+                                         &lodScenePS),
+               "Scene LOD shader") ||
+        !Check(device->CreatePixelShader(copyDepth->GetBufferPointer(), copyDepth->GetBufferSize(), nullptr,
+                                         &copyDepthPS),
+               "Exterior depth copy shader") ||
         !Check(
             device->CreatePixelShader(glass->GetBufferPointer(), glass->GetBufferSize(), nullptr, &glassPS),
             "Glass shader") ||
@@ -234,6 +242,18 @@ bool RenderDevice::CreatePipelineStates()
     {
         return false;
     }
+    rs.CullMode = D3D11_CULL_BACK;
+    if (!Check(device->CreateRasterizerState(&rs, &singleSidedWindowRaster), "Single-sided scenery rasterizer"))
+    {
+        return false;
+    }
+    rs = ExteriorRasterizer(true, D3D11_CULL_BACK);
+    rs.ScissorEnable = true;
+    if (!Check(device->CreateRasterizerState(&rs, &singleSidedDecalWindowRaster),
+               "Single-sided scenery decal rasterizer"))
+    {
+        return false;
+    }
     D3D11_DEPTH_STENCIL_DESC ds{};
     ds.DepthEnable = true;
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
@@ -287,6 +307,17 @@ bool RenderDevice::CreatePipelineStates()
                               D3D11_COLOR_WRITE_ENABLE_BLUE;
     return Check(device->CreateBlendState(&bs, &glassBlend), "Scene color blend");
 }
+
+// Apply the retained surface's sidedness independently of its overlay bias.
+ID3D11RasterizerState* RenderDevice::SceneryRasterizer(const Draw& draw) const
+{
+    if (draw.cullExteriorBackFaces)
+    {
+        return draw.decal ? singleSidedDecalWindowRaster.Get() : singleSidedWindowRaster.Get();
+    }
+    return draw.decal ? decalWindowRaster.Get() : windowRaster.Get();
+}
+
 // Recreate private targets only when the color allocation changes.
 bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sampleScale)
 {
@@ -301,8 +332,8 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     sceneSRV.Reset();
     sceneTexture.Reset();
     depthDSV.Reset();
-    waterDepth.Reset();
-    waterDepthSRV.Reset();
+    sceneryDepthCopySRV.Reset();
+    sceneryDepthCopyRTV.Reset();
     depthSRV.Reset();
     depthTexture.Reset();
     width = colorWidth;
@@ -358,23 +389,46 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     return true;
 }
 
-// Allocate the terrain-depth copy only in rooms where a window can see water.
-bool RenderDevice::PrepareWaterDepth()
+// Allocate sampleable depth for passes that also write to the exterior depth buffer.
+bool RenderDevice::PrepareSceneryDepthCopy()
 {
-    if (waterDepthSRV)
+    if (sceneryDepthCopySRV)
     {
         return true;
     }
     D3D11_TEXTURE2D_DESC desc{};
     depthTexture->GetDesc(&desc);
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-    view.Format = DXGI_FORMAT_R32_FLOAT;
-    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    view.Texture2D.MipLevels = 1;
-    return Check(device->CreateTexture2D(&desc, nullptr, waterDepth.ReleaseAndGetAddressOf()),
-                 "Water terrain depth") &&
-           Check(device->CreateShaderResourceView(waterDepth.Get(), &view, &waterDepthSRV),
-                 "Water terrain depth SRV");
+    desc.Format = DXGI_FORMAT_R32_FLOAT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> copy;
+    return Check(device->CreateTexture2D(&desc, nullptr, &copy), "Exterior depth copy") &&
+           Check(device->CreateRenderTargetView(copy.Get(), nullptr, &sceneryDepthCopyRTV),
+                 "Exterior depth copy RTV") &&
+           Check(device->CreateShaderResourceView(copy.Get(), nullptr, &sceneryDepthCopySRV),
+                 "Exterior depth copy SRV");
+}
+
+// Draw a depth copy in the window scissor. D3D11 resource copies of depth require the entire surface.
+ID3D11ShaderResourceView* RenderDevice::CopySceneryDepth()
+{
+    if (!PrepareSceneryDepthCopy())
+    {
+        return nullptr;
+    }
+    auto* target = sceneryDepthCopyRTV.Get();
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->OMSetDepthStencilState(depthOff.Get(), 0);
+    context->OMSetBlendState(opaque.Get(), nullptr, ~0u);
+    context->RSSetState(windowRaster.Get());
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(skyVS.Get(), nullptr, 0);
+    context->PSSetShader(copyDepthPS.Get(), nullptr, 0);
+    auto* source = depthSRV.Get();
+    context->PSSetShaderResources(6, 1, &source);
+    context->Draw(3, 0);
+    ID3D11ShaderResourceView* empty = nullptr;
+    context->PSSetShaderResources(6, 1, &empty);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    return sceneryDepthCopySRV.Get();
 }
 } // namespace ws

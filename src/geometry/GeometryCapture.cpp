@@ -308,9 +308,6 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         return {};
     }
-    draw.distant = property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODObjects,
-                                       RE::BSShaderProperty::EShaderPropertyFlag::kHDLODObjects,
-                                       RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape);
     draw.diffuse = TextureView(diffuse, draw);
     if (!draw.diffuse)
     {
@@ -376,13 +373,10 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     draw.shape = geometry->name.empty() ? "" : Lowercase(geometry->name.c_str());
     using MaterialFeature = RE::BSShaderMaterial::Feature;
     const auto feature = material->GetFeature();
-    const bool landscape = property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODLandscape) ||
-                           feature == MaterialFeature::kMultiTexLand ||
-                           feature == MaterialFeature::kMultiTexLandLODBlend ||
-                           feature == MaterialFeature::kLODLand || feature == MaterialFeature::kLODLandNoise;
-    draw.landscape = landscape;
     const bool landLOD = property->flags.any(Flag::kLODLandscape) || feature == MaterialFeature::kLODLand ||
                          feature == MaterialFeature::kLODLandNoise;
+    draw.landscape = landLOD || feature == MaterialFeature::kMultiTexLand ||
+                     feature == MaterialFeature::kMultiTexLandLODBlend;
     draw.detail.x = property->flags.any(Flag::kModelSpaceNormals) || landLOD ? 1.f : 0.f;
     draw.detail.y = landLOD ? 1.f : 0.f;
     if (lightingMaterial && feature == MaterialFeature::kLODLandNoise)
@@ -392,11 +386,13 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
                             ->landscapeNoiseTexture.get(), draw);
         draw.detail.z = draw.terrainNoise ? 1.f : 0.f;
     }
-    draw.objectLODProxy =
-        IsObjectLODProxy(property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kLODObjects,
-                                             RE::BSShaderProperty::EShaderPropertyFlag::kHDLODObjects) ||
-                             feature == MaterialFeature::kLODObjectsHD,
-                         landscape, draw.texture);
+    const bool objectLOD = property->flags.any(Flag::kLODObjects, Flag::kHDLODObjects) ||
+                           feature == MaterialFeature::kLODObjectsHD;
+    draw.distant = landLOD || objectLOD;
+    draw.objectLODProxy = IsObjectLODProxy(objectLOD, draw.landscape, draw.texture);
+    const bool wind = property->flags.any(Flag::kTreeAnim) || feature == MaterialFeature::kTreeAnim;
+    draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD) ? 1.f : 0.f;
+    draw.cullExteriorBackFaces = CullWindBackFaces(lighting != nullptr, wind, property->flags.any(Flag::kTwoSided));
     D3D11_SHADER_RESOURCE_VIEW_DESC textureView{};
     draw.diffuse->GetDesc(&textureView);
     draw.diffuseSRGB = textureView.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||
@@ -447,7 +443,7 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
                         SelectionStats* selection)
 {
     const auto type = geometry->GetType().get();
-    if (type == RE::BSGeometry::Type::kSubIndexTriShape)
+    if (UsesSegmentedIndices(type))
     {
         auto& segments = static_cast<RE::BSSubIndexTriShape*>(triangles)->GetSubIndexedTrishapeRuntimeData();
         if (!segments.segmentData || !segments.numSegments || segments.numSegments > 65536)

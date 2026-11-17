@@ -378,7 +378,7 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
             boneCount = draw.motion->bones.size();
             EvaluateSkin(*draw.motion, palette, transforms);
         }
-        gpu.context->RSSetState(draw.decal ? gpu.decalWindowRaster.Get() : gpu.windowRaster.Get());
+        gpu.context->RSSetState(gpu.SceneryRasterizer(draw));
         if (bindings.PrepareDraw(draw, state.portal * visible.world, state.params, state.animationElapsed,
                                  {palette.data(), boneCount}))
         {
@@ -389,8 +389,9 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         }
     };
     const SphereFrustum frustum(state.exteriorClip);
-    std::vector<VisibleDraw> transparent, decals;
+    std::vector<VisibleDraw> distant, transparent, decals;
     std::vector<const Draw*> water;
+    const auto drawsBeforeDetail = state.outdoorDraws;
     std::array<Mat4, maxMotionNodes> transforms;
     for (const auto& draw : frame.exterior->geometry)
     {
@@ -434,14 +435,16 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         {
             decals.push_back(visible);
         }
+        else if (draw.distant)
+        {
+            distant.push_back(visible);
+        }
         else
         {
             renderDraw(visible, transforms);
         }
     }
-    // Draw coplanar overlays after their bases, using read-only reversed depth.
-    // Preserve source alpha blending for decals that also opt into that pass.
-    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
+    // Restore a deferred skin palette at the pose used for culling.
     const auto renderDeferred = [&](const VisibleDraw& visible)
     {
         if (visible.draw->skinOffset)
@@ -451,6 +454,30 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         }
         renderDraw(visible, transforms);
     };
+    if (!distant.empty())
+    {
+        auto* detailDepth = state.outdoorDraws > drawsBeforeDetail ? gpu.CopySceneryDepth() : nullptr;
+        if (detailDepth)
+        {
+            gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
+            gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+            gpu.context->PSSetShaderResources(6, 1, &detailDepth);
+            gpu.context->PSSetShader(gpu.lodScenePS.Get(), nullptr, 0);
+        }
+        for (const auto& visible : distant)
+        {
+            renderDeferred(visible);
+        }
+        if (detailDepth)
+        {
+            ID3D11ShaderResourceView* empty = nullptr;
+            gpu.context->PSSetShaderResources(6, 1, &empty);
+            gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+        }
+    }
+    // Draw coplanar overlays after their bases, using read-only reversed depth.
+    // Preserve source alpha blending for decals that also opt into that pass.
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
     for (const auto& visible : decals)
     {
         renderDeferred(visible);
@@ -474,19 +501,8 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
 // Shade water against a terrain-depth copy while testing and updating exterior depth.
 void RenderPipeline::RenderWater(FrameState& state, const std::vector<const Draw*>& water)
 {
+    auto* terrainDepth = gpu.CopySceneryDepth();
     gpu.context->RSSetState(gpu.windowRaster.Get());
-    ID3D11ShaderResourceView* terrainDepth = nullptr;
-    if (gpu.PrepareWaterDepth())
-    {
-        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
-        D3D11_BOX region{UINT(state.bounds.left) * gpu.sceneWidth / gpu.width,
-                         UINT(state.bounds.top) * gpu.sceneHeight / gpu.height, 0,
-                         UINT(state.bounds.right) * gpu.sceneWidth / gpu.width,
-                         UINT(state.bounds.bottom) * gpu.sceneHeight / gpu.height, 1};
-        gpu.context->CopySubresourceRegion(gpu.waterDepth.Get(), 0, region.left, region.top, 0,
-                                           gpu.depthTexture.Get(), 0, &region);
-        terrainDepth = gpu.waterDepthSRV.Get();
-    }
     auto* target = gpu.sceneRTV.Get();
     gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);

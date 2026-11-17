@@ -34,11 +34,12 @@ struct Draw
     unsigned stride{}, uvOffset{}, colorOffset{}, normalOffset{}, count{}, aperture{UINT_MAX}, clampMode{3};
     bool fullPrecision{}, hasUV{}, hasColor{}, hasVertexNormal{}, diffuseSRGB{}, distant{}, objectLODProxy{},
         landscape{}, alphaBlend{}, decal{}, autoAperture{}, windowCandidate{}, structure{}, facadeDetail{};
+    bool cullExteriorBackFaces{};
     Float4 uvTransform{1, 1, 0, 0};
     Float4 surface{-1, 4, 1, 0};
     Float4 effect{}; // effect shader, palette color, palette alpha, color scale
     Float4 tint{1, 1, 1, 1};
-    Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
+    Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
     std::vector<EffectCurve> animation;
     std::vector<BillboardStep> billboards;
     std::shared_ptr<const ObjectMotion> motion;

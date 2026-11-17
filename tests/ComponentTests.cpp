@@ -1,5 +1,6 @@
 // Exercise retained resources, material bindings, and asynchronous window mapping.
 #include "TestSupport.h"
+#include "geometry/GeometryPolicy.h"
 #include "scene/CaptureBudget.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/ShadowPass.h"
@@ -313,7 +314,7 @@ Float4 ReadExteriorColor(RenderDevice& gpu, unsigned x, unsigned y)
 void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
 {
     gpu.context->ClearState();
-    Require(gpu.Resize(64, 64, 1) && gpu.PrepareWaterDepth(), "water targets were unavailable");
+    Require(gpu.Resize(64, 64, 1), "water targets were unavailable");
     DrawBindings bindings(gpu, settings);
     struct Vertex
     {
@@ -385,9 +386,9 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
         gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
         gpu.context->ClearRenderTargetView(gpu.sceneRTV.Get(), clear);
         gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, landDepth, 0);
-        gpu.context->CopyResource(gpu.waterDepth.Get(), gpu.depthTexture.Get());
         auto* color = gpu.sceneRTV.Get();
-        auto* depth = gpu.waterDepthSRV.Get();
+        auto* depth = gpu.CopySceneryDepth();
+        Require(depth != nullptr, "water depth copy was unavailable");
         gpu.context->PSSetShaderResources(6, 1, &depth);
         gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
         gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
@@ -417,6 +418,239 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
     const auto behindWater = ReadExteriorColor(gpu, 16, 32);
     Require(behindWater.x == deep.x && behindWater.z == deep.z, "water failed to write the nearest depth");
+    gpu.context->ClearState();
+}
+
+// Replay overlapping detail and LOD using the same scissored depth copy as the compositor.
+void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "LOD render targets were unavailable");
+    DrawBindings bindings(gpu, settings);
+    const float vertices[][3]{{-1, -1, 0}, {-1, 1, 0}, {1, 1, 0}, {1, -1, 0}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    auto quad = MakeDraw(*gpu.device.Get());
+    quad.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    quad.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(quad.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(quad.indices.Get(), 0, nullptr, indices, 0, 0);
+    quad.hasColor = quad.hasUV = quad.hasVertexNormal = false;
+    quad.stride = sizeof(vertices[0]);
+    quad.ranges = {{0, 6}};
+
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    const D3D11_RECT scissor{8, 8, 56, 56};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetScissorRects(1, &scissor);
+    gpu.context->RSSetState(gpu.windowRaster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, ~0u);
+    RenderParams params;
+    params.view.m[3][2] = 1;
+    params.view.m[3][3] = 0;
+    params.viewport = {1.f / 64, 1.f / 64, 0, 0};
+    params.exteriorDepth = {15, 1, 1, 0};
+
+    const auto render = [&](bool resolveLOD, float worldScale, float shift, float lodOffset)
+    {
+        auto* color = gpu.sceneRTV.Get();
+        const float clear[4]{};
+        gpu.context->ClearRenderTargetView(color, clear);
+        gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+        gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
+        gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+        gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+        params.view.m[0][2] = shift;
+        params.quality.z = 1 / worldScale;
+        const float distance = 18000 * worldScale;
+        auto model = Mat4::Identity();
+        model.m[0][0] = distance / 2;
+        model.m[0][3] = -distance / 2;
+        model.m[1][1] = model.m[2][3] = distance;
+        params.ambient = {1, 0, 0, 0};
+        Require(bindings.PrepareDraw(quad, model, params, 0), "detailed surface binding failed");
+        bindings.DrawRanges(quad);
+
+        auto* detail = gpu.CopySceneryDepth();
+        Require(detail != nullptr, "LOD reference depth was unavailable");
+        gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
+        gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+        gpu.context->PSSetShader(resolveLOD ? gpu.lodScenePS.Get() : gpu.scenePS.Get(), nullptr, 0);
+        gpu.context->PSSetShaderResources(6, 1, &detail);
+        model.m[0][0] = distance;
+        model.m[0][3] = 0;
+        model.m[2][0] = 4 * worldScale;
+        model.m[2][3] += lodOffset * worldScale;
+        params.ambient = {0, 1, 0, 0};
+        Require(bindings.PrepareDraw(quad, model, params, 0), "LOD surface binding failed");
+        bindings.DrawRanges(quad);
+        ID3D11ShaderResourceView* empty = nullptr;
+        gpu.context->PSSetShaderResources(6, 1, &empty);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+    };
+    render(false, 1, 0, 1);
+    Require(ReadExteriorColor(gpu, 12, 32).y > .4f && ReadExteriorColor(gpu, 29, 32).x > .4f,
+            "the old intersection between the detailed surface and LOD was not reproduced");
+    for (const float scale : {.5f, 1.f, 2.f})
+    {
+        for (const float shift : {-.02f, 0.f, .02f})
+        {
+            render(true, scale, shift, 1);
+            Require(ReadExteriorColor(gpu, 12, 32).x > .4f && ReadExteriorColor(gpu, 29, 32).x > .4f,
+                    "overlapping LOD cut through the detailed surface");
+            Require(ReadExteriorColor(gpu, 48, 32).y > .4f && ReadExteriorColor(gpu, 4, 32).w == 0,
+                    "the LOD resolve left a gap in uncovered scenery or escaped the window scissor");
+        }
+        render(true, scale, 0, -20);
+        Require(ReadExteriorColor(gpu, 12, 32).y > .4f, "genuinely nearer scenery failed the LOD depth test");
+    }
+    gpu.context->ClearState();
+}
+
+// Preserve wind-driven opaque texels and real cutouts while ordinary vertex opacity stays active.
+void CheckWindOpacity(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "alpha test render target was unavailable");
+    DrawBindings bindings(gpu, settings);
+    struct Vertex
+    {
+        float x, y, z;
+        std::uint16_t u, v;
+        std::uint32_t color;
+    };
+    constexpr std::uint32_t windColor = 0x20ffffff;
+    const Vertex vertices[]{{-1, -1, .5f, 0, 0x3c00, windColor}, {-1, 1, .5f, 0, 0, windColor},
+                            {1, 1, .5f, 0x3c00, 0, windColor}, {1, -1, .5f, 0x3c00, 0x3c00, windColor}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    auto draw = MakeDraw(*gpu.device.Get());
+    draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    draw.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(draw.indices.Get(), 0, nullptr, indices, 0, 0);
+    draw.stride = sizeof(Vertex);
+    draw.hasVertexNormal = false;
+    draw.ranges = {{0, 6}};
+    draw.surface = {.5f, 4, 1, 0};
+    std::vector<std::uint32_t> texels(64 * 64, 0xffffffff);
+    for (unsigned row = 0; row < 64; ++row)
+    {
+        std::fill_n(texels.begin() + row * 64 + 32, 32, 0x00ffffff);
+    }
+    ComPtr<ID3D11Resource> surface;
+    draw.diffuse->GetResource(&surface);
+    gpu.context->UpdateSubresource(surface.Get(), 0, nullptr, texels.data(), 64 * sizeof(texels[0]), 0);
+
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+    RenderParams params;
+    params.exteriorDepth.z = 1;
+    params.ambient = {1, 1, 1, 0};
+    const auto render = [&](bool lighting, bool wind, bool objectLOD)
+    {
+        const float clear[4]{};
+        auto* color = gpu.sceneRTV.Get();
+        gpu.context->ClearRenderTargetView(color, clear);
+        gpu.context->OMSetRenderTargets(1, &color, nullptr);
+        draw.detail.w = IgnoreVertexOpacity(lighting, wind, objectLOD) ? 1.f : 0.f;
+        Require(bindings.PrepareDraw(draw, draw.world, params, 0), "cutout surface binding failed");
+        bindings.DrawRanges(draw);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        return std::pair{ReadExteriorColor(gpu, 16, 32), ReadExteriorColor(gpu, 48, 32)};
+    };
+    Require(render(true, false, false).first.w == 0, "standard material lost per-vertex opacity");
+    Require(render(false, false, true).first.w == 0, "effect material lost per-vertex opacity");
+    for (bool wind : {true, false})
+    {
+        const auto [solid, hole] = render(true, wind, !wind);
+        Require(solid.w > .99f && hole.w == 0,
+                "wind or LOD vertex data clipped a solid texel or filled an authored cutout");
+    }
+    gpu.context->ClearState();
+}
+
+// Render opposing, intersecting fabric layers with different vertex colors from both sides.
+void CheckWindSidedness(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "fabric render target was unavailable");
+    DrawBindings bindings(gpu, settings);
+    struct Vertex
+    {
+        float x, y, z;
+        std::uint32_t color;
+    };
+    constexpr std::uint32_t frontColor = 0xff0000ff, backColor = 0xff00ff00;
+    const Vertex vertices[]{{-1, -1, 0, frontColor}, {-1, 1, 0, frontColor},
+                            {1, 1, 0, frontColor}, {1, -1, 0, frontColor},
+                            {-1, -1, .01f, backColor}, {-1, 1, .01f, backColor},
+                            {1, 1, -.01f, backColor}, {1, -1, -.01f, backColor}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6};
+    auto draw = MakeDraw(*gpu.device.Get());
+    draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    draw.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(draw.indices.Get(), 0, nullptr, indices, 0, 0);
+    draw.stride = sizeof(Vertex);
+    draw.colorOffset = offsetof(Vertex, color);
+    draw.hasUV = draw.hasVertexNormal = false;
+    draw.ranges = {{0, 12}};
+
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    const D3D11_RECT scissor{0, 0, 64, 64};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetScissorRects(1, &scissor);
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, ~0u);
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+
+    RenderParams params;
+    params.exteriorDepth = {15, 1, 1, 0};
+    params.ambient = {1, 1, 1, 0};
+    params.view.m[1][1] = params.view.m[3][3] = 256;
+    // Use the production rasterizer and color/depth shaders with a reversed-Z perspective.
+    const auto render = [&](bool wind, bool twoSided, float cameraDirection, float shift)
+    {
+        const float clear[4]{};
+        auto* color = gpu.sceneRTV.Get();
+        gpu.context->ClearRenderTargetView(color, clear);
+        gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+        gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
+        draw.cullExteriorBackFaces = CullWindBackFaces(true, wind, twoSided);
+        gpu.context->RSSetState(gpu.SceneryRasterizer(draw));
+        params.view.m[0][0] = 256 * cameraDirection;
+        params.view.m[0][3] = shift;
+        params.view.m[3][2] = cameraDirection;
+        Require(bindings.PrepareDraw(draw, draw.world, params, 0), "fabric surface binding failed");
+        bindings.DrawRanges(draw);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        return std::pair{ReadExteriorColor(gpu, 16, 32), ReadExteriorColor(gpu, 48, 32)};
+    };
+    const auto [oldLeft, oldRight] = render(false, false, 1, 0);
+    Require(oldLeft.x > .4f && oldRight.y > .4f, "the opposite layer did not cut across the reference fabric");
+    for (const float shift : {-16.f, 0.f, 16.f})
+    {
+        const auto [frontLeft, frontRight] = render(true, false, 1, shift);
+        const auto [backLeft, backRight] = render(true, false, -1, shift);
+        Require(frontLeft.x > .4f && frontRight.x > .4f && backLeft.y > .4f && backRight.y > .4f,
+                "a single-sided wind material showed the facing-away layer or lost its visible side");
+    }
+    const auto [twoSidedLeft, twoSidedRight] = render(true, true, 1, 0);
+    Require(twoSidedLeft.x > .4f && twoSidedRight.y > .4f, "an authored two-sided wind material was culled");
     gpu.context->ClearState();
 }
 
@@ -1302,6 +1536,9 @@ int main()
             {"live sampling and material filtering", [&] { CheckLiveRenderResources(gpu, settings); }},
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
+            {"stable exterior detail across LOD overlaps", [&] { CheckExteriorLODDepth(gpu, settings); }},
+            {"wind and LOD vertex opacity", [&] { CheckWindOpacity(gpu, settings); }},
+            {"opposing wind-animated fabric faces", [&] { CheckWindSidedness(gpu, settings); }},
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},

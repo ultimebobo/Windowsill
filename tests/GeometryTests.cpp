@@ -103,10 +103,17 @@ void CheckVisibleRanges()
     // A visible distant section shares an index buffer with a hidden, nearer
     // low-detail wall. The latter must not cover the detailed wall in a window.
     std::array<RE::SegmentData, 3> segments{{{0, 2, 1, 6, 1}, {6, 2, 0, 2, 1}, {12, 2, 1, 0, 0}}};
-    const auto ranges = ws::VisibleSegments(std::span<const RE::SegmentData>(segments), 18, false);
-    Require(!(!ranges || ranges->size() != 2 || (*ranges)[0].first != 0 || (*ranges)[0].count != 6 ||
-              (*ranges)[1].first != 12 || (*ranges)[1].count != 6),
-            "Hidden LOD sections reappeared or stale coalesced visibility was used");
+    using Type = RE::BSGeometry::Type;
+    for (const auto type : {Type::kSubIndexTriShape, Type::kSubIndexLandTriShape})
+    {
+        Require(ws::UsesSegmentedIndices(type), "segmented scenery would draw its full index buffer");
+        const auto ranges = ws::VisibleSegments(std::span<const RE::SegmentData>(segments), 18, false);
+        Require(ranges && ranges->size() == 2 && (*ranges)[0].first == 0 && (*ranges)[0].count == 6 &&
+                    (*ranges)[1].first == 12 && (*ranges)[1].count == 6,
+                "Hidden LOD sections reappeared or stale coalesced visibility was used");
+    }
+    Require(!ws::UsesSegmentedIndices(Type::kTriShape) && !ws::UsesSegmentedIndices(Type::kLODMultiIndexTriShape),
+            "a non-segmented shape would be read as segmented geometry");
     segments[1].unkFlags = 1;
     const auto merged = ws::VisibleSegments(std::span<const RE::SegmentData>(segments), 18, false);
     Require(!(!merged || merged->size() != 1 || merged->front().count != 18),

@@ -255,7 +255,7 @@ struct alignas(16) RenderParams
     Float4 shadow{}; // enabled, inverse map size, depth bias, directional ambient enabled
     Float4 effect{}; // effect shader, palette color, palette alpha, color scale
     Float4 tint{1, 1, 1, 1};
-    Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, reserved
+    Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
     Mat4 previousShadowView{Mat4::Identity()};
     Float4 shadowTransition{1, 0, 0, 0}; // completed-map interpolation, remaining slots unused
     Float4 exteriorDepth{}; // near plane, reversed projection, independent exterior view, scene output

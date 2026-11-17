@@ -1,3 +1,4 @@
+// Classify geometry and material features supported by exterior capture.
 #pragma once
 #include "core/AssetPath.h"
 #include <string_view>
@@ -30,6 +31,25 @@ inline bool IsObjectLODProxy(bool objectLOD, bool landscape, std::string texture
     texture = NormalizeAssetPath(std::move(texture));
     return objectLOD || texture.starts_with("lod/") || texture.find("/lod/") != std::string::npos;
 }
+
+// Wind weights and object-LOD vertex alpha are auxiliary material data.
+inline constexpr bool IgnoreVertexOpacity(bool lighting, bool wind, bool objectLOD) noexcept
+{
+    return lighting && (wind || objectLOD);
+}
+
+// Single-sided wind materials may author each side of a thin mesh as a separate surface.
+inline constexpr bool CullWindBackFaces(bool lighting, bool wind, bool twoSided) noexcept
+{
+    return lighting && wind && !twoSided;
+}
+
+// Both segmented shape types share the sub-index range layout.
+template <class Type> constexpr bool UsesSegmentedIndices(Type type) noexcept
+{
+    return type == Type::kSubIndexTriShape || type == Type::kSubIndexLandTriShape;
+}
+
 // Budget selection must retain the loaded skyline before local detail.
 inline bool CaptureBefore(bool distantA, float distanceA, bool distantB, float distanceB)
 {

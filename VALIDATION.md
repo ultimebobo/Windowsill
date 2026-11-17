@@ -2,6 +2,16 @@
 
 Windowsill is experimental. Automated checks exercise isolated geometry and rendering behavior; they do not establish in-game visual quality or runtime compatibility.
 
+## Market roofs and exterior LOD overlap
+
+The three installed animated Whiterun stall models use a wind shader and an alpha-test threshold of 128 on the fabric roof. Of the 384 roof vertices, 149 have wind weights at or below that threshold. Applying the weights to texture opacity cut away opaque fabric. The color and shadow passes now use texture and material opacity for wind and object-LOD lighting techniques. Ordinary vertex opacity and texture cutouts still apply.
+
+The follow-up confirmed that mountain and snowy ground clipping is gone from the Hall of the Elements and that the stall roofs still clip. Every mip level of the installed roof diffuse has fully opaque alpha. The stall meshes author separately colored fabric faces on both sides. Across the three models, 8,625 of 10,378 sampled roof points have two oppositely wound surfaces within 0.2 units of depth. The surfaces use substantially different vertex colors, so drawing both lets the facing-away surface show through wherever the depth ordering crosses or ties. Exterior color draws now cull backfaces on single-sided wind lighting materials and preserve the explicit two-sided flag.
+
+The College capture log shows active reversed D32 depth and both detailed and distant geometry. Overlapping meshes can still intersect at that precision. The exterior pass now compares coarse fragments with a copy of the nearest detailed depth. Detailed coverage wins within a projected sample footprint, capped at eight native units. Coarse scenery fills uncovered pixels and can still occlude detail when it is genuinely closer. Capture also uses the selected index ranges of segmented landscape shapes, as it already does for segmented object LOD. The LOD and water passes share an R32 depth-copy target populated inside the window scissor.
+
+The regressions use the production material bindings, rasterizers and shaders to check wind weights, real texture cutouts, facing-side stability over camera motion, authored two-sided materials, LOD geometry that crosses a detailed surface, uncovered distant scenery, foreground occlusion, and varying portal scale and projection. The revised stall roofs still need an in-game comparison after a fresh exterior capture.
+
 ## Exterior water and scenery motion
 
 The College of Winterhold exterior export includes rigid path-driven birds and skinned birds driven by a looping transform sequence. The sampled transforms are evaluated at presentation time and share the same pause-aware clock as effect animation. Capture selects supported controller and material types through the loaded scene.

@@ -364,14 +364,19 @@ float SunVisibility(float3 world, float facing)
     return lerp(previous, current, ShadowTransition.x);
 }
 
+// Convert vertex alpha to opacity only for materials that use it that way.
+float VertexOpacity(float vertexAlpha)
+{
+    return Detail.w > 0 ? 1 : vertexAlpha;
+}
+
 // Discard fragments that fail the material alpha test.
-void AlphaTest(float4 albedo, float vertexAlpha)
+void AlphaTest(float alpha)
 {
     if (Surface.x < 0)
     {
         return;
     }
-    float alpha = albedo.a * Surface.z * vertexAlpha;
     bool visible = true;
     switch ((int)Surface.y)
     {
@@ -408,7 +413,7 @@ void ShadowPS(Varying input)
         float3 host = abs(mul(HostVolume, float4(input.world, 1)).xyz);
         clip(max(host.x, max(host.y, host.z)) - 1);
     }
-    AlphaTest(Diffuse.Sample(SurfaceSampler, input.uv), input.color.a);
+    AlphaTest(Diffuse.Sample(SurfaceSampler, input.uv).a * Surface.z * VertexOpacity(input.color.a));
 }
 
 // Project a point onto the horizontal and vertical axes of an estimated opening.
@@ -535,8 +540,9 @@ float4 ScenePS(Varying input) : SV_TARGET
         }
     }
     float4 albedo = Diffuse.Sample(SurfaceSampler, input.uv);
-    AlphaTest(albedo, input.color.a);
-    float alpha = saturate(albedo.a * Surface.z * input.color.a);
+    float opacity = albedo.a * Surface.z * VertexOpacity(input.color.a);
+    AlphaTest(opacity);
+    float alpha = saturate(opacity);
     if (Effect.x > 0)
     {
         float3 source = Material.w > 0 ? Encode(albedo.rgb) : albedo.rgb;
@@ -574,6 +580,29 @@ float4 ScenePS(Varying input) : SV_TARGET
     // Opaque materials often use texture alpha as a material mask. Only the
     // transparent pass enables blending; its surfaces retain authored opacity.
     return float4(Linear(lerp(color, lerp(FogNear.rgb, FogColor.rgb, fog), fog) * Settings.x), alpha);
+}
+
+// Copy the current depth sample to a color target inside the window scissor.
+float CopySceneryDepthPS(float4 position : SV_POSITION) : SV_TARGET
+{
+    return ExteriorDepth.Load(int3(int2(position.xy), 0));
+}
+
+// Give detailed surfaces precedence where their depth coincides with a coarse mesh.
+float4 LODScenePS(Varying input) : SV_TARGET
+{
+    float detailed = ExteriorDepth.Load(int3(int2(input.pos.xy), 0));
+    if (detailed > 0 && input.pos.z >= detailed)
+    {
+        float lodDistance = ExteriorDepthParams.x / input.pos.z;
+        float separation = lodDistance * (input.pos.z - detailed) / detailed * Quality.z;
+        // Use one exterior sample's footprint, capped in native world units
+        // so genuinely closer scenery still occludes distant detail.
+        float2 focalScale = float2(length(ViewProjection[0].xyz), length(ViewProjection[1].xyz));
+        float2 footprint = (2 * lodDistance * Quality.z) * Viewport.xy / max(focalScale, 0.001);
+        clip(separation - min(8, max(footprint.x, footprint.y)));
+    }
+    return ScenePS(input);
 }
 
 // Evaluate a wrapping ripple layer, leaving missing or zero-strength layers flat.
