@@ -83,7 +83,7 @@ export function createSourcePackagingInputs(root) {
   for (const directory of ['tests', 'tools'])
     fs.mkdirSync(path.join(root, directory), {recursive : true});
   for (const name of ['CMakeLists.txt', 'Build.ps1', 'Build-Dependencies.ps1', 'README.md', 'ARCHITECTURE.md',
-                      'VALIDATION.md', 'IMPLEMENTATION_PLAN.md', 'THIRD_PARTY.md', '.gitignore', '.clang-format'])
+                      'THIRD_PARTY.md', '.gitignore', '.clang-format'])
     writeFixture(root, name, name);
   writeFixture(root, 'src/example.cpp', 'source fixture');
   writeFixture(commonlib, 'example.cpp', 'CommonLib fixture');

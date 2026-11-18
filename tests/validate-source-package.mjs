@@ -25,8 +25,8 @@ test('standalone source ZIP contains current project and corresponding dependenc
     assert.doesNotMatch(name, /\.(bsa|nif|dds|esm)$/i);
   for (const directory of ['src', 'tests', 'tools', 'config', 'licenses'])
     assertCurrentSource(entries, directory);
-  for (const name of ['IMPLEMENTATION_PLAN.md', 'ARCHITECTURE.md', 'Build.ps1', 'Build-Dependencies.ps1',
-                      'CMakeLists.txt', 'README.md', 'THIRD_PARTY.md', 'VALIDATION.md', '.clang-format'])
+  for (const name of ['ARCHITECTURE.md', 'Build.ps1', 'Build-Dependencies.ps1',
+                      'CMakeLists.txt', 'README.md', 'THIRD_PARTY.md', '.clang-format'])
     assert.deepEqual(entries.get(name), fs.readFileSync(path.join(projectRoot, name)),
                      `Stale packaged source: ${name}`);
   for (const name of ['src/REL/IDDB.cpp', 'COPYING.txt', 'EXCEPTIONS.md'])

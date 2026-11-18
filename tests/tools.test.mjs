@@ -147,10 +147,17 @@ test('SKSE metadata reader checks the real Release DLL without executing it', ()
   assert.equal(metadata.addressLibraryV5, true);
   assert.throws(() => readSKSEMetadata(Buffer.from('bad')), /Not a PE/);
 });
-test('source packaging preserves dependency archives and manifest hashes', () => {
+test('source packaging needs only maintained project files and preserves dependency hashes', () => {
   const inputs = createSourcePackagingInputs(path.join(workspace, 'source-package'));
+  writeFixture(inputs.root, 'scratch-notes.md', 'Local notes do not belong in the source package');
   const source = createSourcePackage(inputs);
   const sourceFiles = unzip(fs.readFileSync(source.filename));
+  const projectFiles = ['CMakeLists.txt', 'Build.ps1', 'Build-Dependencies.ps1', 'README.md',
+                        'ARCHITECTURE.md', 'THIRD_PARTY.md', 'LICENSE', '.gitignore', '.clang-format'];
+  assert.deepEqual([...sourceFiles.keys()].filter(name => !name.includes('/')).sort(),
+                   [...projectFiles, 'SOURCE-MANIFEST.json'].sort());
+  for (const name of projectFiles)
+    assert.deepEqual(sourceFiles.get(name), fs.readFileSync(path.join(inputs.root, name)));
   assert.equal(sourceFiles.get('src/example.cpp').toString(), 'source fixture');
   const manifest = JSON.parse(sourceFiles.get('SOURCE-MANIFEST.json'));
   assert.equal(manifest.archives.length, 3);

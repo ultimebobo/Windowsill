@@ -2,14 +2,6 @@
 
 Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
 
-Version 0.2.46 adds verified glass coverage for Riton Solitude 2K's `SWindow03`, keeps adjacent Blue Palace cupola bays separate, and limits geometry-only fallback to single-plane interior draws. Restart Skyrim and capture outside the palace again before reopening its placement capture.
-
-Version 0.2.45 gives loaded buildings and other large statics a chance to retain their main surfaces before nearby detail fills the capture budget. Restart Skyrim and capture outdoors again after installing. The `Exterior coverage` line describes the snapshot actually used for the room.
-
-Version 0.2.44 prioritizes diffuse-textured scenery under memory pressure, preserves highlight detail with high-gain weather settings, and defaults to native-resolution exterior targets above 1080p. Restart Skyrim and capture outdoors again after installing.
-
-Version 0.2.43 improves automatic apertures for muted tinted glass, frosted warm glass and broad dark framing. Detection uses loaded diffuse and normal textures without location or asset-name exceptions. Existing general profiles still take precedence in mode 1: use `AutoApertures=2` to detect additional atlas regions used by custom meshes, including Birna's front windows in The Great City of Winterhold. Restart Skyrim and recapture outdoors after installing; in-game visual confirmation remains pending.
-
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
 
 ## Features
@@ -32,7 +24,7 @@ Windowsill does not replace architecture or override cells, worldspaces, placed 
 
 For component responsibilities, dependency contracts and the scene/render workflow, see [the architecture guide](ARCHITECTURE.md).
 
-**The project is experimental. Automated checks cover rendering and geometry logic, but in-game visual acceptance, performance, and broad compatibility remain unverified.** See [validation](VALIDATION.md) and the [development roadmap](IMPLEMENTATION_PLAN.md).
+**The project is experimental. Automated checks cover rendering and geometry logic, but in-game visual acceptance, performance, and broad compatibility remain unverified.**
 
 ## Requirements
 
@@ -104,9 +96,9 @@ Window correspondence groups nearby coplanar glass pieces into physical openings
 
 Nearby openings that may share a room are checked together across rows, corners, and heights. When initial placements separate those windows or reverse their order, nearby measured openings can support a shared horizontal and vertical fit. This preserves lateral order and relative heights, and gives missing counterparts estimates that follow the rest of the group. Two faces of a thin opening share one exterior anchor. Curved facades use an ordered angular fit, including partial arcs and measured exterior glazing. Mapping snapshots record which method produced each placement.
 
-Version 0.2.33 also recognizes circular rooms and complete exterior drums from framing on discovered window materials. When glass faces are absent, their views follow measured frame centres and the fitted circumference instead of unrelated dormers or building-box faces. These placements remain explicit facade estimates. Regressions assert opening identity for partial courtyard/front/side rows and all panes around circular rooms, including production GPU readback. See [VALIDATION.md](VALIDATION.md) for the local bedroom/cupola replay and remaining live verification.
+Circular rooms and complete exterior drums can be recognized from framing on discovered window materials. When glass faces are absent, their views follow measured frame centres and the fitted circumference. These placements remain explicit facade estimates.
 
-Version 0.2.34 constrains entrance-adjacent views with a local fit supported by actual opening pairs, retaining separate facade choices for distant parts of the same interior wall. Nearby buildings with entrances into other interiors are excluded from the connected host even when their bounds overlap. Decorated arch caps and bodies share one portal. Regression tests cover these cases while preserving the confirmed bedroom and cupola matches. Restart and capture outdoors again after installing to collect the new building-ownership evidence.
+Entrance-adjacent views use a local fit supported by actual opening pairs, retaining separate facade choices for distant parts of the same interior wall. Nearby buildings with entrances into other interiors are excluded from the connected host even when their bounds overlap. Decorated arch caps and bodies share one portal.
 
 Building discovery includes substantially overlapping connected shell pieces, such as Dragonsreach's entrance and main hall, and combines their oriented bounds. Mere box contact does not join neighboring buildings. Windows without counterparts receive distinct fitted facade views; shell-box faces cover walls without exterior glass. The legacy `WindowMatchDistance` and `WindowAnchorDistance` INI keys are ignored.
 
@@ -114,9 +106,7 @@ Exterior window discovery includes camera/occlusion-culled surfaces and shares t
 
 Matching is an inference from loaded geometry, not an authored link in Skyrim's records. Repeated symmetric wall rows, different storey structures, partial discovery, unusual/reversed mesh winding, disconnected building pieces, inaccurate host selection and multiple painted windows on one surface can remain ambiguous. Shell-box fallback approximates walls from the building envelope, including its record-bound margin; it does not reconstruct concave or stepped architecture. Only upright, approximately vertical window surfaces are supported by this alignment pass. Windows without a compatible exterior opening use an estimated view. If no facade anchor is available, the view uses the entrance transform. The renderer applies PaneRange and MaxPanes after estimating the views. Each visible aligned surface adds a scenery pass; scissor rectangles and window-frustum culling bound the work, and completed shadow maps are shared. Live performance remains unmeasured.
 
-Version 0.2.17 fixes a confirmed resource-release crash during DLL shutdown and skips capture until the destination cell is attached and agrees with the engine's active interior/exterior state. Save/load resets are serialized with scene updates. Scene, renderer, and scheduler state live until process exit, avoiding late graphics releases and worker joins under the loader lock; normal gameplay resets still release captured resources. Restart Skyrim after installing. Repeated outdoor transitions still require live verification; see [VALIDATION.md](VALIDATION.md) for the crash evidence and limits.
-
-Version 0.2.18 adds the shared Solitude `SWindow03` glass layout used in the Blue Palace. `GlassOpacity=0.35` retains 35% of the game's original rendered glass over the exterior, preserving its texture, colored decoration, glow and material shading even against dark scenery. Opaque frames and leading stay original. `0` fully replaces the glass; `1` keeps its original opaque appearance. Existing INIs without this setting use the new default. Restart Skyrim after installing.
+`GlassOpacity=0.35` retains 35% of the game's original rendered glass over the exterior, preserving its texture, colored decoration, glow and material shading even against dark scenery. Opaque frames and leading stay original. `0` fully replaces the glass; `1` keeps its original opaque appearance.
 
 `GlassTint=0.65` additionally filters the exterior with the source texture's color. Its range is `0` (no filter) to `1` (full source-color filtering). `GlassTransmission` controls transmitted brightness independently of the retained glass layer. Texture alpha remains a material mask; detected or profiled apertures define where glass can transmit.
 
@@ -138,11 +128,9 @@ Live engine weather changes take precedence. If an in-progress weather blend fre
 
 This is an exterior lighting simulation. Image-space grading uses a fixed outdoor contrast pivot; view-dependent eye adaptation, bloom and renderer-specific postprocessing are not copied from the room or reproduced exactly.
 
-Version 0.2.19 replaces the round procedural snow overlay with perspective-sized sprites from the current/outgoing weather's particle texture, including texture replacers. Particle sizes, gravity, rotation, atlas layout, volume, density and transition thresholds come from the weather's shader-particle record. Exterior emitter wind is retained when available. Particles render behind the window and respect retained scenery depth, then receive the same glass and exterior grading as the view. Invalid or missing particle resources omit that layer. Particle placement, density conversion, rain streaking and shelter occlusion remain approximations; Skyrim's outdoor particle pass is not replayed.
+Precipitation uses perspective-sized sprites from the current/outgoing weather's particle texture, including texture replacers. Particle sizes, gravity, rotation, atlas layout, volume, density and transition thresholds come from the weather's shader-particle record. Exterior emitter wind is retained when available. Particles render behind the window and respect retained scenery depth, then receive the same glass and exterior grading as the view. Invalid or missing particle resources omit that layer. Particle placement, density conversion, rain streaking and shelter occlusion remain approximations; Skyrim's outdoor particle pass is not replayed.
 
-Fire materials now preserve active float-controller curves for UV offsets/scales, opacity and emission intensity. They advance every presented frame, retain their capture phase and loop mode, and pause with the game. Numeric curve samples are retained without keeping exterior controller targets alive. Version 0.2.23 also preserves authored transforms beneath rotate-about-up and face-center billboard nodes, orienting flame cards toward the mapped indoor camera every frame. This addresses sideways fire cards reported near Windhelm's gate from Candlehearth. Other billboard modes keep their captured pose. Particle emitters, mesh deformation and other controller types remain unsupported. Restart Skyrim and capture outdoors again after updating.
-
-Version 0.2.25 corrects unwanted flame roll introduced by the face-center calculation: the cards now use their authored up axis while facing the mapped camera. This prevents tilted or upside-down flames when viewed from the opposite side or above/below their capture height. Their placement and child offsets remain anchored to the same billboard pivots. In-game acceptance of the reported Candlehearth view remains pending.
+Fire materials preserve active float-controller curves for UV offsets/scales, opacity and emission intensity. They advance every presented frame, retain their capture phase and loop mode, and pause with the game. Numeric curve samples are retained without keeping exterior controller targets alive. Authored transforms beneath rotate-about-up and face-center billboard nodes orient flame cards toward the mapped indoor camera every frame while preserving their authored up axis, placement and child offsets. Other billboard modes keep their captured pose. Particle emitters and unsupported controller types remain static or are omitted.
 
 ## Window profiles
 
@@ -162,9 +150,7 @@ An exact profile identifies a window regardless of its texture name; `IncludeTex
 
 Profiles match exact diffuse texture paths and can restrict a match to a model and shape. Paths are case insensitive and accept either slash style. Place specific overrides before general profiles.
 
-Version 0.2.20 makes exterior building identification independent of camera and occlusion culling when looking for window materials. Entrance matching prefers the building's rotated reference bounds over nearby bounding-sphere centers, including when recovering a door link after entering.
-
-Version 0.2.22 removes the global backface rejection introduced in 0.2.20 after reports of widespread holes and missing ground through Candlehearth windows. Retained scenery and shadow casters render both sides again. The building-identification fix, localized aperture reveals and texture-driven window masks remain active. Restart Skyrim and capture outdoors again after installing; in-game confirmation of restored ground is still pending.
+Exterior building identification is independent of camera and occlusion culling when looking for window materials. Entrance matching prefers the building's rotated reference bounds over nearby bounding-sphere centers, including when recovering a door link after entering.
 
 ```ini
 [textures/example/customwindow.dds]

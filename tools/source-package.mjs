@@ -1,3 +1,4 @@
+// Package project sources and the corresponding sources of linked dependencies.
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -5,14 +6,16 @@ import {makeZip} from './lib/zip.mjs';
 import {addFile, addTree, jsonBuffer, sha256} from './lib/package-files.mjs';
 import {projectRoot, release, dependencyArchives, sourceArchiveName, isMain} from './lib/project.mjs';
 
+// Collect source trees and the maintained build, usage, and licensing documents.
 function addProjectSources(entries, root) {
   for (const name of ['src', 'tests', 'tools', 'config', 'licenses'])
     addTree(entries, path.join(root, name), name);
   for (const name of ['CMakeLists.txt', 'Build.ps1', 'Build-Dependencies.ps1', 'README.md', 'ARCHITECTURE.md',
-                      'VALIDATION.md', 'IMPLEMENTATION_PLAN.md', 'THIRD_PARTY.md', 'LICENSE', '.gitignore',
+                      'THIRD_PARTY.md', 'LICENSE', '.gitignore',
                       '.clang-format'])
     addFile(entries, name, path.join(root, name));
 }
+// Include the dependency checkout and record its revision when Git is available.
 function addCommonLibSources(entries, commonlib) {
   if (!fs.existsSync(path.join(commonlib, '.git'))) {
     addTree(entries, commonlib, 'external/CommonLibSSE-NG', name => name !== '.git');
@@ -28,6 +31,7 @@ function addCommonLibSources(entries, commonlib) {
   }
   return revision;
 }
+// Include upstream archives and record hashes for their source manifest.
 function addDependencyArchives(entries, root, downloads) {
   const manifest = [];
   for (const archive of dependencyArchives) {
@@ -42,6 +46,7 @@ function addDependencyArchives(entries, root, downloads) {
   }
   return manifest;
 }
+// Include dependency port files, notices, and the installed header-only source.
 function addDependencyNotices(entries, root, dependencies, vcpkg) {
   for (const dependency of ['fmt', 'spdlog', 'directxtk', 'rapidcsv']) {
     const local = path.join(root, 'third_party/vcpkg-ports', dependency);
@@ -59,6 +64,7 @@ function addDependencyNotices(entries, root, dependencies, vcpkg) {
   }
   addFile(entries, 'third_party/rapidcsv/rapidcsv.h', path.join(dependencies, 'include/rapidcsv.h'));
 }
+// Write a corresponding-source ZIP from explicit project and dependency inputs.
 export function createSourcePackage({commonlib, dependencies, downloads, vcpkg, root = projectRoot}) {
   const entries = new Map();
   addProjectSources(entries, root);
@@ -80,6 +86,7 @@ export function createSourcePackage({commonlib, dependencies, downloads, vcpkg, 
   fs.writeFileSync(filename, makeZip(entries));
   return {filename, files : entries.size, revision};
 }
+// Parse command-line inputs and report the generated source distribution.
 function main(arguments_) {
   const [commonlib, dependencies, downloads, vcpkg] = arguments_;
   if (!commonlib || !dependencies)
