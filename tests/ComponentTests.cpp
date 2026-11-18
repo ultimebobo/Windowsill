@@ -337,7 +337,7 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     waterDraw.diffuse.Reset();
     auto water = std::make_shared<WaterSurface>();
     water->material.deep = {.1f, .2f, .7f, 1};
-    water->material.shallow = {.8f, .25f, .1f, 1};
+    water->material.shallow = {.8f, .25f, .1f, 192};
     water->material.reflection = {1, 1, 1, 1};
     water->material.lighting = {.1f, 3, 1, 0};
     water->material.layers[0] = {1, 1, .5f, 0};
@@ -407,6 +407,33 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     Require(deep.z > deep.x && shore.x > shore.z, "underwater terrain depth did not shade the shoreline");
     Require(std::abs(deep.x - moving.x) > .02f, "animated water normal did not change reflected sunlight");
     Require(blocked.w == 0, "water overwrote foreground terrain");
+    water->material.shallow.w = 8;
+    const auto shortDepthRange = render(.45f, 0);
+    water->material.shallow.w = 2048;
+    const auto longDepthRange = render(.45f, 0);
+    Require(shortDepthRange.z > longDepthRange.z && shortDepthRange.x < longDepthRange.x,
+            "Water ignored its authored shoreline depth range");
+    water->material.shallow.w = 192;
+    water->material.lighting.z = 0;
+    const auto noSun = render(0, 0);
+    Require(std::max(deep.x, moving.x) > noSun.x + .01f,
+            "Water ignored its sun specular strength");
+    water->material.lighting.z = 1;
+    // Replay the capture fallback through the production bindings and shader at its reduced rate.
+    const auto fallbackVelocity = WaterFallbackVelocity(0);
+    water->material.layers[0].z = fallbackVelocity[0];
+    water->material.layers[0].w = fallbackVelocity[1];
+    const auto slowCurrent = render(0, 5);
+    Require(std::max({std::abs(slowCurrent.x - deep.x), std::abs(slowCurrent.y - deep.y),
+                      std::abs(slowCurrent.z - deep.z)}) > .001f,
+            "Slower fallback water rendered completely still");
+    water->material.layers[0].z = .08f;
+    water->material.layers[0].w = -.06f;
+    const auto originalCurrent = render(0, 1.25);
+    Require(slowCurrent.x == originalCurrent.x && slowCurrent.y == originalCurrent.y &&
+                slowCurrent.z == originalCurrent.z,
+            "Fallback water no longer renders at one quarter of the original current speed");
+    water->material.layers[0] = {1, 1, .5f, 0};
     render(0, 0);
     auto* target = gpu.sceneRTV.Get();
     gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
@@ -418,6 +445,49 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
     const auto behindWater = ReadExteriorColor(gpu, 16, 32);
     Require(behindWater.x == deep.x && behindWater.z == deep.z, "water failed to write the nearest depth");
+
+    params.view.m[3][3] = 512;
+    water->normals[0].Reset();
+    params.camera.w = 0;
+    const auto still = render(0, 0);
+    params.camera.w = 13;
+    const auto later = render(0, 13);
+    Require(still.x == later.x && still.y == later.y && still.z == later.z,
+            "Missing water normals introduced synthetic waves or current");
+
+    RequireD3D(gpu.device->CreateShaderResourceView(normal.Get(), nullptr, &water->normals[0]));
+    // Check consecutive frames on a steep sheet with stretched mesh UVs and sharp sunlight.
+    auto slopeVertices = std::to_array(vertices);
+    slopeVertices[0].z = slopeVertices[1].z = -.5f;
+    slopeVertices[2].z = slopeVertices[3].z = 1.5f;
+    gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, slopeVertices.data(), 0, 0);
+    water->material.layers[0] = {512, 2, .5f, 0};
+    water->material.lighting.y = 1024;
+    params.camera = {0, 0, 2, 0};
+    const auto filtered = render(0, 0);
+    for (unsigned frame = 1; frame <= 16; ++frame)
+    {
+        const auto sample = render(0, frame / 60.0);
+        Require(std::isfinite(sample.x) && std::isfinite(sample.y) && std::isfinite(sample.z) &&
+                    std::abs(sample.x - filtered.x) < .005f && std::abs(sample.y - filtered.y) < .005f &&
+                    std::abs(sample.z - filtered.z) < .005f,
+                "Unresolved sloping water normals flashed across consecutive frames");
+    }
+
+    // Mirrored and collapsed UVs must still yield finite lighting on sloping geometry.
+    water->material.layers[0].x = 1;
+    for (bool collapsed : {false, true})
+    {
+        for (auto& vertex : slopeVertices)
+        {
+            vertex.u = collapsed ? 0 : (vertex.x < 0 ? 0x3c00 : 0);
+            vertex.v = collapsed ? 0 : vertex.v;
+        }
+        gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, slopeVertices.data(), 0, 0);
+        const auto sample = render(0, .25);
+        Require(sample.w == 1 && std::isfinite(sample.x) && std::isfinite(sample.y) && std::isfinite(sample.z),
+                "Mirrored or collapsed water UVs produced invalid slope lighting");
+    }
     gpu.context->ClearState();
 }
 

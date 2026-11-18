@@ -64,13 +64,34 @@ void CheckObjectMotion()
             "A one-shot transform failed to hold its final pose");
 }
 
-// Confirm normal-map movement keeps its authored speed and direction over long visits.
+// Check slower fallback currents, authored velocities, and precise long-session phase wrapping.
 void CheckWaterMotion()
 {
+    Require(WaterLayerFrequency(250, false) == 16.384f && WaterLayerFrequency(250, true) == 4,
+            "World and mesh water UVs no longer describe the authored wavelength");
     const auto velocity = WaterScrollVelocity(270, .025f);
     Require(std::abs(velocity[0] + .025f) < .0001f && std::abs(velocity[1]) < .0001f,
             "Water record direction or authored speed changed");
     WaterMaterial water;
+    for (std::size_t i = 0; i < water.layers.size(); ++i)
+    {
+        const auto fallback = WaterFallbackVelocity(i);
+        const float layerIndex = static_cast<float>(i);
+        const std::array<float, 2> original{.08f + .025f * layerIndex, -.06f + .04f * layerIndex};
+        Require(fallback[0] != 0 && fallback[0] == original[0] * .25f &&
+                    fallback[1] == original[1] * .25f,
+                "Unassociated water stopped moving or lost its slower fallback current");
+        water.layers[i] = {1, .5f, fallback[0], fallback[1]};
+    }
+    const auto flowing = WaterLayersAt(water, 4);
+    Require(std::abs(flowing[0].z - .08f) < .0001f && std::abs(flowing[0].w + .06f) < .0001f,
+            "Fallback water did not take four seconds to advance one original second");
+    water.layers = {};
+    water.phases[0] = {.25f, -.5f};
+    const auto stationary = WaterLayersAt(water, 120);
+    Require(stationary[0].z == .25f && stationary[0].w == -.5f,
+            "An explicitly stationary water layer acquired a current");
+    water.phases = {};
     water.layers = {{{2, .5f, .125f, -.25f}, {4, .25f, 0, .5f}, {1, 0, 0, 0}}};
     const auto layers = WaterLayersAt(water, 65536.5);
     Require(layers[0].x == 2 && layers[0].y == .5f && layers[0].z == .0625f && layers[0].w == -.125f &&

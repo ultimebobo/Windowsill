@@ -199,12 +199,12 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
                       SafeFloat(value.blue, .25f, 0, 1), extra};
     };
     material.deep = color(source.deepWaterColor, 1);
-    material.shallow = color(source.shallowWaterColor, 1);
+    material.shallow = color(source.shallowWaterColor, SafeFloat(source.aboveWaterFogDistFar, 192, 1, 1e6f));
     const bool reflect = flags.any(Flag::kUseReflections, Flag::kUseCubemapReflections, Flag::kLODWater);
     material.reflection = color(source.reflectionColor, reflect ? SafeFloat(source.reflectionAmount, .65f, 0, 1) : 0);
     material.lighting = {SafeFloat(source.fresnelAmount, .04f, 0, 1),
                        SafeFloat(source.sunSpecularPower, 128, 1, 1024),
-                       SafeFloat(source.sunSparkleMagnitude, .25f, 0, 4),
+                       type ? SafeFloat(type->data.sunSpecularMagnitude, 1, 0, 4) : 1.f,
                        flags.any(Flag::kVertexAlphaDepth) ? 1.f : 0.f};
     material.useVertexUV = flags.any(Flag::kVertexUV) && draw.hasUV;
     const RE::NiPoint2 scroll[]{source.normalScroll1, source.normalScroll2, source.normalScroll3};
@@ -215,7 +215,7 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
         water->normals[i] = TextureView(normals[i], draw);
         const float wavelength = SafeFloat(source.uvScaleA[i], 256, 1, 32768);
         const float strength = SafeFloat(source.amplitudeA[i], .2f, 0, 2);
-        std::array<float, 2> velocity{.08f + .025f * i, -.06f + .04f * i};
+        auto velocity = WaterFallbackVelocity(i);
         if (type)
         {
             // The material stores the current offsets. The water record defines their speed and bearing.
@@ -224,7 +224,7 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
             velocity = WaterScrollVelocity(direction, speed);
         }
         material.phases[i] = {SafeFloat(scroll[i].x, 0, -1e6f, 1e6f), SafeFloat(scroll[i].y, 0, -1e6f, 1e6f)};
-        material.layers[i] = {(material.useVertexUV ? 1.f : 4096.f) / wavelength, strength, velocity[0], velocity[1]};
+        material.layers[i] = {WaterLayerFrequency(wavelength, material.useVertexUV), strength, velocity[0], velocity[1]};
     }
     if (flags.any(Flag::kUseCubemapReflections))
     {

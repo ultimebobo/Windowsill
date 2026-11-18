@@ -14,6 +14,12 @@ The regressions use the production material bindings, rasterizers and shaders to
 
 ## Exterior water and scenery motion
 
+The initial water rework stopped surfaces without water records, and the subsequent live Whiterun check confirmed that this removed too much motion. These surfaces now animate at one quarter of the original fallback current speed, preserving the original layer directions. Surfaces without normal textures still omit synthetic waves. Mesh UVs now use the engine's thousand-unit wavelength convention. Full normal samples blend in a surface frame independent of UV stretching, unresolved texture detail fades, and sun highlights broaden with normal variance. Shoreline color uses the material's depth range, and sunlight uses the water record's sun specular magnitude rather than its separate sparkle magnitude.
+
+Regressions exercise authored wavelength, slower nonzero fallback motion, explicitly stationary authored layers and phase wrapping in the production material helpers, plus the production D3D11 bindings and water shader across consecutive frames on a steep sheet with unresolved normals. The shader also replays five seconds of fallback motion against 1.25 seconds at the original speed and requires visible pixel changes. Missing normal maps, mirrored and collapsed UVs, shoreline depth, moving ripples and foreground/later-geometry occlusion are covered. The reported excessive current outside Dragonsreach and blue/white flashing seen from the Bannered Mare still need an in-game comparison after a fresh exterior capture; software rendering does not establish visual acceptance in either location.
+
+The Release DLL builds successfully. All 15 native suites and all four installable-package checks pass for the water rework.
+
 The College of Winterhold exterior export includes rigid path-driven birds and skinned birds driven by a looping transform sequence. The sampled transforms are evaluated at presentation time and share the same pause-aware clock as effect animation. Capture selects supported controller and material types through the loaded scene.
 
 The native regressions exercise path phase, reverse and clamped playback, weighted vertex motion, shared track accounting and all-or-nothing skin partition retention. The D3D11 WARP fixture runs the production water bindings and shader to verify shoreline coloration, ripple movement, foreground terrain occlusion and depth rejection behind water.

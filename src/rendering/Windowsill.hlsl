@@ -605,10 +605,23 @@ float4 LODScenePS(Varying input) : SV_TARGET
     return ScenePS(input);
 }
 
-// Evaluate a wrapping ripple layer, leaving missing or zero-strength layers flat.
-float2 WaterRipple(Texture2D<float4> normalMap, float2 uv, float4 layer)
+// Accumulate a complete tangent-space normal, leaving absent layers neutral.
+float3 WaterRipple(Texture2D<float4> normalMap, float2 uv, float4 layer)
 {
-    return layer.y > 0 ? (normalMap.Sample(SurfaceSampler, uv * layer.x + layer.zw).rg * 2 - 1) * layer.y : 0;
+    if (layer.y <= 0)
+    {
+        return 0;
+    }
+    float2 location = uv * layer.x + layer.zw;
+    float3 sample = normalMap.Sample(SurfaceSampler, location).rgb * 2 - 1;
+    uint width, height, levels;
+    normalMap.GetDimensions(0, width, height, levels);
+    float2 dimensions = float2(width, height);
+    float footprint = max(length(ddx(location) * dimensions), length(ddy(location) * dimensions));
+    // Textures without a full mip chain must also become calm below the pixel footprint.
+    float unresolved = max(0, log2(max(footprint, 1)) - (max(levels, 1u) - 1));
+    sample.xy *= 1 - smoothstep(0, 2, unresolved);
+    return float3(sample.xy, max(sample.z, 0)) * layer.y;
 }
 
 // Shade retained water using the terrain depth, outdoor light and authored normals.
@@ -619,26 +632,24 @@ float4 WaterPS(Varying input) : SV_TARGET
     float3 flat = normalize(cross(dy, dx));
     flat *= dot(flat, view) < 0 ? -1 : 1;
     float2 uv = WaterDeep.w > 0 ? input.uv : mul(SkyBasis, float4(input.world, 1)).xy / 4096;
-    float2 slope = WaterRipple(WaterNormal0, uv, WaterLayers[0]) +
-                   WaterRipple(WaterNormal1, uv, WaterLayers[1]) +
-                   WaterRipple(WaterNormal2, uv, WaterLayers[2]);
-    if (WaterLayers[0].y + WaterLayers[1].y + WaterLayers[2].y == 0)
-    {
-        // Water LOD can load without a normal texture. Filter the fallback at distance.
-        float2 phase = uv * float2(135, 92) + Camera.w * float2(0.19, -0.14);
-        float2 width = fwidth(phase);
-        slope = 0.045 * cos(phase) * (1 - smoothstep(0.3, 1.4, width));
-    }
+    float3 ripple = float3(0, 0, 1) + WaterRipple(WaterNormal0, uv, WaterLayers[0]) +
+                    WaterRipple(WaterNormal1, uv, WaterLayers[1]) +
+                    WaterRipple(WaterNormal2, uv, WaterLayers[2]);
     float2 ux = ddx(uv), uy = ddy(uv);
     float3 tangent = cross(dy, flat) * ux.x + cross(flat, dx) * uy.x;
     float3 bitangent = cross(dy, flat) * ux.y + cross(flat, dx) * uy.y;
-    float tangentScale = rsqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
-    float3 normal = normalize(flat + (tangent * slope.x + bitangent * slope.y) * tangentScale);
+    // Remove UV stretching from the lighting frame, including steep and mirrored sheets.
+    tangent *= rsqrt(max(dot(tangent, tangent), 1e-20));
+    bitangent -= tangent * dot(tangent, bitangent);
+    bitangent *= rsqrt(max(dot(bitangent, bitangent), 1e-20));
+    float3 normal = normalize(flat * ripple.z + tangent * ripple.x + bitangent * ripple.y);
+    // A ripple cannot turn the visible sheet into a back-facing mirror at grazing angles.
+    normal = normalize(normal + view * max(0, -dot(normal, view)));
     float distance = length(input.world - Camera.xyz) * Quality.z;
     float terrainZ = ExteriorDepth.Load(int3(int2(input.pos.xy), 0));
     float thickness = (ExteriorDepthParams.x / max(terrainZ, 1e-9) -
                        ExteriorDepthParams.x / max(input.pos.z, 1e-9)) * Quality.z;
-    float depth = smoothstep(0, 192, max(thickness, 0));
+    float depth = smoothstep(0, max(WaterShallow.w, 1), max(thickness, 0));
     if (WaterLighting.w > 0)
     {
         depth = min(depth, input.color.a);
@@ -659,7 +670,11 @@ float4 WaterPS(Varying input) : SV_TARGET
     float3 color = lerp(body, sky, fresnel * WaterReflection.w);
     float3 sun = normalize(LightDirection.xyz);
     float facing = saturate(dot(normal, sun));
-    float highlight = pow(saturate(dot(reflected, sun)), WaterLighting.y);
+    // Broaden unresolved highlights and preserve their energy to prevent temporal sparkle.
+    float variance = dot(ddx(normal), ddx(normal)) + dot(ddy(normal), ddy(normal));
+    float power = WaterLighting.y / (1 + WaterLighting.y * variance);
+    float highlight = pow(saturate(dot(reflected, sun)), power) *
+                      (power + 1) / (WaterLighting.y + 1);
     color += Sunlight.rgb * ImageSpace.x * highlight * facing * WaterLighting.z *
              SunVisibility(input.world, facing);
     float fog = min(FogParams.w, pow(saturate((distance - FogParams.x) / max(1, FogParams.y - FogParams.x)),
