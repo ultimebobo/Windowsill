@@ -552,6 +552,18 @@ void ShaderFixture::CheckProfileMasks()
     Require(std::abs(readEntryAt(36)[2]) > .9f && readEntryAt(38)[2] == 0,
             "The weather aperture did not follow the feathered glass");
 
+    // A one-texel opaque bar between broad panes must remain opaque when
+    // magnified, rather than losing its center to the cubic reconstruction.
+    const unsigned char barPixels[]{255, 255, 255, 255, 0, 255, 255, 255};
+    auto narrowBar = MakeTexture(DXGI_FORMAT_R8_UNORM, 8, 1, barPixels, 8);
+    auto* narrowView = narrowBar.srv.Get();
+    context->PSSetShaderResources(3, 1, &narrowView);
+    Composite(tinted.srv.Get(), depthMatch.srv.Get());
+    Require(ReadPixel(35)[2] > 230 && ReadPixel(36)[2] > 230,
+            "Magnification made the center of a thin opaque bar translucent");
+    Require(ReadPixel(20)[2] == 0 && ReadPixel(52)[2] == 0,
+            "Protecting a magnified bar closed adjacent panes");
+
     // With no texture mask, the inset in room space drives both passes.
     const auto saved = params;
     params.material.z = 0;

@@ -52,10 +52,14 @@ groupshared uint AlignedCounts[64];
 groupshared uint4 ColorCounts[64];
 groupshared uint4 GlowCounts[64];
 groupshared uint2 GlowDetailCounts[64];
+groupshared uint2 GlowMaterialEdges[64];
+groupshared uint GlowIntensitySum[64];
 groupshared uint ReflectionSum[64];
 groupshared uint2 WideReflectionEdges[64];
 groupshared uint4 MaterialPopulations[64];
 groupshared uint2 MaterialEdges[64];
+groupshared uint NeutralCounts[64];
+groupshared uint LuminanceHistogram[64];
 
 static const uint ReflectionMask = 1;
 static const uint CoolGlass = 2;
@@ -64,6 +68,9 @@ static const uint AlignedGlow = 4;
 static const uint TexturedGlow = 5;
 static const uint BrightReflectionMask = 6;
 static const uint AlignedMaterialMask = 7;
+static const uint ReliefGlow = 8;
+static const uint NeutralGlow = 9;
+static const uint FeatheredGlowFlag = 1u << 8;
 static const uint EnvironmentInput = 1;
 static const uint GlowInput = 2;
 static const uint MaterialInput = 4;
@@ -127,10 +134,49 @@ float GoldPigment(float3 color)
     return min(color.r - color.b, min(color.g - color.b + 6.0 / 255, color.r * 0.25));
 }
 
+// Separate neutral pane and frame populations and bound the shaded frame fringe.
+uint NeutralPaneLevels()
+{
+    float sum = 0;
+    [unroll]
+    for (uint bin = 0; bin < 64; ++bin)
+    {
+        sum += LuminanceHistogram[bin] * (bin + 0.5);
+    }
+    const uint total = AtlasSamplesPerAxis * AtlasSamplesPerAxis;
+    uint weight = 0;
+    float partial = 0, best = 0, dark = 0, bright = 0;
+    [loop]
+    for (uint split = 0; split < 63; ++split)
+    {
+        weight += LuminanceHistogram[split];
+        partial += LuminanceHistogram[split] * (split + 0.5);
+        if (min(weight, total - weight) < total / 8)
+        {
+            continue;
+        }
+        float low = partial / weight;
+        float high = (sum - partial) / (total - weight);
+        float separation = weight * float(total - weight) * (high - low) * (high - low);
+        if (separation > best)
+        {
+            best = separation;
+            dark = low;
+            bright = high;
+        }
+    }
+    uint pane = uint(round(lerp(dark, bright, 0.25) * (255.0 / 64)));
+    uint fringe = uint(round(lerp(dark, bright, 0.65) * (255.0 / 64)));
+    return bright - dark >= 8 ? pane | (fringe << 8) : 0;
+}
+
 // Choose which material evidence is reliable enough to classify the atlas.
 [numthreads(64, 1, 1)]
 void ClassifyAtlas(uint lane : SV_GroupIndex)
 {
+    LuminanceHistogram[lane] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint neutral = 0;
     uint bright = 0;
     uint dark = 0;
     uint boundaries = 0;
@@ -140,6 +186,8 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     uint4 colors = 0;
     uint4 glow = 0;
     uint2 glowDetail = 0;
+    uint2 glowMaterialEdges = 0;
+    uint glowIntensitySum = 0;
     uint4 materialPopulations = 0;
     uint2 materialEdges = 0;
     uint width = 1;
@@ -174,6 +222,8 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
                         color.r < 64.0 / 255 && max(color.r, max(color.g, color.b)) -
                                                 min(color.r, min(color.g, color.b)) < 20.0 / 255);
         float diffuse = Light(color);
+        neutral += max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)) <= 8.0 / 255;
+        InterlockedAdd(LuminanceHistogram[min(63u, uint(diffuse * 64))], 1);
         if (CompanionFlags & MaterialInput)
         {
             MeasureMaterialMask(uv, diffuse, materialStep, materialPopulations, materialEdges);
@@ -185,6 +235,7 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
             if (intensity >= 12.0 / 255)
             {
                 ++glow.x;
+                glowIntensitySum += uint(round(intensity * 255));
                 [unroll]
                 for (uint side = 0; side < 4; ++side)
                 {
@@ -194,11 +245,30 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
                         ++glow.z;
                         glow.w += diffuse - Light(At(neighbor)) > 4.0 / 255;
                     }
+                    // Emission can fade before a brighter wood or stone frame.
+                    // Validate material changes across that wider transition too.
+                    float2 outside = uv + directions[side] * glowStep * 8;
+                    if (GlowAt(outside) < 4.0 / 255)
+                    {
+                        ++glowMaterialEdges.x;
+                        float3 other = At(outside);
+                        float3 pigment = color / max(0.01, dot(color, float3(1, 1, 1)));
+                        float3 otherPigment = other / max(0.01, dot(other, float3(1, 1, 1)));
+                        bool materialEdge = abs(diffuse - Light(other)) >= 12.0 / 255 ||
+                                            any(abs(pigment - otherPigment) >= 0.035);
+                        if (HasNormal)
+                        {
+                            float2 slope = Normals.SampleLevel(PointClamp, uv, 0).xy;
+                            float2 otherSlope = Normals.SampleLevel(PointClamp, outside, 0).xy;
+                            materialEdge = materialEdge || length(slope - otherSlope) >= 0.15;
+                        }
+                        glowMaterialEdges.y += materialEdge;
+                    }
                 }
             }
             if (HasNormal && (intensity >= 12.0 / 255 || intensity < 4.0 / 255))
             {
-                bool textured = color.g >= color.r - 2.0 / 255 && NormalDetail(uv, glowStep) >= 6.0 / 255;
+                bool textured = NormalDetail(uv, glowStep) >= 6.0 / 255;
                 glowDetail += uint2(textured && intensity >= 12.0 / 255, textured && intensity < 4.0 / 255);
             }
         }
@@ -238,6 +308,9 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
     ColorCounts[lane] = colors;
     GlowCounts[lane] = glow;
     GlowDetailCounts[lane] = glowDetail;
+    GlowMaterialEdges[lane] = glowMaterialEdges;
+    GlowIntensitySum[lane] = glowIntensitySum;
+    NeutralCounts[lane] = neutral;
     ReflectionSum[lane] = reflectionSum;
     WideReflectionEdges[lane] = wideReflectionEdges;
     MaterialPopulations[lane] = materialPopulations;
@@ -255,6 +328,9 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
             ColorCounts[lane] += ColorCounts[lane + stride];
             GlowCounts[lane] += GlowCounts[lane + stride];
             GlowDetailCounts[lane] += GlowDetailCounts[lane + stride];
+            GlowMaterialEdges[lane] += GlowMaterialEdges[lane + stride];
+            GlowIntensitySum[lane] += GlowIntensitySum[lane + stride];
+            NeutralCounts[lane] += NeutralCounts[lane + stride];
             ReflectionSum[lane] += ReflectionSum[lane + stride];
             WideReflectionEdges[lane] += WideReflectionEdges[lane + stride];
             MaterialPopulations[lane] += MaterialPopulations[lane + stride];
@@ -281,6 +357,10 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
         // A glow map can retain a different lead pattern. Use it as a cue for
         // textured glass only when detail is common in lit areas and rare elsewhere.
         bool texturedGlow = distinctGlow && detail.x * 2 >= emissive.x && detail.y * 4 <= emissive.y;
+        uint2 glowEdges = GlowMaterialEdges[0];
+        bool reliefGlow = distinctGlow && glowEdges.x >= 32 && glowEdges.y * 3 >= glowEdges.x * 2;
+        uint neutralLevels = NeutralCounts[0] * 100 >= sampleCount * 97 && reliefGlow &&
+                             GlowIntensitySum[0] > emissive.x * 64 ? NeutralPaneLevels() : 0;
         uint atlas = 0;
         // Bright reflections can fade into the frame before the diffuse edge.
         // Check wider contrast as well for those masks with a shaded boundary.
@@ -295,6 +375,18 @@ void ClassifyAtlas(uint lane : SV_GroupIndex)
         else if (alignedGlow)
         {
             atlas = AlignedGlow;
+        }
+        else if (neutralLevels)
+        {
+            atlas = NeutralGlow | (neutralLevels << 8);
+        }
+        else if (texturedGlow && emissive.z >= 24)
+        {
+            atlas = TexturedGlow;
+        }
+        else if (reliefGlow)
+        {
+            atlas = ReliefGlow | (GlowIntensitySum[0] > emissive.x * 64 ? FeatheredGlowFlag : 0);
         }
         else if (cool || warm)
         {
@@ -420,6 +512,7 @@ float AlignedGlowCandidate(float2 uv, float2 texel)
     }
     float nearLight = 0;
     float warmSurround = 0;
+    float glowSupport = 0;
     [unroll]
     for (int y = -1; y <= 1; ++y)
     {
@@ -430,11 +523,13 @@ float AlignedGlowCandidate(float2 uv, float2 texel)
             nearLight += Light(At(neighbor));
             float3 surround = At(uv + float2(x, y) * texel * 6);
             warmSurround += surround.r - surround.g;
+            glowSupport += GlowAt(uv + float2(x, y) * texel * 6);
         }
     }
     // A highlight on a shutter can be brighter than the glass. Its surrounding
     // material remains warm even beyond the width of the highlight.
-    bool woodHighlight = color.r - color.b > 6.0 / 255 && warmSurround > 9.0 * 3 / 255;
+    bool woodHighlight = color.r - color.b > 6.0 / 255 && warmSurround > 9.0 * 3 / 255 &&
+                         glowSupport < glow * 4.5;
     if (woodHighlight)
     {
         return 0;
@@ -447,12 +542,121 @@ float AlignedGlowCandidate(float2 uv, float2 texel)
     return 1;
 }
 
+// Compare local pigment independently of shading and compression grain.
+float3 SurfacePigment(float2 uv, float2 texel)
+{
+    float3 color = 0;
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+        {
+            color += At(uv + float2(x, y) * texel * 2);
+        }
+    }
+    return color / max(0.01, dot(color, float3(1, 1, 1)));
+}
+
+// Distinguish coherent rough frame grain from a pane's fine isotropic frosting.
+bool DirectionalFrameGrain(float2 uv, float2 texel)
+{
+    if (!HasNormal)
+    {
+        return false;
+    }
+    float2 mean = 0;
+    float3 products = 0;
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+        {
+            float2 normal = Normals.SampleLevel(PointClamp, uv + float2(x, y) * texel * 2, 0).xy * 2 - 1;
+            mean += normal;
+            products += float3(normal.x * normal.x, normal.x * normal.y, normal.y * normal.y);
+        }
+    }
+    mean /= 25;
+    float3 covariance = products / 25 - float3(mean.x * mean.x, mean.x * mean.y, mean.y * mean.y);
+    float variance = max(0, covariance.x + covariance.z);
+    return variance > 0.025 && length(float2(covariance.x - covariance.z, 2 * covariance.y)) > variance * 0.6;
+}
+
+// Find a neighboring lit pane marker without requiring emission at a shaded corner.
+void FindGlowReference(float2 uv, float2 texel, float spacing, inout float peak, inout float2 referenceUV)
+{
+    [unroll]
+    for (int y = -2; y <= 2; ++y)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; ++x)
+        {
+            float2 sampleUV = uv + float2(x, y) * texel * spacing;
+            float sample = GlowAt(sampleUV);
+            if (sample > peak)
+            {
+                peak = sample;
+                referenceUV = sampleUV;
+            }
+        }
+    }
+}
+
+// Treat bright emission as a pane marker and its shaded textured margin as uncertain.
+// The region repair stops at confirmed relief boundaries rather than a glow halo.
+float FeatheredGlowCandidate(float2 uv, float2 texel)
+{
+    float glow = GlowAt(uv);
+    float peak = glow;
+    float2 referenceUV = uv;
+    FindGlowReference(uv, texel, 12, peak, referenceUV);
+    if (peak < 16.0 / 255)
+    {
+        return 0;
+    }
+    float3 pigment = SurfacePigment(uv, texel);
+    float3 reference = SurfacePigment(referenceUV, texel);
+    // A warm frame remains a boundary where a filtered emissive halo spills
+    // onto it. Compare against the neighboring pane instead of a fixed glass hue.
+    // Neutral frost beside a cooler marker is not itself warm frame material.
+    float warmDifference = (pigment.r - pigment.b) - (reference.r - reference.b);
+    bool warmMaterial = pigment.r - pigment.b > 1.0 / 255;
+    // Neutral framing can share the pane's tint. Its sustained grain and lower
+    // diffuse brightness still distinguish it from bright neutral frosting.
+    bool darkMaterial = SmoothLight(uv, texel) < SmoothLight(referenceUV, texel) * 0.4;
+    if (((warmMaterial && warmDifference > 0.018) || darkMaterial) && glow < peak * 0.8 &&
+        DirectionalFrameGrain(uv, texel))
+    {
+        return 0;
+    }
+    if (glow >= max(12.0 / 255, peak * 0.45))
+    {
+        return 1;
+    }
+    // Recover shaded pane corners, while a smooth unlit atlas matte stays closed.
+    float detail = 0;
+    if (HasNormal)
+    {
+        [unroll]
+        for (int y = -2; y <= 2; ++y)
+        {
+            [unroll]
+            for (int x = -2; x <= 2; ++x)
+            {
+                detail += NormalDetail(uv + float2(x, y) * texel * 2, texel);
+            }
+        }
+    }
+    return HasNormal && detail >= 25.0 * 2 / 255 ? 0.25 : 0;
+}
+
 // Use broad glow support to find glass material when the fine emissive pattern
 // is unreliable. Let the diffuse and normals decide the individual boundaries.
 float TexturedGlowCandidate(float2 uv, float2 texel)
 {
     float3 center = At(uv);
-    float3 color = 0;
     float detail = 0;
     float nearbyLight = 0;
     float nearbyGlow = 0;
@@ -465,15 +669,14 @@ float TexturedGlowCandidate(float2 uv, float2 texel)
         for (int x = -1; x <= 1; ++x)
         {
             float2 direction = float2(x, y);
-            color += At(uv + direction * texel * 2);
             detail += NormalDetail(uv + direction * texel * 3, texel);
             nearbyLight += Light(At(uv + direction * texel * 4));
             nearbyGlow += GlowAt(uv + direction * texel * 7);
         }
     }
     const float byteSum = 9.0 / 255;
-    bool glassTint = color.g >= color.r - 2 * byteSum && color.g >= color.b - byteSum;
-    if (!glassTint || Light(center) < min(12.0 / 255, nearbyLight * (0.23 / 9)))
+    // The atlas has corroborated glass relief; its pigment may be any hue.
+    if (Light(center) < min(12.0 / 255, nearbyLight * (0.23 / 9)))
     {
         return 0;
     }
@@ -481,9 +684,9 @@ float TexturedGlowCandidate(float2 uv, float2 texel)
     {
         return 1;
     }
-    // A smooth insert in decorated glass shares its tint. It also has glass
-    // relief in the surrounding area, unlike a flat atlas matte.
-    if (center.g >= center.r && Light(center) >= 20.0 / 255)
+    // A smooth insert in decorated glass has glass relief in its surrounding
+    // area, unlike a flat atlas matte. Its pigment may differ from nearby glass.
+    if (Light(center) >= 20.0 / 255)
     {
         [unroll]
         for (int y = -1; y <= 1; ++y)
@@ -526,6 +729,22 @@ float SupportedSlope(float2 uv, float2 axis, float2 texel, float spacing, float 
     return (slope + NormalSlope(uv - tangent, axis) + NormalSlope(uv + tangent, axis) +
             NormalSlope(uv - tangent * 2, axis) + NormalSlope(uv + tangent * 2, axis)) /
            5;
+}
+
+// Keep sustained frame bevels as barriers when extending a shaded pane marker.
+bool SustainedBoundary(float2 uv, float2 texel)
+{
+    const float2 axes[4] = {float2(1, 0), float2(0, 1), float2(0.7071, 0.7071),
+                           float2(0.7071, -0.7071)};
+    [unroll]
+    for (uint axis = 0; axis < 4; ++axis)
+    {
+        if (abs(SupportedSlope(uv, axes[axis], texel, 6, 0.65)) >= 0.65)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Compare tint independently of brightness.
@@ -588,8 +807,177 @@ bool BarCrossSection(float2 uv, float2 texel, float3 color, bool materialStrip, 
     return false;
 }
 
-// Check whether a region is substantial or reaches the atlas edge.
-bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit)
+// Recognize a dark stroke by contrast across it and support along its length.
+// A single dark stain has no sustained tangent support and remains part of glass.
+bool OpaqueStroke(float2 uv, float2 texel, bool feathered = false)
+{
+    const float2 axes[8] = {float2(1, 0), float2(0.8944, 0.4472), float2(0.7071, 0.7071),
+                           float2(0.4472, 0.8944), float2(0, 1), float2(-0.4472, 0.8944),
+                           float2(-0.7071, 0.7071), float2(-0.8944, 0.4472)};
+    float3 centerColor = At(uv);
+    float center = Light(centerColor);
+    // Wider searches need feathered material evidence or a near-black stroke;
+    // dark colored artwork must not become opaque merely because it is broad.
+    bool wideSupport = feathered || all(centerColor <= 17.0 / 255);
+    [loop]
+    for (uint section = 0; section < (wideSupport ? 24u : 8u); ++section)
+    {
+        uint axis = section % 8;
+        bool broad = section >= 8;
+        float2 across = axes[axis] * texel * (3u << (section / 8));
+        float opposite = min(Light(At(uv - across)), Light(At(uv + across)));
+        float contrast = feathered || broad ? 0.55 : 0.7;
+        if (center >= opposite * contrast || opposite - center < 12.0 / 255)
+        {
+            continue;
+        }
+        float2 tangent = float2(-axes[axis].y, axes[axis].x) * texel;
+        uint supported = 0;
+        [unroll]
+        for (int step = -4; step <= 4; ++step)
+        {
+            if (!feathered && !broad && abs(step) > 2)
+            {
+                continue;
+            }
+            float2 along = uv + tangent * step;
+            float light = Light(At(along));
+            // A crossing lead can occupy a neighboring cross-section. Retain
+            // the center's established pane contrast when checking continuity.
+            float sides = min(Light(At(along - across)), Light(At(along + across)));
+            if (center < opposite * 0.4 && sides < opposite * 0.4)
+            {
+                sides = opposite;
+            }
+            supported += light < sides * contrast && sides - light >= 12.0 / 255;
+        }
+        if (supported >= (feathered || broad ? 6u : 3u))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Read a binary mask texel without treating an out-of-bounds load as a frame.
+bool CandidateGlass(int2 pixel, uint2 dimensions)
+{
+    pixel = clamp(pixel, int2(0, 0), int2(dimensions) - 1);
+    return CandidateMask.Load(int3(pixel, 0)) >= 0.5;
+}
+
+// Measure whether an opaque neighbor belongs to a thin stroke or a solid frame.
+uint OpaqueNeighborCount(int2 pixel, uint2 dimensions)
+{
+    uint count = 0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            if (x || y)
+            {
+                count += !CandidateGlass(pixel + int2(x, y), dimensions);
+            }
+        }
+    }
+    return count;
+}
+
+// Keep a one-texel lead when its opaque neighbors continue across or around a bend.
+bool OpaqueContinuation(int2 pixel, uint2 dimensions)
+{
+    const int2 directions[8] = {int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1),
+                               int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1)};
+    [loop]
+    for (uint side = 0; side < 8; ++side)
+    {
+        if (CandidateGlass(pixel + directions[side], dimensions))
+        {
+            continue;
+        }
+        [loop]
+        for (uint bend = 2; bend <= 6; ++bend)
+        {
+            if (!CandidateGlass(pixel + directions[(side + bend) % 8], dimensions))
+            {
+                if ((bend == 2 || bend == 6) &&
+                    (OpaqueNeighborCount(pixel + directions[side], dimensions) > 4 &&
+                     OpaqueNeighborCount(pixel + directions[(side + bend) % 8], dimensions) > 4))
+                {
+                    continue;
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Smooth single-texel contour bumps and notches while retaining thin leading.
+bool SmoothContour(int2 pixel, uint2 dimensions)
+{
+    bool center = CandidateGlass(pixel, dimensions);
+    uint neighbors = 0;
+    uint cardinal = 0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            if (x || y)
+            {
+                neighbors += CandidateGlass(pixel + int2(x, y), dimensions);
+                if (!x || !y)
+                {
+                    cardinal += CandidateGlass(pixel + int2(x, y), dimensions);
+                }
+            }
+        }
+    }
+    if (center && neighbors <= 3 && cardinal <= 1)
+    {
+        // A narrow opening's endpoint is valid; a bump on a broad pane is not.
+        const int2 sides[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+        [unroll]
+        for (uint side = 0; side < 4; ++side)
+        {
+            int2 neighbor = pixel + sides[side];
+            if (CandidateGlass(neighbor, dimensions) && OpaqueNeighborCount(neighbor, dimensions) >= 5)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!center && neighbors >= 5 && !OpaqueContinuation(pixel, dimensions))
+    {
+        return true;
+    }
+    return center;
+}
+
+// Average a shaded material contour over its local footprint, rather than
+// retaining every grain-sized notch as an opaque continuation.
+bool SmoothReliefContour(int2 pixel, uint2 dimensions)
+{
+    uint glassWeight = 0;
+    [unroll]
+    for (int y = -4; y <= 4; ++y)
+    {
+        [unroll]
+        for (int x = -4; x <= 4; ++x)
+        {
+            glassWeight += CandidateGlass(pixel + int2(x, y), dimensions) * (5 - abs(x)) * (5 - abs(y));
+        }
+    }
+    return glassWeight > 312;
+}
+
+// Check connected area and distinguish small panes from detached thin slivers.
+bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit, bool smallPanes = false)
 {
     // A solid 9-by-9 patch exceeds the component limits for both materials.
     bool solid = true;
@@ -620,19 +1008,33 @@ bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit
     uint visited[64];
     visited[0] = pixel.y * dimensions.x + pixel.x;
     uint count = 1;
+    uint required = min(areaLimit + 1, max(1u, dimensions.x * dimensions.y / 2));
+    bool interior = false;
     // Discovery changes the queue length; traverse it dynamically.
     [loop]
     for (uint head = 0; head < count; ++head)
     {
         uint2 current = uint2(visited[head] % dimensions.x, visited[head] / dimensions.x);
-        if (any(current == 0) || any(current + 1 == dimensions))
+        if (smallPanes && glass && all(current + 1 < dimensions))
+        {
+            interior = interior ||
+                       (CandidateGlass(int2(current) + int2(1, 0), dimensions) &&
+                        CandidateGlass(int2(current) + int2(0, 1), dimensions) &&
+                        CandidateGlass(int2(current) + int2(1, 1), dimensions));
+        }
+        if (count >= required || (interior && count > 12))
         {
             return true;
         }
         [loop]
         for (uint direction = 0; direction < directions; ++direction)
         {
-            uint2 next = uint2(int2(current) + neighbors[direction]);
+            int2 neighbor = int2(current) + neighbors[direction];
+            if (any(neighbor < 0) || any(neighbor >= int2(dimensions)))
+            {
+                continue;
+            }
+            uint2 next = uint2(neighbor);
             if ((CandidateMask.Load(int3(next, 0)) >= 0.5) != glass)
             {
                 continue;
@@ -650,7 +1052,7 @@ bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit
             }
             if (!known)
             {
-                if (count == areaLimit)
+                if (count + 1 >= required)
                 {
                     return true;
                 }
@@ -662,29 +1064,36 @@ bool SubstantialRegion(uint2 pixel, uint2 dimensions, bool glass, uint areaLimit
     return false;
 }
 
-// Restore uncertain flecks enclosed by glass in both directions. Stop at a
-// confirmed frame or a texture edge so the repair cannot bridge leading.
-bool EnclosedFleck(int2 pixel)
+// Restore enclosed uncertain flecks or grow a feathered pane margin from glass.
+// Stop at confirmed frame texels and texture edges so repair cannot bridge leading.
+bool EnclosedFleck(int2 pixel, int maximumDistance = 8, bool allowMargins = false)
 {
-    const int2 directions[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+    const int2 directions[8] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+                                int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)};
+    uint glassSides = 0;
     [loop]
-    for (int side = 0; side < 4; ++side)
+    for (int side = 0; side < (allowMargins ? 8 : 4); ++side)
     {
         float sample = 0.25;
         [loop]
-        for (int distance = 1; distance <= 8 && sample > 0 && sample < 0.5; ++distance)
+        // Protected stroke markers are opaque barriers, not unresolved glass.
+        for (int distance = 1; distance <= maximumDistance && sample >= 0.2 && sample < 0.5; ++distance)
         {
             sample = CandidateMask.Load(int3(pixel + directions[side] * distance, 0));
         }
-        if (sample < 0.5)
+        if (sample >= 0.5)
+        {
+            glassSides |= 1u << side;
+        }
+        else if (!allowMargins)
         {
             return false;
         }
     }
-    return true;
+    return !allowMargins || glassSides != 0;
 }
 
-// Classify each texel, then refine the candidate mask in a second dispatch.
+// Classify texels, repair regions, smooth contours, and verify the finished topology.
 [numthreads(8, 8, 1)]
 void MakeMask(uint3 id : SV_DispatchThreadID)
 {
@@ -700,11 +1109,114 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
     if (Cleanup)
     {
         float candidate = CandidateMask.Load(int3(id.xy, 0));
+        if (Cleanup == 4)
+        {
+            // Component repair changes both materials at once. Inspect its
+            // result so a removed clear fleck cannot become a lone opaque dot.
+            bool glass = candidate >= 0.5;
+            uint matching = 0, valid = 0;
+            [unroll]
+            for (int y = -1; y <= 1; ++y)
+            {
+                [unroll]
+                for (int x = -1; x <= 1; ++x)
+                {
+                    int2 neighbor = int2(id.xy) + int2(x, y);
+                    if ((!x && !y) || any(neighbor < 0) || any(neighbor >= int2(w, h)))
+                    {
+                        continue;
+                    }
+                    ++valid;
+                    if (!glass || !x || !y)
+                    {
+                        matching += CandidateGlass(neighbor, uint2(w, h)) == glass;
+                    }
+                }
+            }
+            Mask[id.xy] = valid && !matching ? !glass : glass;
+            return;
+        }
+        // A supported diffuse stroke is material evidence, not a compression
+        // fleck. Carry its tag through repair and contour smoothing.
+        bool protectedFrame = candidate > 0 && candidate < 0.2;
+        if (protectedFrame && Cleanup != 3)
+        {
+            Mask[id.xy] = 0.125;
+            return;
+        }
+        if (Cleanup == 2)
+        {
+            if (atlas == NeutralGlow && candidate >= 0.5 && candidate < 0.9)
+            {
+                // A dark pane margin immediately beside a verified lead stroke
+                // belongs to its shaded edge. Brighter glass remains untouched.
+                [unroll]
+                for (int y = -2; y <= 2; ++y)
+                {
+                    [unroll]
+                    for (int x = -2; x <= 2; ++x)
+                    {
+                        if (x * x + y * y > 4)
+                        {
+                            continue;
+                        }
+                        float neighbor = CandidateMask.Load(int3(int2(id.xy) + int2(x, y), 0));
+                        if (neighbor > 0 && neighbor < 0.2)
+                        {
+                            Mask[id.xy] = 0.125;
+                            return;
+                        }
+                    }
+                }
+            }
+            bool shadedRelief = atlas == ReliefGlow && (evidence & FeatheredGlowFlag);
+            Mask[id.xy] = shadedRelief ? SmoothReliefContour(int2(id.xy), uint2(w, h)) :
+                                        SmoothContour(int2(id.xy), uint2(w, h));
+            return;
+        }
+        if (Cleanup == 3)
+        {
+            // Measure the finished contour, after repairs can have split regions.
+            // Never fill opaque islands into a new isolated clear component.
+            bool glass = candidate >= 0.5;
+            if (glass)
+            {
+                Mask[id.xy] = SubstantialRegion(id.xy, uint2(w, h), true, 64, atlas != 0);
+            }
+            else
+            {
+                Mask[id.xy] = 0;
+                if (!SubstantialRegion(id.xy, uint2(w, h), false, 24))
+                {
+                    const int2 sides[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+                    [loop]
+                    for (uint side = 0; side < 4; ++side)
+                    {
+                        int2 neighbor = int2(id.xy) + sides[side];
+                        if (all(neighbor >= 0) && all(neighbor < int2(w, h)) &&
+                            CandidateGlass(neighbor, uint2(w, h)) &&
+                            SubstantialRegion(uint2(neighbor), uint2(w, h), true, 64, atlas != 0))
+                        {
+                            Mask[id.xy] = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if (atlas)
         {
             if (candidate > 0 && candidate < 0.5)
             {
-                Mask[id.xy] = EnclosedFleck(int2(id.xy)) ? 1 : 0;
+                int reach = atlas == ReliefGlow && (evidence & FeatheredGlowFlag) ? 48 : 8;
+                Mask[id.xy] = EnclosedFleck(int2(id.xy), reach, reach > 8) ? 1 : 0;
+                return;
+            }
+            if (atlas == NeutralGlow)
+            {
+                // Retain the confidence of shaded margins until frame-edge repair.
+                Mask[id.xy] = candidate;
                 return;
             }
             // Remove compression flecks on frame and pinholes in the glass.
@@ -741,9 +1253,37 @@ void MakeMask(uint3 id : SV_DispatchThreadID)
         {
             glass = MaterialMaskGlass(uv, texel, float(evidence >> 8) / 255);
         }
+        else if (atlas == NeutralGlow)
+        {
+            float light = SmoothLight(uv, texel);
+            float pane = float((evidence >> 8) & 255) / 255;
+            float fringe = float((evidence >> 16) & 255) / 255;
+            glass = light < pane ? 0 : light < fringe ? 0.75 : 1;
+        }
+        else if (atlas == ReliefGlow)
+        {
+            glass = (evidence & FeatheredGlowFlag) ? FeatheredGlowCandidate(uv, texel) : GlowAt(uv) > 0.5 / 255;
+        }
         else
         {
             glass = PaletteGlass(atlas, uv, texel);
+        }
+        // Dark leading remains opaque even when emission describes only the broad pane.
+        if (glass && HasNormal && atlas == ReliefGlow && (evidence & FeatheredGlowFlag) &&
+            SustainedBoundary(uv, texel))
+        {
+            glass = 0;
+        }
+        // Broad emission can omit both thin leading and wider structural bars.
+        // Require stronger contrast in feathered materials to ignore soft shadows.
+        bool patternedGlow = atlas == AlignedGlow || atlas == TexturedGlow || atlas == ReliefGlow ||
+                             atlas == NeutralGlow;
+        bool feathered = atlas == ReliefGlow && (evidence & FeatheredGlowFlag);
+        if ((glass || atlas == NeutralGlow) && patternedGlow && OpaqueStroke(uv, texel, feathered))
+        {
+            // Feathered contours need an explicit barrier during their wider
+            // smoothing. Other materials retain their existing topology repair.
+            glass = feathered || atlas == NeutralGlow ? 0.125 : 0;
         }
         Mask[id.xy] = glass;
         return;

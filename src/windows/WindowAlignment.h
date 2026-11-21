@@ -109,6 +109,11 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
         Vec3 normal;
     };
     std::vector<Triangle> triangles;
+    // Mask-confirmed glass can follow a slightly warped facade. Unclassified
+    // geometry retains the strict limit used to reject trim and roof faces.
+    const bool materialConfirmed = !glass.empty();
+    const float maximumTilt = framing || materialConfirmed ? .1f : .02f;
+    const float minimumAlignment = framing || materialConfirmed ? .996f : .999f;
     std::vector<unsigned> welded;
     std::map<std::array<std::int64_t, 3>, unsigned> positions;
     for (const auto p : vertices)
@@ -153,9 +158,8 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
                 WindowUnit(WindowCross(vertices[v[1]] - vertices[v[0]], vertices[v[2]] - vertices[v[0]]));
             // Upright facade windows only. Horizontal trim/roof surfaces must
             // not become extra windows or connect openings around a corner.
-            // Low-poly frame bevels can be slightly warped. This tolerance is
-            // used only for structural evidence, never to classify more glass.
-            if (WindowDot(normal, normal) < .9f || std::abs(normal.z) > (framing ? .1f : .02f))
+            // Low-poly framing and mask-confirmed panes can be slightly warped.
+            if (WindowDot(normal, normal) < .9f || std::abs(normal.z) > maximumTilt)
             {
                 continue;
             }
@@ -167,7 +171,7 @@ inline std::vector<WindowSurface> SplitWindowSurfaces(std::span<const Vec3> vert
                 auto& neighbors = edges[{edge.first, edge.second}];
                 for (const auto other : neighbors)
                 {
-                    if (std::abs(WindowDot(normal, triangles[other].normal)) > (framing ? .996f : .999f))
+                    if (std::abs(WindowDot(normal, triangles[other].normal)) > minimumAlignment)
                     {
                         triangles[root(id)].parent = root(other);
                     }

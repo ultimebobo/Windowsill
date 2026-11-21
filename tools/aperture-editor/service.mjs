@@ -137,7 +137,7 @@ export class EditorService {
       signal?.throwIfAborted();
       // Discovery excludes these textures, so preview zero automatic coverage.
       const {width, height} = current.preview;
-      const scale = Math.min(1, 1024 / Math.max(width, height));
+      const scale = Math.min(1, 1024 / Math.sqrt(width * height));
       const w = Math.max(1, Math.floor(width * scale)), h = Math.max(1, Math.floor(height * scale));
       return {width : w, height : h, pixels : Buffer.alloc(w * h)};
     }
@@ -148,7 +148,7 @@ export class EditorService {
     signal?.throwIfAborted();
     this.automaticPreviews.delete(key);
     this.automaticPreviews.set(key, mask);
-    // Each mask is capped at 1024 square. Retain at most 16 MiB of preview pixels.
+    // Each mask is capped at 1,048,576 texels. Retain at most 16 MiB of preview pixels.
     if (this.automaticPreviews.size > 16)
       this.automaticPreviews.delete(this.automaticPreviews.keys().next().value);
     return mask;

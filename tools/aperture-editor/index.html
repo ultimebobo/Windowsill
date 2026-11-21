@@ -58,6 +58,7 @@
           <output id="brush-size" for="brush">1 px</output>
         </label>
         <label class="check"><input id="rectangle" type="checkbox"> Rectangle</label>
+        <button id="fill" title="Fill inside a closed glass contour (F)" aria-pressed="false" disabled>Fill aperture</button>
         <div class="segmented" aria-label="Copy and paste aperture regions">
           <button id="select-area" aria-pressed="false" disabled>Select area</button>
           <button id="copy-area" title="Copy selected area (Ctrl+C)" disabled>Copy</button>
@@ -96,7 +97,7 @@
         <label class="check"><input id="live-preview" type="checkbox"> Preview authored textures on open too</label>
       </div>
       <div id="viewport">
-        <canvas id="canvas" tabindex="0" aria-label="Texture pixel editor. Drag to paint or erase. Right drag, middle drag, or Space and drag to pan."></canvas>
+        <canvas id="canvas" tabindex="0" aria-label="Texture pixel editor. Drag to paint or erase. Press F and click inside a closed contour to fill. Right drag, middle drag, or Space and drag to pan."></canvas>
         <div id="welcome">
           <span>▦</span>
           <h3>Choose a texture to edit</h3>

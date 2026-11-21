@@ -1,11 +1,14 @@
 // Generate bounded glass masks from diffuse and optional material maps.
 #pragma once
 #include "TextureApertureSource.h"
+#include "RectangularAperture.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 
 namespace ws
 {
@@ -15,6 +18,44 @@ inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors, const 
     return D3DCompile(textureApertureSource, sizeof(textureApertureSource), "TextureAperture.hlsl",
                       nullptr, nullptr, entry, "cs_5_0",
                       D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code, errors);
+}
+
+// Read the cached mask once, regularize supported pane grids, and upload only a changed contour.
+inline HRESULT RefineRectangularApertureTexture(ID3D11Device* device, ID3D11DeviceContext* context,
+                                                ID3D11Texture2D* texture)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    auto stagingDesc = desc;
+    stagingDesc.Usage = D3D11_USAGE_STAGING;
+    stagingDesc.BindFlags = stagingDesc.MiscFlags = 0;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    auto hr = device->CreateTexture2D(&stagingDesc, nullptr, &staging);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    context->CopyResource(staging.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(desc.Width) * desc.Height);
+    for (unsigned row = 0; row < desc.Height; ++row)
+    {
+        std::memcpy(pixels.data() + row * desc.Width,
+                    static_cast<const std::uint8_t*>(mapped.pData) + row * mapped.RowPitch, desc.Width);
+    }
+    context->Unmap(staging.Get(), 0);
+    if (RegularizeRectangularApertures(pixels, desc.Width, desc.Height))
+    {
+        context->UpdateSubresource(texture, 0, nullptr, pixels.data(), desc.Width, 0);
+        return S_OK;
+    }
+    return S_FALSE;
 }
 
 // Call only inside the renderer's isolated state, before setting draw state.
@@ -51,7 +92,9 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     source->GetDesc(&desc);
     const auto mip = std::min(view.Texture2D.MostDetailedMip, 31u);
     unsigned w = std::max(1u, desc.Width >> mip), h = std::max(1u, desc.Height >> mip);
-    const float scale = std::min(1.f, 1024.f / std::max(w, h));
+    // Spend the bounded texel budget across both dimensions. Tall atlases can
+    // retain narrow leading without allocating more than a square atlas.
+    const double scale = std::min(1.0, 1024.0 / std::sqrt(static_cast<double>(w) * h));
     desc = {};
     desc.Width = std::max(1u, static_cast<unsigned>(w * scale));
     desc.Height = std::max(1u, static_cast<unsigned>(h * scale));
@@ -143,17 +186,19 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     inputs[4] = evidence.Get();
     context->CSSetShaderResources(4, 1, inputs + 4);
     context->CSSetShader(shader, nullptr, 0);
-    for (unsigned stage = 0; stage < masks.size(); ++stage)
+    // Reuse the targets for classification, repair, smoothing, connectivity, and isolated-pixel removal.
+    constexpr unsigned stages = 5;
+    for (unsigned stage = 0; stage < stages; ++stage)
     {
         if (stage)
         {
             inputs[0] = inputs[1] = inputs[3] = inputs[5] = inputs[6] = nullptr;
-            inputs[2] = masks[0].view.Get();
+            inputs[2] = masks[(stage - 1) % masks.size()].view.Get();
             context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
-            options[2] = 1;
+            options[2] = stage;
             context->UpdateSubresource(constants.Get(), 0, nullptr, options, 0, 0);
         }
-        auto* uav = masks[stage].target.Get();
+        auto* uav = masks[stage % masks.size()].target.Get();
         context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
         context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
         uav = nullptr;
@@ -162,7 +207,36 @@ inline HRESULT MakeTextureAperture(ID3D11Device* device, ID3D11DeviceContext* co
     std::fill(std::begin(inputs), std::end(inputs), nullptr);
     context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
     context->CSSetShader(nullptr, nullptr, 0);
-    *output = masks[1].view.Detach();
+    if (normal && glow)
+    {
+        hr = RefineRectangularApertureTexture(device, context, masks[(stages - 1) % masks.size()].texture.Get());
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+        if (hr == S_OK)
+        {
+            // Contour completion can detach a former edge fleck. Verify the new topology again.
+            inputs[4] = evidence.Get();
+            context->CSSetShader(shader, nullptr, 0);
+            for (unsigned stage = 3; stage < stages; ++stage)
+            {
+                inputs[2] = masks[(stage - 1) % masks.size()].view.Get();
+                context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
+                options[2] = stage;
+                context->UpdateSubresource(constants.Get(), 0, nullptr, options, 0, 0);
+                auto* uav = masks[stage % masks.size()].target.Get();
+                context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+                context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+                uav = nullptr;
+                context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+            }
+            std::fill(std::begin(inputs), std::end(inputs), nullptr);
+            context->CSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
+            context->CSSetShader(nullptr, nullptr, 0);
+        }
+    }
+    *output = masks[(stages - 1) % masks.size()].view.Detach();
     return S_OK;
 }
 } // namespace ws

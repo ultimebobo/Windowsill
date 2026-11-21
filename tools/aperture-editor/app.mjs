@@ -18,6 +18,7 @@ const brushRadii = [ 0, 1, 3, 7, 15 ];
 let pointer = null;
 let selecting = false, selection = null, clipboard = null, placingPaste = false;
 let clipboardPreview = null;
+let filling = false;
 // Read the current brush radius in texture pixels.
 const brushRadius = () => brushRadii[brush.valueAsNumber];
 const image = document.createElement('canvas'), imageCtx = image.getContext('2d');
@@ -95,7 +96,9 @@ function controls() {
   $('paste-area').disabled = !canEdit || !clipboard;
   $('select-area').setAttribute('aria-pressed', String(selecting));
   $('paste-area').setAttribute('aria-pressed', String(placingPaste));
-  const painting = !selecting && !placingPaste;
+  $('fill').disabled = !canEdit;
+  $('fill').setAttribute('aria-pressed', String(filling));
+  const painting = !selecting && !placingPaste && !filling;
   $('add').classList.toggle('active', painting && mode === 1);
   $('erase').classList.toggle('active', painting && mode === 0);
   for (const id of ['add', 'erase', 'rectangle'])
@@ -587,6 +590,9 @@ function drawEditPreview(point) {
   } else if (placingPaste) {
     if (hasHover)
       drawPastePreview(point);
+  } else if (filling) {
+    if (hasHover)
+      drawAreaOutline(paintBounds(editor.width, editor.height, point), '#a1ffda');
   } else if (drag || hasHover) {
     drawPaintPreview(point);
   }
@@ -659,6 +665,12 @@ canvas.onpointerdown = event => {
     return;
   }
   event.preventDefault();
+  if (!pan && filling) {
+    const filled = editor.fill(point.x, point.y);
+    changed(filled);
+    status(filled ? 'Aperture filled. Undo reverses the whole fill.' : 'This pixel is already glass.');
+    return;
+  }
   if (!pan && placingPaste) {
     placingPaste = false;
     const pasted = editor.pasteArea(point, clipboard);
@@ -775,12 +787,23 @@ canvas.onwheel = event => {
   const point = canvasPoint(pointer);
   zoomAt(Math.exp(-event.deltaY * .0015), point.x, point.y);
 };
-// Reset selection and paste placement when changing documents.
+// Reset region tools when changing documents or switching editing modes.
 function clearAreaTools() {
   selecting = false;
   selection = null;
   placingPaste = false;
+  filling = false;
 }
+// Fill enclosed mask regions with glass until another editing tool is selected.
+$('fill').onclick = () => {
+  const enabled = !filling;
+  clearAreaTools();
+  filling = enabled;
+  if (filling)
+    status('Trace a closed contour with Glass, then click inside to fill the aperture. Esc cancels.');
+  controls();
+  redraw();
+};
 $('select-area').onclick = () => {
   const enabled = !selecting;
   clearAreaTools();
@@ -966,7 +989,7 @@ document.addEventListener('keydown', e => {
   }
   if ([ 'INPUT', 'TEXTAREA', 'SELECT' ].includes(document.activeElement.tagName))
     return;
-  if (key === 'escape' && (selecting || placingPaste)) {
+  if (key === 'escape' && (selecting || placingPaste || filling)) {
     e.preventDefault();
     endDrag(false);
     clearAreaTools();
@@ -998,6 +1021,8 @@ document.addEventListener('keydown', e => {
     $('add').click();
   else if (!shortcut && key === 'e')
     $('erase').click();
+  else if (!shortcut && key === 'f')
+    $('fill').click();
 });
 document.addEventListener('keyup', e => {
   if (e.code === 'Space') {

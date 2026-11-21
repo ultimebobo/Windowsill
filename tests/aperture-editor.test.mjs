@@ -24,6 +24,7 @@ import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
 import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
 import {createEditorServer} from '../tools/aperture-editor.mjs';
 import {reviewedApertureCoverage} from './fixtures/ReviewedApertureCoverage.mjs';
+import {apertureMaterialLandmarks} from './fixtures/ApertureMaterialLandmarks.mjs';
 const workspace = temporaryWorkspace(projectRoot);
 const originalDigest = 'a'.repeat(64);
 const replacementDigest = 'b'.repeat(64);
@@ -124,6 +125,106 @@ test('brush strokes interpolate skipped events; erase, undo, redo and redo inval
        history.undo();
        assert.equal(history.pixels[16], 0);
      });
+test('fill turns a traced panel into an aperture without crossing its contour or other panels', () => {
+  const history = new MaskHistory(13, 8);
+  history.begin();
+  for (const left of [1, 7]) {
+    const corners = [{x : left, y : 1}, {x : left + 4, y : 1},
+                     {x : left + 4, y : 6}, {x : left, y : 6}];
+    for (let index = 0; index < corners.length; index++)
+      history.line(corners[index], corners[(index + 1) % corners.length], 1);
+  }
+  history.end();
+  const contour = history.pixels.slice();
+  assert.equal(history.fill(3, 3), true);
+  const filled = history.pixels.slice();
+  for (let y = 0; y < history.height; y++)
+    for (let x = 0; x < history.width; x++)
+      assert.equal(filled[y * history.width + x],
+                   contour[y * history.width + x] || Number(x > 1 && x < 5 && y > 1 && y < 6));
+  assert.equal(history.undoStack.length, 2);
+  history.undo();
+  assert.deepEqual(history.pixels, contour);
+  history.redo();
+  assert.deepEqual(history.pixels, filled);
+  const text = serializeMask({texture : 'textures/custom/window.dds', diffuseSHA256 : originalDigest,
+                              width : history.width, height : history.height,
+                              rows : encodeRows(filled, history.width, history.height)});
+  assert.deepEqual(readMask(findProfile(text, originalDigest), history.width, history.height), filled);
+});
+
+test('fill respects diagonal contours and preserves enclosed unconnected holes', () => {
+  const history = new MaskHistory(9, 9);
+  history.begin();
+  const corners = [{x : 4, y : 0}, {x : 8, y : 4}, {x : 4, y : 8}, {x : 0, y : 4}];
+  for (let index = 0; index < corners.length; index++)
+    history.line(corners[index], corners[(index + 1) % corners.length], 1);
+  for (const point of [{x : 4, y : 3}, {x : 3, y : 4}, {x : 5, y : 4}, {x : 4, y : 5}])
+    history.paint(point.x, point.y, 1);
+  history.end();
+  const contour = history.pixels.slice();
+  assert.equal(history.fill(4, 2), true);
+  for (let y = 0; y < 9; y++)
+    for (let x = 0; x < 9; x++)
+      assert.equal(history.pixels[y * 9 + x],
+                   Number(Math.abs(x - 4) + Math.abs(y - 4) <= 4 && (x !== 4 || y !== 4)));
+  history.undo();
+  assert.deepEqual(history.pixels, contour);
+});
+
+test('fill clips to non-square texture edges and never wraps between rows', () => {
+  for (const [width, height] of [[7, 3], [1, 8], [8, 1]]) {
+    const history = new MaskHistory(width, height);
+    assert.equal(history.fill(width - 1, height - 1), true);
+    assert.ok(history.pixels.every(pixel => pixel === 1));
+    history.undo();
+    assert.ok(history.pixels.every(pixel => pixel === 0));
+  }
+  const history = new MaskHistory(4, 2, Uint8Array.from([1, 1, 1, 0, 0, 1, 1, 1]));
+  history.fill(3, 0);
+  assert.equal(history.pixels[4], 0);
+});
+
+test('fill no-ops retain redo while a new fill invalidates redo', () => {
+  const history = new MaskHistory(5, 3);
+  history.rectangle({x : 2, y : 0}, {x : 2, y : 2}, 1);
+  history.fill(0, 0);
+  history.undo();
+  for (const [x, y] of [[2, 0], [-1, 0], [5, 0], [0, -1], [0, 3], [.5, 0], [NaN, 0]])
+    assert.equal(history.fill(x, y), false);
+  assert.equal(history.redoStack.length, 1);
+  assert.equal(history.undoStack.length, 1);
+  history.fill(4, 1);
+  assert.equal(history.redoStack.length, 0);
+  assert.equal(history.pixels[0], 0);
+  assert.equal(history.pixels[4], 1);
+});
+
+test('fill follows a gap in an open contour and reaches the connected exterior', () => {
+  const history = new MaskHistory(7, 7);
+  history.rectangle({x : 1, y : 1}, {x : 5, y : 5}, 1);
+  history.rectangle({x : 2, y : 2}, {x : 4, y : 4}, 0);
+  history.rectangle({x : 3, y : 1}, {x : 3, y : 1}, 0);
+  const original = history.pixels.slice();
+  history.fill(3, 3);
+  assert.ok(history.pixels.every(pixel => pixel === 1));
+  history.undo();
+  assert.deepEqual(history.pixels, original);
+});
+
+test('fill traverses atlas-sized regions without recursion and records one compact undo action', () => {
+  const history = new MaskHistory(2048, 1024);
+  history.fill(1024, 512);
+  assert.ok(history.pixels.every(pixel => pixel === 1));
+  assert.equal(history.undoStack.length, 1);
+  const edit = history.undoStack[0];
+  assert.equal(edit.indices.byteLength + edit.values.byteLength, history.pixels.length * 5);
+  history.undo();
+  assert.ok(history.pixels.every(pixel => pixel === 0));
+  history.redo();
+  assert.ok(history.pixels.every(pixel => pixel === 1));
+});
+
 test('area copies preserve glass and frame, clip at atlas edges, and undo as one edit', () => {
   const source = new MaskHistory(4, 3, Uint8Array.from([ 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0 ]));
   const copied = source.copyArea({left : 1, top : 0, right : 3, bottom : 2});
@@ -275,10 +376,162 @@ test('reviewable auxiliary overlays have zero automatic coverage', {skip : !fs.e
   }
 });
 
-const reviewedLabel = process.env.WINDOWSILL_APERTURE_LABEL;
+// Check the finished mask's topology independently of the GPU cleanup implementation.
+function assertCleanApertureTopology(pixels, width, height) {
+  const visited = new Uint8Array(pixels.length);
+  const queue = new Uint32Array(pixels.length);
+  const directions = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+  for (let seed = 0; seed < pixels.length; seed++) {
+    if (visited[seed])
+      continue;
+    const glass = pixels[seed] >= 128;
+    let head = 0, count = 1, hasInterior = false;
+    queue[0] = seed;
+    visited[seed] = 1;
+    while (head < count) {
+      const index = queue[head++], x = index % width, y = Math.floor(index / width);
+      if (glass && x + 1 < width && y + 1 < height && pixels[index + 1] >= 128 &&
+          pixels[index + width] >= 128 && pixels[index + width + 1] >= 128)
+        hasInterior = true;
+      for (let side = 0; side < (glass ? 4 : 8); side++) {
+        const nx = x + directions[side][0], ny = y + directions[side][1];
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height)
+          continue;
+        const next = ny * width + nx;
+        if (!visited[next] && (pixels[next] >= 128) === glass) {
+          visited[next] = 1;
+          queue[count++] = next;
+        }
+      }
+    }
+    assert(count > 1, `The finished mask contains an isolated ${glass ? 'glass' : 'opaque'} pixel`);
+    if (glass && count <= 64)
+      assert(hasInterior, 'The finished mask contains a small one-pixel-wide glass island');
+  }
+}
+
+// Collect independently reviewed glass regions and their bounds without assuming pane coordinates.
+function reviewedPaneRegions(expected, width, height) {
+  const visited = new Uint8Array(expected.length), queue = new Uint32Array(expected.length);
+  const panes = [];
+  for (let seed = 0; seed < expected.length; ++seed) {
+    if (visited[seed] || !expected[seed])
+      continue;
+    let count = 1, head = 0, left = width, right = 0, top = height, bottom = 0;
+    queue[0] = seed;
+    visited[seed] = 1;
+    while (head < count) {
+      const index = queue[head++], x = index % width, y = Math.floor(index / width);
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        const nx = x + dx, ny = y + dy, next = ny * width + nx;
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height && !visited[next] && expected[next]) {
+          visited[next] = 1;
+          queue[count++] = next;
+        }
+      }
+    }
+    if (count < 64)
+      continue;
+    panes.push({pixels : queue.slice(0, count), left, right, top, bottom});
+  }
+  assert(panes.length > 0, 'The reviewed mask must contain panes');
+  return panes;
+}
+
+// Check each pane's inner corner regions independently, so a good center cannot hide opaque corners.
+function assertPaneCornerCoverage(expected, width, height, mask, minimum) {
+  const panes = reviewedPaneRegions(expected, width, height);
+  for (const [paneIndex, pane] of panes.entries()) {
+    const {pixels, left, right, top, bottom} = pane;
+    const paneWidth = right - left + 1, paneHeight = bottom - top + 1;
+    // Exclude the immediate traced border, where subpixel contour placement differs.
+    const inset = Math.ceil(Math.min(paneWidth, paneHeight) * .05);
+    const cornerWidth = Math.ceil(paneWidth * .2), cornerHeight = Math.ceil(paneHeight * .2);
+    const corners = Array.from({length : 4}, () => ({pixels : 0, open : 0}));
+    for (const index of pixels) {
+      const x = index % width, y = Math.floor(index / width);
+      if (x < left + inset || x > right - inset || y < top + inset || y > bottom - inset)
+        continue;
+      const side = x < left + cornerWidth ? 0 : x >= right - cornerWidth + 1 ? 1 : -1;
+      const row = y < top + cornerHeight ? 0 : y >= bottom - cornerHeight + 1 ? 1 : -1;
+      if (side < 0 || row < 0)
+        continue;
+      const corner = corners[row * 2 + side];
+      const mx = Math.floor((x + .5) * mask.width / width), my = Math.floor((y + .5) * mask.height / height);
+      ++corner.pixels;
+      corner.open += mask.pixels[my * mask.width + mx] >= 128;
+    }
+    for (let corner = 0; corner < corners.length; ++corner) {
+      const region = corners[corner];
+      assert(region.pixels > 0, `Reviewed pane ${paneIndex + 1} must contain four corner regions`);
+      assert(region.open / region.pixels >= minimum,
+             `Pane ${paneIndex + 1}, corner ${corner + 1} is only ${region.open / region.pixels} open`);
+    }
+  }
+}
+
+// Keep the wood immediately above and below each reviewed rectangular pane opaque.
+function assertPaneRailCoverage(expected, width, height, mask, minimum) {
+  const panes = reviewedPaneRegions(expected, width, height);
+  for (const [paneIndex, pane] of panes.entries()) {
+    const {left, right, top, bottom} = pane;
+    const inset = Math.ceil((right - left + 1) * .1);
+    for (const side of ['top', 'bottom']) {
+      let pixels = 0, opaque = 0;
+      for (let distance = 1; distance <= 4; ++distance) {
+        const y = side === 'top' ? top - distance : bottom + distance;
+        if (y < 0 || y >= height)
+          continue;
+        for (let x = left + inset; x <= right - inset; ++x) {
+          if (expected[y * width + x])
+            continue;
+          const mx = Math.floor((x + .5) * mask.width / width);
+          const my = Math.floor((y + .5) * mask.height / height);
+          ++pixels;
+          opaque += mask.pixels[my * mask.width + mx] < 128;
+        }
+      }
+      assert(pixels > 0, `Reviewed pane ${paneIndex + 1} must have a ${side} rail`);
+      assert(opaque / pixels >= minimum,
+             `Pane ${paneIndex + 1}, ${side} wood rail is only ${opaque / pixels} opaque`);
+    }
+  }
+}
+
+// Check dark frame interiors near reviewed glass, excluding the unlit atlas background.
+function assertDarkFrameCoverage(expected, preview, mask, minimum) {
+  const {width, height, pixels} = preview;
+  let framePixels = 0, retained = 0;
+  for (let y = 4; y < height - 4; ++y) {
+    for (let x = 4; x < width - 4; ++x) {
+      const index = y * width + x, rgba = index * 4;
+      if (expected[index] || expected[index - 1] || expected[index + 1] ||
+          expected[index - width] || expected[index + width] ||
+          Math.max(pixels[rgba], pixels[rgba + 1], pixels[rgba + 2]) > 24)
+        continue;
+      if (!(expected[index - 4] || expected[index + 4] ||
+            expected[index - width * 4] || expected[index + width * 4]))
+        continue;
+      const mx = Math.floor((x + .5) * mask.width / width);
+      const my = Math.floor((y + .5) * mask.height / height);
+      ++framePixels;
+      retained += mask.pixels[my * mask.width + mx] < 128;
+    }
+  }
+  assert(framePixels > 0, 'The reviewed source must contain dark framing near its glass');
+  assert(retained / framePixels >= minimum,
+         `Dark framing coverage ${retained / framePixels} fell below ${minimum}`);
+}
+
+const reviewedLabel = process.env.WINDOWSILL_APERTURE_LABEL ?? path.join(projectRoot, 'tests/fixtures/apertures');
 const reviewedSource = process.env.WINDOWSILL_APERTURE_SOURCE;
-test('detector reproduces the locally reviewed texture masks', {skip : !reviewedLabel && !reviewedSource}, async () => {
-  assert(reviewedLabel && reviewedSource, 'Supply WINDOWSILL_APERTURE_LABEL and WINDOWSILL_APERTURE_SOURCE');
+test('detector reproduces the locally reviewed texture masks',
+     {skip : !process.env.WINDOWSILL_APERTURE_LABEL && !reviewedSource}, async () => {
+  assert(reviewedSource, 'Supply WINDOWSILL_APERTURE_SOURCE and optionally WINDOWSILL_APERTURE_LABEL');
   const labelFiles = fs.statSync(reviewedLabel).isDirectory()
       ? fs.readdirSync(reviewedLabel).filter(name => name.endsWith('.expected.json'))
             .map(name => path.join(reviewedLabel, name))
@@ -314,6 +567,19 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
     const expected = decodeRows(label.rows, label.width, label.height);
     const {width, height, pixels} = await service.automatic(entry.id);
     const metrics = compareMasks(expected, label.width, label.height, pixels, width, height);
+    if (reference?.cleanTopology)
+      assertCleanApertureTopology(pixels, width, height);
+    if (reference?.paneCornerCoverage)
+      assertPaneCornerCoverage(expected, label.width, label.height, {width, height, pixels},
+                               reference.paneCornerCoverage);
+    if (reference?.paneRailCoverage)
+      assertPaneRailCoverage(expected, label.width, label.height, {width, height, pixels},
+                             reference.paneRailCoverage);
+    if (reference?.darkFrameCoverage) {
+      assert.equal(assets.preview.width, label.width);
+      assert.equal(assets.preview.height, label.height);
+      assertDarkFrameCoverage(expected, assets.preview, {width, height, pixels}, reference.darkFrameCoverage);
+    }
     console.log(label.texture, metrics);
     if (label.rows.length === 0)
       assert.equal(metrics.falseGlass, 0, 'An opaque overlay must have zero automatic coverage');
@@ -323,6 +589,31 @@ test('detector reproduces the locally reviewed texture masks', {skip : !reviewed
              'The detector should closely match reviewed coverage: ' + label.texture);
     }
   }
+});
+
+test('detector preserves locally supplied structural frame and pane landmarks', {skip : !reviewedSource}, async t => {
+  const service = new EditorService({sources : [reviewedSource], output : path.join(workspace, 'material-landmarks')});
+  service.scan();
+  let checked = 0;
+  for (const reference of apertureMaterialLandmarks) {
+    const entry = service.entries.find(candidate => candidate.texture === reference.texture &&
+        crypto.createHash('sha256').update(readAsset(candidate)).digest('hex') === reference.diffuseSHA256);
+    if (!entry)
+      continue;
+    const mask = await service.automatic(entry.id);
+    for (const [kind, points] of [['frame', reference.frame], ['glass', reference.glass]]) {
+      for (const [x, y] of points) {
+        const mx = Math.floor((x + .5) * mask.width / reference.width);
+        const my = Math.floor((y + .5) * mask.height / reference.height);
+        assert.equal(mask.pixels[my * mask.width + mx], kind === 'glass' ? 255 : 0,
+                     `${kind} landmark changed at ${x},${y} in ${reference.texture}`);
+      }
+    }
+    assertCleanApertureTopology(mask.pixels, mask.width, mask.height);
+    ++checked;
+  }
+  if (!checked)
+    t.skip('No matching landmark source material supplied');
 });
 
 test('local API requires a session token and rejects cross-origin writes and DNS rebinding', async () => {
@@ -358,6 +649,7 @@ test('local API requires a session token and rejects cross-origin writes and DNS
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.ok(html.includes('Preview automatic apertures'));
+    assert.match(html, /id="fill"[^>]*aria-pressed="false"[^>]*disabled>Fill aperture/);
     for (const retiredControl
              of ['edge-threshold', 'edge-expand', 'edge-smoothing', 'id="generator"', 'detector-worker.mjs'])
       assert.ok(!html.includes(retiredControl), `Unexpected editor filter control: ${retiredControl}`);

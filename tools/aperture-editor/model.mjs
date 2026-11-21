@@ -305,6 +305,53 @@ export class MaskHistory {
   rectangle(a, b, value) {
     return this.writeArea(paintBounds(this.width, this.height, a, b), () => value);
   }
+  // Turn the clicked frame region into glass, stopping at four-connected mask boundaries.
+  fill(x, y) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= this.width ||
+        y >= this.height || this.pixels[y * this.width + x])
+      return false;
+    const pending = [y * this.width + x], runs = [];
+    let count = 0;
+    while (pending.length) {
+      const seed = pending.pop();
+      if (this.pixels[seed])
+        continue;
+      const rowStart = Math.floor(seed / this.width) * this.width;
+      const rowEnd = rowStart + this.width;
+      let left = seed, right = seed + 1;
+      while (left > rowStart && !this.pixels[left - 1])
+        left--;
+      while (right < rowEnd && !this.pixels[right])
+        right++;
+      this.pixels.fill(1, left, right);
+      runs.push(left, right);
+      count += right - left;
+      // Queue one seed per neighboring empty span; diagonal contour pixels stay connected.
+      for (const offset of [-this.width, this.width]) {
+        if (left + offset < 0 || right + offset > this.pixels.length)
+          continue;
+        let inSpan = false;
+        for (let index = left + offset; index < right + offset; index++) {
+          if (!this.pixels[index]) {
+            if (!inSpan)
+              pending.push(index);
+            inSpan = true;
+          } else
+            inSpan = false;
+        }
+      }
+    }
+    // Retain compact pixel history instead of a per-pixel Map for atlas-sized fills.
+    const indices = new Uint32Array(count), values = new Uint8Array(count);
+    let change = 0;
+    for (let run = 0; run < runs.length; run += 2)
+      for (let index = runs[run]; index < runs[run + 1]; index++)
+        indices[change++] = index;
+    this.undoStack.push({indices, values});
+    this.redoStack = [];
+    this.trim();
+    return true;
+  }
   // Copy the pixels inside a selected rectangle.
   copyArea({left, top, right, bottom}) {
     const width = right - left, height = bottom - top;

@@ -463,7 +463,16 @@ float MagnifiedAperture(float2 uv, float2 maskSize)
                         ApertureMask.SampleLevel(ApertureSampler, upperUV, 0), upperWeight.x);
     // Remove faint filter tails so narrow trim and clear pane centers stay solid.
     const float tail = 3.0 / 32.0;
-    return saturate((lerp(top, bottom, upperWeight.y) - tail) / (1 - 2 * tail));
+    float smoothCoverage = saturate((lerp(top, bottom, upperWeight.y) - tail) / (1 - 2 * tail));
+    // Cubic averaging must not transmit through a resolved opaque lead texel
+    // with glass on both sides. Broad boundaries retain their rounded contour.
+    float2 texelSize = 1 / maskSize;
+    float horizontal = min(ApertureMask.SampleLevel(ApertureSampler, uv - float2(texelSize.x, 0), 0),
+                           ApertureMask.SampleLevel(ApertureSampler, uv + float2(texelSize.x, 0), 0));
+    float vertical = min(ApertureMask.SampleLevel(ApertureSampler, uv - float2(0, texelSize.y), 0),
+                         ApertureMask.SampleLevel(ApertureSampler, uv + float2(0, texelSize.y), 0));
+    float localCoverage = ApertureMask.SampleLevel(ApertureSampler, uv, 0);
+    return max(horizontal, vertical) > 0.5 ? min(smoothCoverage, localCoverage) : smoothCoverage;
 }
 
 // Filter aperture coverage at the projected display-pixel footprint.

@@ -19,6 +19,7 @@ Use the **Authored aperture** view to review the shipped profiles. Select **Text
 
 - Move the mouse over **Brush** and scroll to change size. The slider also works by drag or with the arrow keys.
 - Hover over the texture to see the clipped paint footprint. Green adds glass and coral removes it. Left-click or drag to paint. Press **B** for glass or **E** for frame. Use **Rectangle** for a larger region.
+- Trace a closed contour around a window panel with **Glass**, then click **Fill aperture** or press **F** and click inside. Fill turns the connected unpainted region into glass, using the authored mask as its boundary. Close any gaps first, since a gap lets the fill reach the outside. Diagonal contour pixels seal the boundary. Each click is one undoable edit. Press **Esc** or choose another tool to leave fill mode.
 - Click **Select area** and drag around an aperture. Use **Copy** or **Ctrl+C**, then **Paste** or **Ctrl+V**. Line up the preview’s green glass and coral frame, then click to place it by its top-left corner. Paste clips at texture edges and can be undone as one edit. Press **Esc** to cancel placement.
 - Press **Ctrl+Z** to undo or **Ctrl+Shift+Z** to redo. Scroll over the canvas to zoom. Right-drag, middle-drag, or Space + drag to pan.
 - To edit a model- or shape-specific profile, enter its scope and click **Load this scope**.
@@ -38,3 +39,20 @@ My Aperture Mod/
 Build and install the Windowsill DLL from this checkout before installing edited pixel masks. Enable the output as a higher-priority mod in your mod manager and restart Skyrim. Use the default `AutoApertures=1` to see the authored masks in game. Scoped overrides and empty masks also apply in mode 2.
 
 Pixel masks use `MaskSize=width,height`. Each `MaskRow=y left,right ...` line declares half-open horizontal spans. Unlisted pixels remain opaque. `Size` determines the resolution of the uploaded runtime mask. Pixel and polygon profiles apply only to the DDS whose file hash matches `DiffuseSHA256`. To migrate a name-only profile, add the SHA-256 of its original DDS. For loose files, PowerShell's `Get-FileHash -Algorithm SHA256` reports the value.
+
+## Regression checks
+
+The four finalized masks in `tests/fixtures/apertures` cover rectangular panes, arched panes, circular stained glass, and full-height tracery. They contain expected coordinates and source hashes. Supply the matching local textures to run their coverage and island checks through the native detector shared with the renderer:
+
+```powershell
+$env:WINDOWSILL_APERTURE_SOURCE = (Resolve-Path 'build/aperture-review/input').Path
+node --test tests/aperture-editor.test.mjs
+```
+
+Use another source directory when appropriate. Set `WINDOWSILL_APERTURE_LABEL` to a file or directory to check another finalized dataset. Unreviewed editor drafts are not regression references.
+
+The same run checks selected structural-frame and colored-pane landmarks when their matching material is present. Rectangular references check each pane's four inner corner regions and the wood rails immediately above and below it independently. These partial checks do not designate an unreviewed full mask as finalized. Native regressions also cover warped, mask-confirmed glass triangles, coarse feathered glow over opaque bars, shaded grain along pane edges, magnified thin leading, red glass under aligned or mismatched glow, neutral panes with dark framing, and neutral frosted corners beyond a cooler oval glow marker. Corner recovery must retain warm and dark neutral framing and stop at protected separators.
+
+Repeated, nearly square panes with consistent straight edges receive a contour fit based on their detected regions. Aligned panes share the prevailing side boundaries; conservative top and bottom edges exclude narrow glow fringes on wood. Interior opaque features remain intact. Curved and elongated panes retain their original contours, and the detector repeats its topology checks after a fitted contour changes. This fit uses one bounded mask readback during initial generation; generated textures remain cached as before.
+
+Automatic masks preserve aspect ratio within a budget of 1,048,576 texels. Elongated atlases can retain their native resolution when they fit that budget, preserving narrow leading without increasing the maximum mask allocation.

@@ -3,6 +3,7 @@
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 using Microsoft::WRL::ComPtr;
@@ -57,8 +58,9 @@ class TextureMaskFixture final : public test::SoftwareDevice
                                            ID3D11ShaderResourceView* materialMask = nullptr)
     {
         ComPtr<ID3D11ShaderResourceView> output;
-        CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb, &output,
-                                        atlasClassifier.Get(), environmentMask, glow, materialMask));
+        CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb,
+                                         &output, atlasClassifier.Get(), environmentMask, glow,
+                                         materialMask));
         ComPtr<ID3D11Resource> resource;
         output->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
@@ -405,7 +407,7 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
     }
     clear(112, 16, 13, 5); // 65 connected pixels must remain clear.
     clear(160, 16, 1, 80); // Thin openings survive; this is not an erosion filter.
-    clear(0, 60, 1, 1);    // Even tiny texture-border openings remain usable.
+    clear(0, 60, 1, 1);    // A texture-border fleck is still an isolated artifact.
     clear(12, 72, 40, 1);
     clear(51, 73, 1, 1);
     clear(12, 74, 40, 1); // A winding opening must be measured by connectivity.
@@ -437,7 +439,7 @@ void CheckIsolatedClearPatches(TextureMaskFixture& fixture)
         {
             Require(mask[y * width + 160] == 255, "Cleanup closed a narrow connected opening");
         }
-        Require(mask[60 * width] == 255, "Cleanup closed a texture-border opening");
+        Require(mask[60 * width] == 0, "Cleanup retained an isolated texture-border pixel");
         for (unsigned x = 12; x < 52; ++x)
         {
             Require(mask[72 * width + x] == 255 && mask[74 * width + x] == 255,
@@ -696,8 +698,9 @@ void CheckEnvironmentMask(TextureMaskFixture& fixture)
     const std::vector<ws::UVPoint> uv{{.30f, .25f}, {.42f, .25f}, {.42f, .75f}, {.30f, .75f},
                                       {.04f, .25f}, {.16f, .25f}, {.16f, .75f}, {.04f, .75f}};
     const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
-    const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
-    { return detected[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+    const auto glass = ws::WindowGlassTriangles(
+        uv, indices, [&](float u, float v)
+        { return detected[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
     const auto surfaces = ws::SplitWindowSurfaces(
         positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
     Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
@@ -711,9 +714,11 @@ void CheckEnvironmentMask(TextureMaskFixture& fixture)
         std::rotate_copy(row, row + width / 4, row + width, shifted.begin() + y * width);
     }
     auto stale = fixture.MakeTexture(width, height, shifted);
-    auto uninformative = fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xff808080));
+    auto uninformative =
+        fixture.MakeTexture(width, height, std::vector<std::uint32_t>(width * height, 0xff808080));
     const auto fallback = fixture.GenerateMask(color.Get());
-    Require(detected != fallback && fallback == fixture.GenerateMask(color.Get(), nullptr, false, stale.Get()) &&
+    Require(detected != fallback &&
+                fallback == fixture.GenerateMask(color.Get(), nullptr, false, stale.Get()) &&
                 fallback == fixture.GenerateMask(color.Get(), nullptr, false, uninformative.Get()),
             "A misplaced or uniform companion changed the fallback detector");
 }
@@ -763,6 +768,96 @@ void CheckAlignedGlow(TextureMaskFixture& fixture)
             "An uninformative or displaced glow map changed the fallback detector");
 }
 
+// Open warm-colored stained glass under aligned or stale glow, while rejecting narrow shutter highlights.
+void CheckColoredEmissiveGlass(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    for (bool stale : {false, true})
+    {
+        std::vector<std::uint32_t> diffuse(width * height, 0xff202020);
+        std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+        std::vector<std::uint32_t> glow(width * height, 0xff000000);
+        for (unsigned y = 16; y < 112; ++y)
+        {
+            for (unsigned x = 20; x < 180; ++x)
+            {
+                const auto index = y * width + x;
+                if (x < 140)
+                {
+                    const bool leading = x >= 80 && x < 84;
+                    diffuse[index] = leading ? 0xff080808 : 0xff525578;
+                    if (!leading)
+                    {
+                        normals[index] = 0xffff0000 | ((y % 2 ? 104u : 152u) << 8) |
+                                         (x % 2 ? 96u : 160u);
+                    }
+                    const bool lit = stale ? y < 56 || y >= 75 : !leading;
+                    glow[index] = lit ? 0xff777777 : 0xff000000;
+                }
+                else if (x >= 160)
+                {
+                    const bool highlight = y % 17 <= 1;
+                    diffuse[index] = highlight ? 0xff364a5f : 0xff1f2d3b;
+                    glow[index] = highlight ? 0xff383838 : 0xff000000;
+                }
+            }
+        }
+        auto color = fixture.MakeTexture(width, height, diffuse);
+        auto normal = fixture.MakeTexture(width, height, normals);
+        auto emission = fixture.MakeTexture(width, height, glow);
+        const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+        Require(mask[32 * width + 46] == 255 && mask[64 * width + 46] == 255 &&
+                    mask[96 * width + 115] == 255,
+                ("Corroborated emission rejected red glass; stale=" + std::to_string(stale) + ": " +
+                 std::to_string(mask[32 * width + 46]) + ", " + std::to_string(mask[64 * width + 46]) +
+                 ", " + std::to_string(mask[96 * width + 115])).c_str());
+        Require(mask[32 * width + 82] == 0 && mask[64 * width + 82] == 0 && mask[51 * width + 168] == 0,
+                "Colored-glass support opened leading or a narrow warm shutter highlight");
+        if (!stale)
+        {
+            const auto withoutNormal = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, emission.Get());
+            Require(withoutNormal[64 * width + 46] == 255 && withoutNormal[51 * width + 168] == 0,
+                    "Aligned red glass requires a normal map or opens a shutter highlight");
+        }
+    }
+}
+
+// Separate neutral mottled panes from dark framing without copying a feathered glow halo.
+void CheckNeutralEmissiveFrames(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff101010);
+    std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 16; y < 112; ++y)
+    {
+        for (unsigned x = 20; x < 172; ++x)
+        {
+            const auto index = y * width + x;
+            const bool frame = (x >= 80 && x < 89) || y == 62;
+            const bool shaded = y >= 88 && y < 104 && x >= 40 && x < 120;
+            unsigned gray = frame ? 12 : shaded ? 40 : 56 + (x * 17 + y * 13) % 32;
+            if (x >= 44 && x < 46 && y >= 42 && y < 44)
+            {
+                gray = 20;
+            }
+            diffuse[index] = 0xff000000 | gray * 0x010101;
+            normals[index] = 0xffff0000 | ((y % 2 ? 116u : 140u) << 8) | (x % 2 ? 116u : 140u);
+            const int distance = std::min({int(x) - 20, 171 - int(x), int(y) - 16, 111 - int(y)});
+            const auto emission = unsigned(std::clamp((distance + 2) * 4, 0, 160));
+            glow[index] = 0xff000000 | emission * 0x010101;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+    Require(mask[48 * width + 84] == 0 && mask[62 * width + 54] == 0 && mask[8 * width + 54] == 0,
+            "Neutral pane detection opened broad framing, thin leading, or the atlas matte");
+    Require(mask[48 * width + 54] == 255 && mask[96 * width + 54] == 255 && mask[42 * width + 44] == 255,
+            "Neutral framing protection lost shaded glass or retained a small mottling hole");
+}
+
 // Verify a broadly aligned glow map can guide detection without stamping its fine pattern onto the glass.
 void CheckTexturedGlow(TextureMaskFixture& fixture)
 {
@@ -797,6 +892,420 @@ void CheckTexturedGlow(TextureMaskFixture& fixture)
             "Broad emissive support opened the lead or atlas padding");
     const auto fallback = fixture.GenerateMask(color.Get(), normal.Get());
     Require(detected != fallback, "The detector did not use corroborated glow evidence");
+}
+
+// Extend a feathered glow marker to shaded glass while stopping at relief boundaries.
+void CheckFeatheredGlowMargins(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 128;
+    for (unsigned shift : {0u, 5u})
+    {
+        const unsigned left = 28 + shift, right = 156 + shift, top = 20, bottom = 108;
+        std::vector<std::uint32_t> diffuse(width * height, 0xff404040);
+        std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+        std::vector<std::uint32_t> glow(width * height, 0xff000000);
+        for (unsigned y = 0; y < height; ++y)
+        {
+            for (unsigned x = 0; x < width; ++x)
+            {
+                const auto index = y * width + x;
+                const int distance = std::min({int(x) - int(left), int(right) - 1 - int(x), int(y) - int(top),
+                                               int(bottom) - 1 - int(y)});
+                const unsigned emission = unsigned(std::clamp((distance + 2) * 5, 0, 160));
+                glow[index] = 0xff000000 | emission | (emission << 8) | (emission << 16);
+                if (x >= left && x < right && y >= top && y < bottom)
+                {
+                    diffuse[index] = 0xff606c64;
+                    const unsigned normalX = x % 2 ? 116 : 140;
+                    const unsigned normalY = y % 2 ? 116 : 140;
+                    normals[index] = 0xffff0000 | (normalY << 8) | normalX;
+                }
+                // Raised frame edges are outside the recessed pane.
+                if (y >= top && y < bottom && (x == left - 2 || x == left - 1))
+                {
+                    normals[index] = 0xffff80e0;
+                }
+                if (y >= top && y < bottom && (x == right || x == right + 1))
+                {
+                    normals[index] = 0xffff8020;
+                }
+                if (x >= left && x < right && (y == top - 2 || y == top - 1))
+                {
+                    normals[index] = 0xffffe080;
+                }
+                if (x >= left && x < right && (y == bottom || y == bottom + 1))
+                {
+                    normals[index] = 0xffff2080;
+                }
+            }
+        }
+        auto color = fixture.MakeTexture(width, height, diffuse);
+        auto normal = fixture.MakeTexture(width, height, normals);
+        auto emission = fixture.MakeTexture(width, height, glow);
+        const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+        Require(mask[64 * width + left + 1] == 255 && mask[(top + 1) * width + 96] == 255,
+                "Feathered emission lost a shaded glass margin");
+        Require(
+            mask[64 * width + left - 4] == 0,
+            ("Pane marker crossed the left frame: " + std::to_string(mask[64 * width + left - 4])).c_str());
+        Require(
+            mask[(top - 4) * width + 96] == 0,
+            ("Pane marker crossed the top frame: " + std::to_string(mask[(top - 4) * width + 96])).c_str());
+    }
+}
+
+// Recover frosted corners beyond an oval glow marker while retaining warm and dark neutral framing.
+void CheckFeatheredPaneCorners(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 160;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff2d465a);
+    std::vector<std::uint32_t> normals(width * height);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    unsigned random = 137;
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const auto index = y * width + x;
+            const bool pane = x >= 20 && x < 172 && y >= 16 && y < 144;
+            if (x >= 172 || y >= 144)
+            {
+                diffuse[index] = 0xff303030;
+            }
+            random = random * 1664525u + 1013904223u;
+            const unsigned normalX = pane ? 48 + (random >> 24) % 160 : 32 + (x % 3) * 96;
+            random = random * 1664525u + 1013904223u;
+            const unsigned normalY = pane ? 48 + (random >> 24) % 160 : 128;
+            normals[index] = 0xffff0000 | (normalY << 8) | normalX;
+            if (pane)
+            {
+                const float dx = (float(x) - 96) / 72;
+                const float dy = (float(y) - 80) / 61;
+                const auto emission = unsigned(std::clamp((1 - dx * dx - dy * dy) * 160, 0.f, 160.f));
+                // Neutral directional frosting surrounds a cooler lit center.
+                // Relative warmth alone must not turn these corners into wood.
+                const unsigned blue = 80 + emission * 24 / 160;
+                diffuse[index] = 0xff005a50 | (blue << 16);
+                if ((x < 52 || x >= 140) && (y < 48 || y >= 112))
+                {
+                    normals[index] = 0xffff8000 | (80 + (x % 3) * 48);
+                }
+                glow[index] = 0xff000000 | emission * 0x010101;
+            }
+        }
+    }
+    // A textured unlit matte beside the pane has no glass marker of its own.
+    // A protected dark separator must prevent repair from borrowing the pane's marker.
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 16; x < 20; ++x)
+        {
+            diffuse[y * width + x] = 0xff0c0c0c;
+            normals[y * width + x] = 0xffff8080;
+        }
+    }
+    for (unsigned y = 40; y < 120; ++y)
+    {
+        for (unsigned x = 4; x < 16; ++x)
+        {
+            diffuse[y * width + x] = 0xff404040;
+            normals[y * width + x] = 0xffff0000 | ((y % 2 ? 104u : 152u) << 8) | (x % 2 ? 96u : 160u);
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+    for (unsigned y : {24u, 135u})
+    {
+        for (unsigned x : {28u, 163u})
+        {
+            Require(mask[y * width + x] == 255, "An oval emissive marker left a rectangular pane corner opaque");
+        }
+    }
+    Require(mask[24 * width + 12] == 0 && mask[8 * width + 28] == 0 && mask[151 * width + 163] == 0 &&
+                mask[80 * width + 180] == 0,
+            "Corner recovery crossed the surrounding frame");
+    Require(mask[80 * width + 10] == 0, "Corner repair crossed protected leading into an unlit matte");
+}
+
+// Fit repeated straight panes, remove detached rail fringes, and retain glass corners and interior holes.
+void CheckRectangularPaneContours()
+{
+    constexpr unsigned width = 256, height = 256;
+    std::vector<std::uint8_t> mask(width * height);
+    for (unsigned top : {16u, 144u})
+    {
+        for (unsigned left : {16u, 144u})
+        {
+            for (unsigned y = top; y < top + 96; ++y)
+            {
+                for (unsigned x = left; x < left + 96; ++x)
+                {
+                    const bool corner = (x < left + 5 || x >= left + 91) &&
+                                        (y < top + 5 || y >= top + 91);
+                    mask[y * width + x] = corner ? 0 : 255;
+                }
+            }
+            for (unsigned x = left + 32; x < left + 56; ++x)
+            {
+                mask[(top - 1) * width + x] = 255;
+                mask[(top + 96) * width + x] = 255;
+            }
+        }
+    }
+    for (unsigned y = 60; y < 68; ++y)
+    {
+        for (unsigned x = 60; x < 68; ++x)
+        {
+            mask[y * width + x] = 0;
+        }
+    }
+    Require(ws::RegularizeRectangularApertures(mask, width, height), "Repeated straight panes were not fitted");
+    for (unsigned top : {16u, 144u})
+    {
+        for (unsigned left : {16u, 144u})
+        {
+            Require(mask[top * width + left] == 255 && mask[(top + 95) * width + left + 95] == 255,
+                    "Straightening the rails closed a pane corner");
+            Require(mask[(top - 1) * width + left + 40] == 0 &&
+                        mask[(top + 96) * width + left + 40] == 0,
+                    "A straight pane retained a leaked wood fringe");
+        }
+    }
+    Require(mask[64 * width + 64] == 0, "Rectangular contour fitting erased an interior opaque feature");
+}
+
+// Keep an inset pane and its enclosing leading separate from a repeated pane column.
+void CheckNestedPaneContours()
+{
+    constexpr unsigned width = 256, height = 256;
+    std::vector<std::uint8_t> mask(width * height);
+    for (unsigned y = 8; y < 248; ++y)
+    {
+        for (unsigned x = 8; x < 248; ++x)
+        {
+            const bool surround = x < 92 || x >= 164 || y < 92 || y >= 164;
+            const bool inset = x >= 96 && x < 160 && y >= 96 && y < 160;
+            mask[y * width + x] = surround || inset ? 255 : 0;
+        }
+    }
+    const auto original = mask;
+    Require(!ws::RegularizeRectangularApertures(mask, width, height) && mask == original,
+            "Nested glass regions were fitted across their opaque enclosing frame");
+}
+
+// Preserve curved glass even when several circular panes share a column.
+void CheckCurvedPaneContours()
+{
+    constexpr unsigned width = 128, height = 256;
+    std::vector<std::uint8_t> mask(width * height);
+    for (unsigned centerY : {64u, 192u})
+    {
+        for (unsigned y = centerY - 40; y <= centerY + 40; ++y)
+        {
+            for (unsigned x = 24; x <= 104; ++x)
+            {
+                const int dx = int(x) - 64, dy = int(y) - int(centerY);
+                mask[y * width + x] = dx * dx + dy * dy <= 1600 ? 255 : 0;
+            }
+        }
+    }
+    const auto original = mask;
+    Require(!ws::RegularizeRectangularApertures(mask, width, height) && mask == original,
+            "A repeated curved pane was forced into a rectangle");
+}
+
+// Retain broad and narrow black bars when a feathered, coarse glow omits them.
+void CheckFeatheredFrameAndGrain(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 192, height = 160;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff404040);
+    std::vector<std::uint32_t> normals(width * height, 0xffff8080);
+    std::vector<std::uint32_t> glow(width * height / 4, 0xff000000);
+    for (unsigned y = 0; y < height; ++y)
+    {
+        for (unsigned x = 0; x < width; ++x)
+        {
+            const auto index = y * width + x;
+            const bool pane = x >= 24 && x < 168 && y >= 20 && y < 140;
+            if (pane)
+            {
+                diffuse[index] = 0xff646e68;
+                normals[index] = 0xffff0000 | ((y % 2 ? 140u : 116u) << 8) | (x % 2 ? 140u : 116u);
+                const bool bar = (x >= 56 && x < 65) || x == 88 || (y >= 80 && y < 84);
+                if (bar)
+                {
+                    diffuse[index] = 0xff101010;
+                }
+                // Dark colored artwork remains glass; width alone is not frame evidence.
+                if (x >= 110 && x < 125 && y >= 44 && y < 64)
+                {
+                    diffuse[index] = 0xff402010;
+                }
+                // A smooth grain patch at the shaded edge must not leave a
+                // rectangular opaque bite in otherwise continuous glass.
+                if (x < 31 && y >= 44 && y < 49)
+                {
+                    normals[index] = 0xffff8080;
+                }
+            }
+            if (!(x % 2) && !(y % 2))
+            {
+                const int distance = std::min({int(x) - 24, 167 - int(x), int(y) - 20, 139 - int(y)});
+                const auto emission = unsigned(std::clamp((distance + 2) * 5, 0, 160));
+                glow[y / 2 * (width / 2) + x / 2] = 0xff000000 | emission * 0x010101;
+            }
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto normal = fixture.MakeTexture(width, height, normals);
+    auto emission = fixture.MakeTexture(width / 2, height / 2, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), normal.Get(), false, nullptr, emission.Get());
+    for (unsigned y = 32; y < 128; ++y)
+    {
+        Require(mask[y * width + 60] == 0 && mask[y * width + 88] == 0,
+                ("Feathered emission erased framing at row " + std::to_string(y) + ": " +
+                 std::to_string(mask[y * width + 60]) + ", " + std::to_string(mask[y * width + 88])).c_str());
+    }
+    for (unsigned x = 36; x < 156; ++x)
+    {
+        Require(mask[82 * width + x] == 0, "Coarse glow opened a horizontal frame");
+    }
+    Require(mask[46 * width + 26] == 255 && mask[46 * width + 23] == 0,
+            "Normal grain left a blocky opaque artifact or smoothing crossed the frame");
+    Require(mask[60 * width + 44] == 255 && mask[60 * width + 112] == 255,
+            "Frame protection closed adjacent glass");
+    Require(mask[52 * width + 117] == 255, "Broad frame detection closed colored stained-glass artwork");
+}
+
+// Keep continuous one-pixel black leading even when the emissive map omits it.
+void CheckThinEmissiveLeading(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 160, height = 128;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff080808);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 12; y < height - 12; ++y)
+    {
+        for (unsigned x = 12; x < width - 12; ++x)
+        {
+            const auto index = y * width + x;
+            const bool ring = std::abs(std::hypot(float(x) - 112.f, float(y) - 64.f) - 20.f) < 0.6f;
+            const bool lead = x == 48 || x == y / 3 + 72 || ring;
+            diffuse[index] = lead ? 0xff141414 : 0xff606c64;
+            // Emission describes the broad pane and contains no fine leading.
+            glow[index] = 0xff707070;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, emission.Get());
+    for (unsigned y = 44; y <= 84; ++y)
+    {
+        for (unsigned x = 92; x <= 132; ++x)
+        {
+            if (std::abs(std::hypot(float(x) - 112.f, float(y) - 64.f) - 20.f) < 0.6f)
+            {
+                Require(mask[y * width + x] == 0, "Emissive classification left a gap in curved leading");
+            }
+        }
+    }
+    for (unsigned y = 20; y < height - 20; ++y)
+    {
+        Require(mask[y * width + 48] == 0 && mask[y * width + y / 3 + 72] == 0,
+                "Emissive classification left gaps in thin opaque leading");
+        Require(mask[y * width + 32] == 255 && mask[y * width + 140] == 255,
+                "Leading protection closed adjacent glass");
+    }
+}
+
+// Cleanup must not turn a small clear ring into a new isolated one-pixel opening.
+void CheckFinalMaskIslands(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff080808);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 16; y < 80; ++y)
+    {
+        for (unsigned x = 16; x < 88; ++x)
+        {
+            diffuse[y * width + x] = 0xff606c64;
+            glow[y * width + x] = 0xff707070;
+        }
+    }
+    for (unsigned y = 44; y < 47; ++y)
+    {
+        for (unsigned x = 108; x < 111; ++x)
+        {
+            if (x != 109 || y != 45)
+            {
+                diffuse[y * width + x] = 0xff606c64;
+                glow[y * width + x] = 0xff707070;
+            }
+        }
+    }
+    // A lone dark texel inside a pane should disappear rather than survive as an island.
+    diffuse[48 * width + 48] = 0xff080808;
+    glow[48 * width + 48] = 0xff000000;
+    for (unsigned y = 16; y < 40; ++y)
+    {
+        diffuse[y * width + 120] = 0xff606c64;
+        glow[y * width + 120] = 0xff707070;
+    }
+    diffuse[0] = 0xff606c64;
+    glow[0] = 0xff707070;
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, emission.Get());
+    Require(mask[48 * width + 48] == 255, "Cleanup retained an isolated opaque pixel in glass");
+    Require(mask[0] == 0, "Cleanup retained an isolated pixel on the texture edge");
+    for (unsigned y = 16; y < 40; ++y)
+    {
+        Require(mask[y * width + 120] == 0, "Cleanup retained a small one-pixel-wide glass island");
+    }
+    for (unsigned y = 43; y < 48; ++y)
+    {
+        for (unsigned x = 107; x < 112; ++x)
+        {
+            Require(mask[y * width + x] == 0, "Cleanup created a new isolated clear pixel");
+        }
+    }
+}
+
+// Smooth spikes and notches with or without companion maps, without shifting a straight edge.
+void CheckSmoothEmissiveContours(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 128, height = 96;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff080808);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 16; y < 80; ++y)
+    {
+        for (unsigned x = 24; x < 104; ++x)
+        {
+            diffuse[y * width + x] = 0xff606060;
+            glow[y * width + x] = 0xff707070;
+        }
+        if (y % 4 == 0)
+        {
+            diffuse[y * width + 23] = 0xff606060;
+            glow[y * width + 23] = 0xff707070;
+            diffuse[y * width + 103] = 0xff080808;
+            glow[y * width + 103] = 0xff000000;
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    for (auto* companion : {static_cast<ID3D11ShaderResourceView*>(nullptr), emission.Get()})
+    {
+        const auto mask = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, companion);
+        for (unsigned y = 24; y < 72; ++y)
+        {
+            Require(mask[y * width + 23] == 0 && mask[y * width + 24] == 255,
+                    "Contour cleanup retained a one-pixel spike or eroded the straight edge");
+            Require(mask[y * width + 103] == 255 && mask[y * width + 104] == 0,
+                    "Contour cleanup retained a one-pixel notch or crossed the frame");
+        }
+    }
 }
 
 // Verify bright reflections with shaded edges do not require a sharp diffuse brightness step.
@@ -838,8 +1347,7 @@ void CheckMaterialMask(TextureMaskFixture& fixture)
             const bool window = x >= 40 && x < 216 && y >= 32 && y < 160;
             const bool lead = std::abs(3 * (x - 128) - 2 * (y - 96)) <= 4;
             // The lead is brighter than some shaded glass and needs local contrast.
-            const unsigned value = !window ? 55 + (x * 13 + y * 7) % 25
-                                           : lead ? 90 : (x < 65 ? 85 : 150);
+            const unsigned value = !window ? 55 + (x * 13 + y * 7) % 25 : lead ? 90 : (x < 65 ? 85 : 150);
             diffuse[y * width + x] = 0xff000000 | value * 0x010101;
         }
     }
@@ -877,8 +1385,8 @@ void CheckMaterialMask(TextureMaskFixture& fixture)
     }
 
     // A material map from a different layout or with no contrast must fall back.
-    auto uniform = fixture.MakeTexture(maskWidth, maskHeight,
-                                       std::vector<std::uint32_t>(coarse.size(), 0xff606060));
+    auto uniform =
+        fixture.MakeTexture(maskWidth, maskHeight, std::vector<std::uint32_t>(coarse.size(), 0xff606060));
     std::rotate(coarse.begin(), coarse.begin() + 23 * maskWidth, coarse.end());
     auto displaced = fixture.MakeTexture(maskWidth, maskHeight, coarse);
     const auto fallback = detect(color.Get(), false, nullptr);
@@ -887,13 +1395,14 @@ void CheckMaterialMask(TextureMaskFixture& fixture)
             "An unrelated material mask changed the diffuse fallback");
 
     // Use the same coverage sampler and surface splitter as placement.
-    const std::vector<ws::Vec3> positions{{0, 0, 0}, {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
+    const std::vector<ws::Vec3> positions{{0, 0, 0},  {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
                                           {32, 0, 0}, {48, 0, 0}, {48, 0, 32}, {32, 0, 32}};
     const std::vector<ws::UVPoint> uv{{.64f, .4f}, {.75f, .4f}, {.75f, .6f}, {.64f, .6f},
-                                      {.02f, .4f}, {.1f, .4f}, {.1f, .6f}, {.02f, .6f}};
+                                      {.02f, .4f}, {.1f, .4f},  {.1f, .6f},  {.02f, .6f}};
     const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
-    const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
-    { return found[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+    const auto glass = ws::WindowGlassTriangles(
+        uv, indices,
+        [&](float u, float v) { return found[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
     const auto surfaces = ws::SplitWindowSurfaces(
         positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
     Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
@@ -916,8 +1425,8 @@ void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
                 const auto index = y * width + x;
                 // Slanted leading separates two panes and the lower edge is darkly shaded.
                 const int divider = 83 + static_cast<int>(y / 6);
-                const bool glass = x >= 14 && x < 180 && y >= 15 && y < 114 &&
-                                   std::abs(static_cast<int>(x) - divider) > 2;
+                const bool glass =
+                    x >= 14 && x < 180 && y >= 15 && y < 114 && std::abs(static_cast<int>(x) - divider) > 2;
                 expected[index] = glass ? 255 : 0;
                 const unsigned grain = (x * 17 + y * 13) % 16;
                 const unsigned shade = (height - y) / 2 + grain;
@@ -933,18 +1442,18 @@ void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
         const auto srgbColor = fixture.MakeTexture(width, height, diffuse, true);
         const auto normal = fixture.MakeTexture(width, height, normals);
         const auto mask = fixture.GenerateMask(color.Get(), normal.Get());
-        Require(mask == expected &&
-                    fixture.GenerateMask(srgbColor.Get(), normal.Get(), true) == expected,
+        Require(mask == expected && fixture.GenerateMask(srgbColor.Get(), normal.Get(), true) == expected,
                 "The atlas palette lost shaded glass or crossed a dark divider");
 
         // Feed the generated texels into the same UV filter and splitter used for placement.
-        const std::vector<ws::Vec3> positions{{0, 0, 0}, {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
+        const std::vector<ws::Vec3> positions{{0, 0, 0},  {16, 0, 0}, {16, 0, 32}, {0, 0, 32},
                                               {32, 0, 0}, {48, 0, 0}, {48, 0, 32}, {32, 0, 32}};
-        const std::vector<ws::UVPoint> uv{{.2f, .25f}, {.4f, .25f}, {.4f, .75f}, {.2f, .75f},
+        const std::vector<ws::UVPoint> uv{{.2f, .25f},  {.4f, .25f},  {.4f, .75f},  {.2f, .75f},
                                           {.01f, .25f}, {.05f, .25f}, {.05f, .75f}, {.01f, .75f}};
         const std::vector<std::uint16_t> indices{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
-        const auto glass = ws::WindowGlassTriangles(uv, indices, [&](float u, float v)
-        { return mask[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
+        const auto glass = ws::WindowGlassTriangles(
+            uv, indices, [&](float u, float v)
+            { return mask[unsigned(v * height) * width + unsigned(u * width)] >= 128; });
         const auto surfaces = ws::SplitWindowSurfaces(
             positions, indices, std::vector<ws::IndexRange>{{0, unsigned(indices.size())}}, glass);
         Require(surfaces.size() == 1 && surfaces.front().center.x < 16,
@@ -952,14 +1461,44 @@ void CheckSeparatedGlassPalettes(TextureMaskFixture& fixture)
     }
 }
 
-// Verify mask dimensions stay bounded while preserving aspect ratio.
+// Verify the texel budget preserves small elongated textures and bounds larger atlases.
 void CheckMaskSize(TextureMaskFixture& fixture)
 {
-    // Bounded mask size preserves aspect ratio; odd dispatch edges are covered.
+    // Odd dispatch edges are covered without shrinking an already small atlas.
     auto large = fixture.MakeTexture(2049, 17, std::vector<std::uint32_t>(2049 * 17, 0xff606060));
     auto bounded = fixture.GenerateMask(large.Get());
-    Require(bounded.size() == 1024 * 8 && bounded.back() > 250,
+    Require(bounded.size() == 2049 * 17 && bounded.back() > 250,
             "Mask size cap or partial compute group failed");
+    auto square = fixture.MakeTexture(2049, 2049, std::vector<std::uint32_t>(2049 * 2049, 0xff606060));
+    auto reduced = fixture.GenerateMask(square.Get());
+    Require(reduced.size() <= 1024 * 1024 && reduced.size() > 1023 * 1023 && reduced.back() > 250,
+            "A larger square atlas exceeded the texel budget or lost its last dispatch group");
+}
+
+// Preserve one-texel leading in a tall atlas that fits the same bounded pixel budget.
+void CheckTallLeadingResolution(TextureMaskFixture& fixture)
+{
+    constexpr unsigned width = 512, height = 2048;
+    std::vector<std::uint32_t> diffuse(width * height, 0xff080808);
+    std::vector<std::uint32_t> glow(width * height, 0xff000000);
+    for (unsigned y = 32; y < height - 32; ++y)
+    {
+        for (unsigned x = 100; x < 412; ++x)
+        {
+            if (x != 249 && y != 1291)
+            {
+                diffuse[y * width + x] = 0xff606060;
+                glow[y * width + x] = 0xff777777;
+            }
+        }
+    }
+    auto color = fixture.MakeTexture(width, height, diffuse);
+    auto emission = fixture.MakeTexture(width, height, glow);
+    const auto mask = fixture.GenerateMask(color.Get(), nullptr, false, nullptr, emission.Get());
+    Require(mask.size() == width * height, "A tall atlas lost leading through unnecessary downsampling");
+    Require(mask[1440 * width + 249] == 0 && mask[1291 * width + 180] == 0 &&
+                mask[1440 * width + 220] == 255 && mask[1250 * width + 180] == 255,
+            "Tall-atlas detection erased thin leading or closed adjacent panes");
 }
 
 // Verify classification uses the streamed view rather than a hidden mip.
@@ -996,10 +1535,11 @@ void CheckExposedMip(TextureMaskFixture& fixture)
 void CheckInvalidInput(TextureMaskFixture& fixture)
 {
     ComPtr<ID3D11ShaderResourceView> invalid;
-    Require(FAILED(ws::MakeTextureAperture(fixture.device.Get(), fixture.context.Get(), fixture.shader.Get(),
-                                           nullptr, nullptr, false, &invalid, fixture.atlasClassifier.Get())) &&
-                !invalid,
-            "Invalid texture did not preserve the original window");
+    Require(
+        FAILED(ws::MakeTextureAperture(fixture.device.Get(), fixture.context.Get(), fixture.shader.Get(),
+                                       nullptr, nullptr, false, &invalid, fixture.atlasClassifier.Get())) &&
+            !invalid,
+        "Invalid texture did not preserve the original window");
 }
 } // namespace
 // Run synthetic material and aperture regression cases.
@@ -1022,11 +1562,23 @@ int main()
         {"CheckDirectionalWarmGrain", [&] { CheckDirectionalWarmGrain(fixture); }},
         {"CheckEnvironmentMask", [&] { CheckEnvironmentMask(fixture); }},
         {"CheckAlignedGlow", [&] { CheckAlignedGlow(fixture); }},
+        {"CheckColoredEmissiveGlass", [&] { CheckColoredEmissiveGlass(fixture); }},
+        {"CheckNeutralEmissiveFrames", [&] { CheckNeutralEmissiveFrames(fixture); }},
         {"CheckTexturedGlow", [&] { CheckTexturedGlow(fixture); }},
+        {"CheckFeatheredGlowMargins", [&] { CheckFeatheredGlowMargins(fixture); }},
+        {"CheckFeatheredPaneCorners", [&] { CheckFeatheredPaneCorners(fixture); }},
+        {"CheckRectangularPaneContours", [&] { CheckRectangularPaneContours(); }},
+        {"CheckCurvedPaneContours", [&] { CheckCurvedPaneContours(); }},
+        {"CheckNestedPaneContours", [&] { CheckNestedPaneContours(); }},
+        {"CheckFeatheredFrameAndGrain", [&] { CheckFeatheredFrameAndGrain(fixture); }},
+        {"CheckThinEmissiveLeading", [&] { CheckThinEmissiveLeading(fixture); }},
+        {"CheckFinalMaskIslands", [&] { CheckFinalMaskIslands(fixture); }},
+        {"CheckSmoothEmissiveContours", [&] { CheckSmoothEmissiveContours(fixture); }},
         {"CheckShadedReflection", [&] { CheckShadedReflection(fixture); }},
         {"CheckMaterialMask", [&] { CheckMaterialMask(fixture); }},
         {"CheckSeparatedGlassPalettes", [&] { CheckSeparatedGlassPalettes(fixture); }},
         {"CheckMaskSize", [&] { CheckMaskSize(fixture); }},
+        {"CheckTallLeadingResolution", [&] { CheckTallLeadingResolution(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},
         {"CheckInvalidInput", [&] { CheckInvalidInput(fixture); }},
     });

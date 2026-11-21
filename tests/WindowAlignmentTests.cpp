@@ -2,6 +2,7 @@
 #include "TestSupport.h"
 #include "windows/FacadeMapping.h"
 #include "windows/WindowFacadeClamp.h"
+#include "fixtures/CurvedGlassGeometry.h"
 #include <set>
 #include <cstring>
 using namespace ws;
@@ -61,6 +62,34 @@ void CheckSplit()
     Require(SplitWindowSurfaces(warped, quad, whole).empty() &&
                 SplitWindowSurfaces(warped, quad, whole, {}, true).size() == 1,
             "warped framing was lost or structural tolerance changed glass classification");
+}
+// Retain every mask-confirmed triangle of slightly warped, faceted glass.
+void CheckWarpedGlass()
+{
+    using namespace test::curvedGlass;
+    const std::vector<IndexRange> ranges{{0, unsigned(indices.size())}};
+    const auto selected = WindowGlassTriangles(uv, indices, [](float u, float v)
+                                               { return u > .5f && u < 1 && v > 0 && v < .5f; });
+    const auto surfaces = SplitWindowSurfaces(vertices, indices, ranges, selected);
+    std::set<unsigned> retained;
+    for (const auto& surface : surfaces)
+    {
+        for (const auto range : surface.ranges)
+        {
+            for (unsigned first = range.first; first < range.first + range.count; first += 3)
+            {
+                Require(retained.insert(first / 3).second, "Curved pane triangle rendered twice");
+            }
+        }
+    }
+    Require(retained.size() == indices.size() / 3, "Warped glass lost entire opaque-looking pane sections");
+    // Confirmed material does not make steep or horizontal geometry into a facade.
+    const std::vector<Vec3> sloped{{0, 0, 0}, {80, 0, 0}, {80, 40, 180}, {0, 40, 180}};
+    const std::vector<std::uint16_t> quad{0, 1, 2, 0, 2, 3};
+    Require(
+        SplitWindowSurfaces(sloped, quad, std::vector<IndexRange>{{0, 6}}, std::vector<std::uint8_t>{1, 1})
+            .empty(),
+        "Material evidence promoted a steep surface to upright glass");
 }
 // Verify exterior camera alignment, scale, parallax, and facade clipping.
 void CheckViewpoint()
@@ -1173,6 +1202,7 @@ int main()
 {
     return test::Run(
         {{"split facade windows", CheckSplit},
+         {"mask-confirmed warped glass retains every triangle", CheckWarpedGlass},
          {"window-centered viewpoint and parallax", CheckViewpoint},
          {"facade pairs across scale and order", CheckFacadePairs},
          {"courtyard walls and signed facing", CheckCourtyardNormals},
