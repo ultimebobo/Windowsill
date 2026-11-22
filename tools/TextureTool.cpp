@@ -54,15 +54,15 @@ void Readback(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2
     context->Unmap(staging.Get(), 0);
 }
 } // namespace
-// Decode a DDS preview, generate an aperture mask, or validate a profile.
+// Decode a DDS preview, classify glass, generate an aperture mask, or validate a profile.
 int wmain(int argc, wchar_t** argv)
 {
     try
     {
         const std::wstring_view mode = argc > 1 ? argv[1] : L"";
-        if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"validate"))
+        if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"classify" && mode != L"validate"))
         {
-            throw std::runtime_error("Usage: WindowsillTextureTool preview|auto <diffuse.dds> [normal.dds|-] "
+            throw std::runtime_error("Usage: WindowsillTextureTool preview|auto|classify <diffuse.dds> [normal.dds|-] "
                                      "[environment-mask.dds|-] [glow.dds|-] [material-mask.dds|-], "
                                      "or validate <file.apertures>");
         }
@@ -99,7 +99,7 @@ int wmain(int argc, wchar_t** argv)
             return view;
         };
         auto diffuse = load(argv[2]);
-        if (mode == L"auto")
+        if (mode == L"auto" || mode == L"classify")
         {
             ComPtr<ID3D11ShaderResourceView> normal;
             if (argc > 3 && std::wstring_view(argv[3]) != L"-")
@@ -145,6 +145,19 @@ int wmain(int argc, wchar_t** argv)
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
                                           normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get(),
                                           glow.Get(), materialMask.Get()));
+            if (mode == L"classify")
+            {
+                const auto classifier = compile("ClassifyStainedGlass");
+                ComPtr<ID3D11ShaderResourceView> material;
+                Check(ws::MakeStainedGlassMaterial(device.Get(), context.Get(), classifier.Get(), diffuse.Get(),
+                                                   false, mask.Get(), &material));
+                ComPtr<ID3D11Resource> resource;
+                material->GetResource(&resource);
+                ComPtr<ID3D11Texture2D> texture;
+                Check(resource.As(&texture));
+                Readback(device.Get(), context.Get(), texture.Get(), 4);
+                return 0;
+            }
             ComPtr<ID3D11Resource> resource;
             mask->GetResource(&resource);
             ComPtr<ID3D11Texture2D> texture;

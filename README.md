@@ -53,7 +53,7 @@ Starting directly indoors provides no exterior snapshot until you go outside and
 | `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets |
 | `DoorRadius` | Controls entrance discovery |
 | `PaneRange`, `MaxPanes` | Limit the distance and number of panes rendered per frame; placement uses all eligible captured panes |
-| `GlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass |
+| `GlassOpacity`, `StainedGlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass; stained artwork has its own opacity |
 | `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
 | `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |
 | `ExteriorSampleScale` | `0` selects sampling by scene texture size, `1` uses the texture size, and `2` doubles each dimension where supported |
@@ -76,12 +76,13 @@ Select **Save settings** on any Windowsill page to save all pending edits. Skyri
 
 On the **Glass** page, **Compare with saved glass values** switches the rendered appearance between your edits and the last saved values. **Reset to saved glass values** discards the pending glass edits.
 
-Skyrim's console also supports all seven controls. Use `setgs fWindowsillGlassOpacity 0.7`, then close the console to see the new appearance. Use `getgs fWindowsillGlassOpacity` to read the edited value.
+Skyrim's console also supports all eight controls. Use `setgs fWindowsillGlassOpacity 0.7`, then close the console to see the new appearance. Use `getgs fWindowsillGlassOpacity` to read the edited value.
 
 | INI key | Console setting | Range |
 | --- | --- | --- |
 | `GlassTint` | `fWindowsillGlassTint` | 0–1 |
 | `GlassOpacity` | `fWindowsillGlassOpacity` | 0–1 |
+| `StainedGlassOpacity` | `fWindowsillStainedGlassOpacity` | 0–1 |
 | `GlassTransmission` | `fWindowsillGlassTransmission` | 0.5–1 |
 | `GlassReflection` | `fWindowsillGlassReflection` | 0–1 |
 | `GlassRoughness` | `fWindowsillGlassRoughness` | 0–1 |
@@ -107,6 +108,8 @@ Exterior window discovery includes camera/occlusion-culled surfaces and shares t
 Matching is an inference from loaded geometry, not an authored link in Skyrim's records. Repeated symmetric wall rows, different storey structures, partial discovery, unusual/reversed mesh winding, disconnected building pieces, inaccurate host selection and multiple painted windows on one surface can remain ambiguous. Shell-box fallback approximates walls from the building envelope, including its record-bound margin; it does not reconstruct concave or stepped architecture. Only upright, approximately vertical window surfaces are supported by this alignment pass. Windows without a compatible exterior opening use an estimated view. If no facade anchor is available, the view uses the entrance transform. The renderer applies PaneRange and MaxPanes after estimating the views. Each visible aligned surface adds a scenery pass; scissor rectangles and window-frustum culling bound the work, and completed shadow maps are shared. Live performance remains unmeasured.
 
 `GlassOpacity=0.35` retains 35% of the game's original rendered glass over the exterior, preserving its texture, colored decoration, glow and material shading even against dark scenery. Opaque frames and leading stay original. `0` fully replaces the glass; `1` keeps its original opaque appearance.
+
+`StainedGlassOpacity=0.75` independently retains 75% of stained-glass artwork by default. A cached GPU palette analysis identifies substantial regions of distinct pigments in the loaded diffuse texture, using an automatic or manual aperture to exclude framing when available. Neutral and uniformly tinted panes use `GlassOpacity`. Classification follows texture replacements and exposed streaming mips, without filename or building exceptions, and also runs for estimated openings. Very muted or monochromatic artwork can be missed by this heuristic. Both opacity controls support the menu's preview, comparison, reset, and Save settings.
 
 `GlassTint=0.65` additionally filters the exterior with the source texture's color. Its range is `0` (no filter) to `1` (full source-color filtering). `GlassTransmission` controls transmitted brightness independently of the retained glass layer. Texture alpha remains a material mask; detected or profiled apertures define where glass can transmit.
 

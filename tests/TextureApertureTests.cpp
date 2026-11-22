@@ -15,7 +15,7 @@ constexpr unsigned w = 64, h = 32;
 class TextureMaskFixture final : public test::SoftwareDevice
 {
   public:
-    ComPtr<ID3D11ComputeShader> shader, atlasClassifier;
+    ComPtr<ID3D11ComputeShader> shader, atlasClassifier, stainedClassifier;
     // Create the WARP device and compile the shared detector.
     TextureMaskFixture()
     {
@@ -32,6 +32,33 @@ class TextureMaskFixture final : public test::SoftwareDevice
                                             "ClassifyAtlas"));
         CheckD3D(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
                                              &atlasClassifier));
+        CheckD3D(ws::CompileTextureAperture(code.ReleaseAndGetAddressOf(), errors.ReleaseAndGetAddressOf(),
+                                            "ClassifyStainedGlass"));
+        CheckD3D(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                             &stainedClassifier));
+    }
+    // Read the production palette classifier's single cached GPU decision.
+    bool IsStainedGlass(ID3D11ShaderResourceView* diffuse, bool srgb = false,
+                        ID3D11ShaderResourceView* aperture = nullptr)
+    {
+        ComPtr<ID3D11ShaderResourceView> result;
+        CheckD3D(ws::MakeStainedGlassMaterial(device.Get(), context.Get(), stainedClassifier.Get(),
+                                              diffuse, srgb, aperture, &result));
+        ComPtr<ID3D11Resource> resource;
+        result->GetResource(&resource);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R32_UINT;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        CheckD3D(device->CreateTexture2D(&desc, nullptr, &staging));
+        context->CopyResource(staging.Get(), resource.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        CheckD3D(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        const bool stained = *static_cast<const unsigned*>(mapped.pData) != 0;
+        context->Unmap(staging.Get(), 0);
+        return stained;
     }
     // Upload an authored RGBA texture for a synthetic material.
     ComPtr<ID3D11ShaderResourceView> MakeTexture(unsigned w, unsigned h,
@@ -85,6 +112,67 @@ class TextureMaskFixture final : public test::SoftwareDevice
         return bytes;
     }
 };
+// Keep neutral/tinted glass ordinary while recognizing artwork and ignoring masked colored trim.
+void CheckStainedGlassClassification(TextureMaskFixture& fixture)
+{
+    for (const auto color : {0xff909090u, 0xff507090u, 0xff907050u, 0x00909090u})
+    {
+        auto uniform = fixture.MakeTexture(32, 32, std::vector<std::uint32_t>(32 * 32, color));
+        Require(!fixture.IsStainedGlass(uniform.Get()), "Uniform glass was mistaken for stained artwork");
+    }
+    std::vector<std::uint32_t> pixels(32 * 32, 0xff909090);
+    for (unsigned y = 0; y < 32; ++y)
+    {
+        for (unsigned x = 0; x < 32; ++x)
+        {
+            pixels[y * 32 + x] = x < 10 ? 0xff3030b0 : x < 22 ? 0xffb05030 : 0xff30a050;
+        }
+    }
+    auto artwork = fixture.MakeTexture(32, 32, pixels);
+    Require(fixture.IsStainedGlass(artwork.Get()), "Multicolored artwork did not receive stained-glass opacity");
+    auto decoded = fixture.MakeTexture(32, 32, pixels, true);
+    Require(fixture.IsStainedGlass(decoded.Get(), true), "sRGB decoding changed the artwork classification");
+    auto fadedPixels = pixels;
+    for (auto& pixel : fadedPixels)
+    {
+        const unsigned red = ((pixel & 255) + 5 * 128) / 6;
+        const unsigned green = (((pixel >> 8) & 255) + 5 * 128) / 6;
+        const unsigned blue = (((pixel >> 16) & 255) + 5 * 128) / 6;
+        pixel = 0xff000000 | red | (green << 8) | (blue << 16);
+    }
+    auto faded = fixture.MakeTexture(32, 32, fadedPixels);
+    Require(fixture.IsStainedGlass(faded.Get()), "Weathered artwork lost its stained-glass opacity");
+    for (auto& pixel : pixels)
+    {
+        pixel &= 0x00ffffff;
+    }
+    auto specularAlpha = fixture.MakeTexture(32, 32, pixels);
+    Require(fixture.IsStainedGlass(specularAlpha.Get()), "Material alpha hid stained-glass artwork");
+    std::vector<std::uint32_t> mask(32 * 32, 0xffffffff);
+    for (unsigned y = 0; y < 32; ++y)
+    {
+        for (unsigned x = 0; x < 32; ++x)
+        {
+            if (x >= 8 && x < 24)
+            {
+                pixels[y * 32 + x] = 0xff909090;
+            }
+            else
+            {
+                mask[y * 32 + x] = 0;
+            }
+        }
+    }
+    auto coloredTrim = fixture.MakeTexture(32, 32, pixels);
+    auto aperture = fixture.MakeTexture(32, 32, mask);
+    Require(!fixture.IsStainedGlass(coloredTrim.Get(), false, aperture.Get()),
+            "Colored framing changed the opacity of ordinary glass inside the aperture");
+    pixels.assign(32 * 32, 0xff909090);
+    pixels[0] = 0xff3030b0;
+    pixels[1] = 0xffb05030;
+    auto stains = fixture.MakeTexture(32, 32, pixels);
+    Require(!fixture.IsStainedGlass(stains.Get()), "Isolated stains changed the opacity of ordinary panes");
+}
 // Verify glass, shutters, mullions, and sRGB handling.
 void CheckGlassClassification(TextureMaskFixture& fixture)
 {
@@ -1513,7 +1601,10 @@ void CheckExposedMip(TextureMaskFixture& fixture)
     mipDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     mipDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     std::array<std::uint32_t, 32> hidden{};
-    hidden.fill(0xff080808);
+    for (unsigned i = 0; i < hidden.size(); ++i)
+    {
+        hidden[i] = i % 8 < 4 ? 0xff3030b0 : 0xffb05030;
+    }
     std::array<std::uint32_t, 8> exposed{};
     exposed.fill(0xff606060);
     const D3D11_SUBRESOURCE_DATA mipData[]{{hidden.data(), 32, 0}, {exposed.data(), 16, 0}};
@@ -1529,6 +1620,11 @@ void CheckExposedMip(TextureMaskFixture& fixture)
     auto streaming = fixture.GenerateMask(streamed.Get());
     Require(streaming.size() == 8 && streaming.front() > 250 && streaming.back() > 250,
             "Hidden texture mip changed the generated aperture");
+    Require(!fixture.IsStainedGlass(streamed.Get()), "Hidden texture mip changed the glass palette");
+    mipView.Texture2D.MostDetailedMip = 0;
+    ComPtr<ID3D11ShaderResourceView> fullResolution;
+    CheckD3D(fixture.device->CreateShaderResourceView(mipTexture.Get(), &mipView, &fullResolution));
+    Require(fixture.IsStainedGlass(fullResolution.Get()), "The contrasting full-resolution artwork was not classified");
 }
 
 // Verify invalid inputs preserve the original material.
@@ -1547,6 +1643,7 @@ int main()
 {
     TextureMaskFixture fixture;
     return test::Run({
+        {"CheckStainedGlassClassification", [&] { CheckStainedGlassClassification(fixture); }},
         {"CheckGlassClassification", [&] { CheckGlassClassification(fixture); }},
         {"CheckTextureReplacer", [&] { CheckTextureReplacer(fixture); }},
         {"CheckMottledGlass", [&] { CheckMottledGlass(fixture); }},

@@ -267,6 +267,7 @@ struct alignas(16) RenderParams
     Float4 apertureRight{};  // Room-space tangent and estimated aperture half width.
     Float4 waterDeep{}, waterShallow{}, waterReflection{}, waterLighting{};
     std::array<Float4, 3> waterLayers{}; // frequency, normal strength, wrapped scroll x/y
+    Float4 stainedGlass{0.75f, 0, 0, 0}; // original stained-glass opacity; remaining slots unused
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

@@ -38,6 +38,75 @@ float Light(float3 c)
     return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
+groupshared uint StainedPalette[6];
+groupshared uint StainedSamples;
+
+// Identify substantial, distinct pigments in the loaded artwork rather than its filename.
+// A neutral or uniformly tinted pane, dark leading, and small colored stains do not qualify.
+[numthreads(64, 1, 1)]
+void ClassifyStainedGlass(uint lane : SV_GroupIndex)
+{
+    if (lane < 6)
+    {
+        StainedPalette[lane] = 0;
+    }
+    if (lane == 0)
+    {
+        StainedSamples = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [loop]
+    for (uint sample = lane; sample < 32 * 32; sample += 64)
+    {
+        float2 uv = (float2(sample % 32, sample / 32) + 0.5) / 32;
+        // An automatic mask keeps colored masonry and frames out of the palette.
+        if (Cleanup != 0 && CandidateMask.SampleLevel(PointClamp, uv, 0) < 0.5)
+        {
+            continue;
+        }
+        float3 color = At(uv);
+        float high = max(color.r, max(color.g, color.b));
+        float low = min(color.r, min(color.g, color.b));
+        if (high < 0.10)
+        {
+            continue;
+        }
+        InterlockedAdd(StainedSamples, 1);
+        float chroma = high - low;
+        // Weathered artwork can have muted pigments. Require both measurable color
+        // separation and relative saturation so near-neutral compression noise stays ordinary.
+        if (chroma < 0.025 || chroma < high * 0.12)
+        {
+            continue;
+        }
+        float hue = high == color.r ? (color.g - color.b) / chroma :
+                    high == color.g ? 2 + (color.b - color.r) / chroma :
+                                      4 + (color.r - color.g) / chroma;
+        uint bin = uint(floor(hue + 6)) % 6;
+        InterlockedAdd(StainedPalette[bin], 1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        uint colored = 0;
+        bool diverse = false;
+        [unroll]
+        for (uint first = 0; first < 6; ++first)
+        {
+            colored += StainedPalette[first];
+            [unroll]
+            for (uint second = first + 2; second < 6; ++second)
+            {
+                uint distance = min(second - first, 6 - (second - first));
+                diverse = diverse || (distance >= 2 &&
+                    StainedPalette[first] >= max(4u, StainedSamples / 40) &&
+                    StainedPalette[second] >= max(4u, StainedSamples / 40));
+            }
+        }
+        AtlasDecision[uint2(0, 0)] = diverse && colored >= max(16u, StainedSamples / 6) ? 1 : 0;
+    }
+}
+
 // Sample mask intensity from the strongest channel, including single-channel DDS.
 float EnvironmentMaskAt(float2 uv)
 {

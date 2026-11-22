@@ -20,6 +20,79 @@ inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors, const 
                       D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code, errors);
 }
 
+// Cache one GPU palette decision per loaded window material, respecting its exposed mip and color space.
+// Run only in isolated renderer state, before binding graphics resources.
+inline HRESULT MakeStainedGlassMaterial(ID3D11Device* device, ID3D11DeviceContext* context,
+                                        ID3D11ComputeShader* shader, ID3D11ShaderResourceView* diffuse,
+                                        bool srgb, ID3D11ShaderResourceView* aperture,
+                                        ID3D11ShaderResourceView** output)
+{
+    using Microsoft::WRL::ComPtr;
+    *output = nullptr;
+    if (!diffuse || !shader)
+    {
+        return E_INVALIDARG;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    diffuse->GetDesc(&view);
+    if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
+    {
+        return E_INVALIDARG;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32_UINT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11UnorderedAccessView> target;
+    ComPtr<ID3D11ShaderResourceView> result;
+    HRESULT hr;
+    if (FAILED(hr = device->CreateTexture2D(&desc, nullptr, &texture)) ||
+        FAILED(hr = device->CreateUnorderedAccessView(texture.Get(), nullptr, &target)) ||
+        FAILED(hr = device->CreateShaderResourceView(texture.Get(), nullptr, &result)))
+    {
+        return hr;
+    }
+    const unsigned options[]{0, srgb ? 1u : 0u, aperture ? 1u : 0u, 0};
+    D3D11_BUFFER_DESC cb{};
+    cb.ByteWidth = sizeof(options);
+    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA initial{options, 0, 0};
+    ComPtr<ID3D11Buffer> constants;
+    hr = device->CreateBuffer(&cb, &initial, &constants);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    D3D11_SAMPLER_DESC sampling{};
+    sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampling.MaxLOD = D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;
+    hr = device->CreateSamplerState(&sampling, &sampler);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+    auto* buffer = constants.Get();
+    auto* samplingState = sampler.Get();
+    auto* destination = target.Get();
+    ID3D11ShaderResourceView* inputs[]{diffuse, nullptr, aperture};
+    context->CSSetConstantBuffers(0, 1, &buffer);
+    context->CSSetSamplers(0, 1, &samplingState);
+    context->CSSetShaderResources(0, 3, inputs);
+    context->CSSetUnorderedAccessViews(1, 1, &destination, nullptr);
+    context->CSSetShader(shader, nullptr, 0);
+    context->Dispatch(1, 1, 1);
+    destination = nullptr;
+    context->CSSetUnorderedAccessViews(1, 1, &destination, nullptr);
+    std::fill(std::begin(inputs), std::end(inputs), nullptr);
+    context->CSSetShaderResources(0, 3, inputs);
+    context->CSSetShader(nullptr, nullptr, 0);
+    *output = result.Detach();
+    return S_OK;
+}
+
 // Read the cached mask once, regularize supported pane grids, and upload only a changed contour.
 inline HRESULT RefineRectangularApertureTexture(ID3D11Device* device, ID3D11DeviceContext* context,
                                                 ID3D11Texture2D* texture)

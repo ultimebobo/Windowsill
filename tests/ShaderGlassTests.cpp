@@ -775,6 +775,63 @@ void ShaderFixture::CheckGlassColorAndRetention()
     restoreGlass();
     Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
     Require(ReadPixel(10)[0] > 253, "Glass opacity affected exterior-only debug view");
+    // Classify real GPU textures, then exercise both opacity paths through GlassPS.
+    ComPtr<ID3DBlob> classifierCode, classifierErrors;
+    CheckD3D(CompileTextureAperture(&classifierCode, &classifierErrors, "ClassifyStainedGlass"));
+    ComPtr<ID3D11ComputeShader> classifier;
+    CheckD3D(device->CreateComputeShader(classifierCode->GetBufferPointer(), classifierCode->GetBufferSize(),
+                                          nullptr, &classifier));
+    params.quality.x = 0;
+    params.reflection.w = 0.2f;
+    params.stainedGlass.x = 0.75f;
+    context->ClearRenderTargetView(exterior.rtv.Get(), darkness);
+    // The same destination artwork must retain different fractions for ordinary and stained sources.
+    for (bool stained : {false, true})
+    {
+        auto* source = stained ? coloredGlass.srv.Get() : texturedGlass.srv.Get();
+        ComPtr<ID3D11ShaderResourceView> material;
+        CheckD3D(MakeStainedGlassMaterial(device.Get(), context.Get(), classifier.Get(), source, false,
+                                           nullptr, &material));
+        auto* materialView = material.Get();
+        context->PSSetShaderResources(19, 1, &materialView);
+        UploadParameters();
+        restoreGlass();
+        Composite(source, depthMatch.srv.Get(), true);
+        const int expected = stained ? 24 : 6;
+        Require(std::abs(int(ReadPixel(10)[0]) - expected) <= 1,
+                "GlassPS did not select the independent opacity from the texture palette");
+        if (stained)
+        {
+            for (float opacity : {0.f, 1.f})
+            {
+                params.stainedGlass.x = opacity;
+                UploadParameters();
+                restoreGlass();
+                Composite(source, depthMatch.srv.Get(), true);
+                Require(std::abs(int(ReadPixel(10)[0]) - int(32 * opacity)) <= 1,
+                        "Stained-glass opacity endpoints did not preserve or replace the artwork");
+            }
+            params.stainedGlass.x = .75f;
+            UploadParameters();
+            restoreGlass();
+            Composite(source, depthFront.srv.Get(), true);
+            Require(ReadPixel(10)[0] == 32, "Stained-glass opacity changed foreground depth occlusion");
+            params.material.z = 1;
+            UploadParameters();
+            restoreGlass();
+            Composite(source, depthMatch.srv.Get(), true);
+            Require(ReadPixel(54)[0] == 96, "Stained-glass opacity altered opaque leading");
+            params.quality.x = 3;
+            params.material.z = 2;
+            UploadParameters();
+            DrawScene(glass.srv.Get());
+            restoreGlass();
+            Composite(source, depthMatch.srv.Get(), true);
+            Require(ReadPixel(10)[0] > 253, "Stained-glass opacity affected exterior debug view");
+        }
+    }
+    ID3D11ShaderResourceView* noMaterial = nullptr;
+    context->PSSetShaderResources(19, 1, &noMaterial);
     params = beforeGlass;
     UploadParameters();
 }

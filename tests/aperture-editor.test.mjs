@@ -21,10 +21,11 @@ import {
   sections
 } from '../tools/aperture-editor/model.mjs';
 import {discoverTextures, readAsset} from '../tools/aperture-editor/assets.mjs';
-import {EditorService, defaultHelper} from '../tools/aperture-editor/service.mjs';
+import {EditorService, defaultHelper, textureOperation} from '../tools/aperture-editor/service.mjs';
 import {createEditorServer} from '../tools/aperture-editor.mjs';
 import {reviewedApertureCoverage} from './fixtures/ReviewedApertureCoverage.mjs';
 import {apertureMaterialLandmarks} from './fixtures/ApertureMaterialLandmarks.mjs';
+import {stainedGlassMaterials} from './fixtures/StainedGlassMaterials.mjs';
 const workspace = temporaryWorkspace(projectRoot);
 const originalDigest = 'a'.repeat(64);
 const replacementDigest = 'b'.repeat(64);
@@ -529,6 +530,24 @@ function assertDarkFrameCoverage(expected, preview, mask, minimum) {
 
 const reviewedLabel = process.env.WINDOWSILL_APERTURE_LABEL ?? path.join(projectRoot, 'tests/fixtures/apertures');
 const reviewedSource = process.env.WINDOWSILL_APERTURE_SOURCE;
+test('loaded classic and stained artwork select independent opacity categories', {skip : !reviewedSource}, async () => {
+  const profiles = path.join(workspace, 'stained-material-profiles');
+  writeFixture(profiles, 'SKSE/Plugins/Windowsill.apertures',
+               stainedGlassMaterials.map(reference => `[${reference.texture}]`).join('\n'));
+  const service = new EditorService({sources : [reviewedSource], output : profiles});
+  service.scan();
+  for (const reference of stainedGlassMaterials) {
+    const entry = service.entries.find(candidate => candidate.texture === reference.texture &&
+        crypto.createHash('sha256').update(readAsset(candidate)).digest('hex') === reference.diffuseSHA256);
+    assert(entry, 'Supply the reviewed glass material: ' + reference.texture);
+    const assets = await service.load(entry.id);
+    const result = await textureOperation(defaultHelper, 'classify', assets.diffuse, assets.normal,
+                                          undefined, assets.environmentMask, assets.glow, assets.materialMask);
+    assert.equal(result.width, 1);
+    assert.equal(result.height, 1);
+    assert.equal(result.pixels.readUInt32LE(0), Number(reference.stained), reference.texture);
+  }
+});
 test('detector reproduces the locally reviewed texture masks',
      {skip : !process.env.WINDOWSILL_APERTURE_LABEL && !reviewedSource}, async () => {
   assert(reviewedSource, 'Supply WINDOWSILL_APERTURE_SOURCE and optionally WINDOWSILL_APERTURE_LABEL');

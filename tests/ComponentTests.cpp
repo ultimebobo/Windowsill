@@ -243,10 +243,16 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(!bindings.PrepareDraw(draw, model, params, 0), "pending mask replaced the original window");
     bindings.PrepareApertures({draw, second});
     Require(bindings.PrepareDraw(draw, model, params, 0), "first generated mask was not available");
+    ComPtr<ID3D11ShaderResourceView> firstMaterial;
+    gpu.context->PSGetShaderResources(19, 1, &firstMaterial);
+    Require(firstMaterial != nullptr, "The draw path did not bind a cached glass classification");
     auto sharedFirst = draw;
     sharedFirst.diffuse = RetainTextureView(draw.diffuse.Get());
     Require(bindings.PrepareDraw(sharedFirst, model, params, 0),
             "a second shape using the same texture needed a separate aperture generation");
+    ComPtr<ID3D11ShaderResourceView> sharedMaterial;
+    gpu.context->PSGetShaderResources(19, 1, &sharedMaterial);
+    Require(sharedMaterial == firstMaterial, "Aliased diffuse views did not reuse the glass classification");
     Require(!bindings.PrepareDraw(second, model, params, 0), "more than one mask was generated per frame");
     bindings.PrepareApertures({draw, second});
     Require(bindings.PrepareDraw(second, model, params, 0), "second frame did not generate the next mask");
@@ -282,8 +288,26 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     bindings.PrepareApertures({second, withMaterialMask});
     Require(bindings.FindAutomaticAperture(withMaterialMask).value_or(nullptr),
             "the draw path did not prepare a mask for changed material evidence");
+    auto estimated = second;
+    estimated.autoAperture = false;
+    Require(bindings.PrepareDraw(estimated, model, params, 0), "Estimated coverage could not use the loaded material");
+    ComPtr<ID3D11ShaderResourceView> estimatedMaterial;
+    gpu.context->PSGetShaderResources(19, 1, &estimatedMaterial);
+    Require(estimatedMaterial != nullptr, "Geometry fallback lost the source material's glass classification");
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
+    // Manual and estimated openings also receive classification without automatic aperture generation.
+    second.autoAperture = false;
+    bindings.PrepareApertures({second});
+    Require(bindings.PrepareDraw(second, model, params, 0), "Profile-only glass could not be prepared");
+    ComPtr<ID3D11ShaderResourceView> manualMaterial;
+    gpu.context->PSGetShaderResources(19, 1, &manualMaterial);
+    Require(manualMaterial != nullptr, "Glass classification depended on automatic aperture generation");
+    bindings.ClearApertures();
+    Require(bindings.PrepareDraw(second, model, params, 0), "An estimated opening lost its geometry");
+    ComPtr<ID3D11ShaderResourceView> clearedMaterial;
+    gpu.context->PSGetShaderResources(19, 1, &clearedMaterial);
+    Require(!clearedMaterial, "An old stained-glass classification leaked into an unclassified draw");
 }
 
 // Read one exterior color pixel after running the retained draw pipeline on WARP.

@@ -58,6 +58,7 @@ cbuffer Params : register(b0)
     float4 WaterReflection;
     float4 WaterLighting;
     float4 WaterLayers[3];
+    float4 StainedGlass;
 };
 
 cbuffer SkinPalette : register(b1)
@@ -84,6 +85,7 @@ Texture2D<float> PreviousSunShadow : register(t15);
 Texture2D<float4> WaterNormal0 : register(t16);
 Texture2D<float4> WaterNormal1 : register(t17);
 Texture2D<float4> WaterNormal2 : register(t18);
+Texture2D<uint> StainedGlassMaterial : register(t19);
 SamplerState SurfaceSampler : register(s0);
 SamplerState ScreenSampler : register(s1);
 SamplerState SkySampler : register(s2);
@@ -896,5 +898,6 @@ float4 GlassPS(Varying input) : SV_TARGET
     // detail, glow, material/replacer effects and room lighting. Retain that
     // surface instead of replacing it with a tinted hole. Keep aperture coverage
     // independent so entry/depth masks and diagnostic views stay unchanged.
-    return float4(Display(color), aperture * (1 - saturate(Reflection.w)));
+    float opacity = StainedGlassMaterial.Load(int3(0, 0, 0)) != 0 ? StainedGlass.x : Reflection.w;
+    return float4(Display(color), aperture * (1 - saturate(opacity)));
 }

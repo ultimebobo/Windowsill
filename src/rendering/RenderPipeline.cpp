@@ -270,6 +270,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
     state.params.glass = {glass.transmission, glass.roughness, glass.normalStrength, settings.leadCutoff};
     state.params.reflection = frame.reflection;
     state.params.reflection.w = glass.opacity;
+    state.params.stainedGlass.x = glass.stainedGlassOpacity;
     const bool linearScene = settings.linearSceneColor || colorFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                              colorFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
                              colorFormat == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;

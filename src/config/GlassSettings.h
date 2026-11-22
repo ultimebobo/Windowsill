@@ -9,6 +9,7 @@ struct GlassSettings
 {
     float tint{0.65f};
     float opacity{0.35f};
+    float stainedGlassOpacity{0.75f};
     float transmission{0.96f};
     float reflection{0.25f};
     float roughness{0.18f};
@@ -33,8 +34,11 @@ inline constexpr std::array glassSettings{
                  {"Amount of the original glass color and surface variation applied to the view.\n"
                   "0 leaves the exterior color alone. 1 applies the full tint."}},
     GlassSetting{"GlassOpacity", &GlassSettings::opacity, 0, 1,
-                 {"Fraction of the original rendered glass retained over the exterior.\n"
+                 {"Fraction of ordinary rendered glass retained over the exterior.\n"
                   "0 shows the exterior through the opening. 1 keeps the original glass."}},
+    GlassSetting{"StainedGlassOpacity", &GlassSettings::stainedGlassOpacity, 0, 1,
+                 {"Fraction of stained-glass artwork retained over the exterior.\n"
+                  "0 shows the exterior through the opening. 1 keeps the original artwork."}},
     GlassSetting{"GlassTransmission", &GlassSettings::transmission, 0.5f, 1,
                  {"Fraction of exterior light that passes through the glass.\n"
                   "1 keeps full brightness before tint and reflections."}},

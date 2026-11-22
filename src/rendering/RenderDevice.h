@@ -40,7 +40,7 @@ struct RenderDevice
     ComPtr<ID3D11VertexShader> vertex, skyVS, particleVS, skinnedVS;
     ComPtr<ID3D11PixelShader> scenePS, lodScenePS, glassPS, skyPS, entryPS, shadowPS, particlePS, waterPS;
     ComPtr<ID3D11PixelShader> copyDepthPS;
-    ComPtr<ID3D11ComputeShader> apertureCS, apertureAtlasCS;
+    ComPtr<ID3D11ComputeShader> apertureCS, apertureAtlasCS, stainedGlassCS;
     ComPtr<ID3DBlob> vertexCode, skinnedCode;
     ComPtr<ID3D11Buffer> constants, skinConstants;
     std::array<ComPtr<ID3D11SamplerState>, 4> samplers;

@@ -54,32 +54,24 @@ bool DrawBindings::Bind(const Draw& draw)
     }
     else if (draw.aperture < settings.apertures.size() && !settings.apertures[draw.aperture].glassOnly)
     {
-        auto it = masks.find(draw.aperture);
-        if (it == masks.end())
+        mask = ProfileAperture(draw.aperture);
+        if (!mask)
         {
-            const auto size = std::min(settings.apertures[draw.aperture].size, 2048u);
-            const auto pixels = settings.apertures[draw.aperture].Rasterize(size);
-            D3D11_SUBRESOURCE_DATA data{pixels.data(), size, 0};
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = desc.Height = size;
-            desc.MipLevels = 1;
-            desc.ArraySize = desc.SampleDesc.Count = 1;
-            desc.Format = DXGI_FORMAT_R8_UNORM;
-            desc.Usage = D3D11_USAGE_IMMUTABLE;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            ComPtr<ID3D11Texture2D> aperture;
-            ComPtr<ID3D11ShaderResourceView> view;
-            if (!Check(gpu.device->CreateTexture2D(&desc, &data, &aperture), "Aperture texture") ||
-                !Check(gpu.device->CreateShaderResourceView(aperture.Get(), nullptr, &view), "Aperture SRV"))
-            {
-                return false;
-            }
-            it = masks.emplace(draw.aperture, std::move(view)).first;
+            return false;
         }
-        mask = it->second.Get();
     }
     ID3D11ShaderResourceView* surfaces[]{mask, draw.normal.Get(), draw.environment.Get()};
     gpu.context->PSSetShaderResources(3, 3, surfaces);
+    auto material = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                 [&](const auto& item) { return item.Matches(draw); });
+    if (material == textureMasks.end())
+    {
+        // Estimated geometry can change the coverage mode while retaining the captured material.
+        material = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                [&](const auto& item) { return item.MatchesMaterial(draw); });
+    }
+    auto* stainedGlass = material != textureMasks.end() ? material->stainedGlass.Get() : nullptr;
+    gpu.context->PSSetShaderResources(19, 1, &stainedGlass);
     auto* palette = draw.palette.Get();
     gpu.context->PSSetShaderResources(13, 1, &palette);
     auto* noise = draw.terrainNoise.Get();
@@ -96,6 +88,34 @@ bool DrawBindings::Bind(const Draw& draw)
     gpu.context->PSSetSamplers(3, 1, &apertureSampler);
     return true;
 }
+// Rasterize a manual mask once and share it with the palette classifier.
+ID3D11ShaderResourceView* DrawBindings::ProfileAperture(unsigned index)
+{
+    auto it = masks.find(index);
+    if (it == masks.end())
+    {
+        const auto size = std::min(settings.apertures[index].size, 2048u);
+        const auto pixels = settings.apertures[index].Rasterize(size);
+        D3D11_SUBRESOURCE_DATA data{pixels.data(), size, 0};
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = size;
+        desc.MipLevels = 1;
+        desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R8_UNORM;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> aperture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        if (!Check(gpu.device->CreateTexture2D(&desc, &data, &aperture), "Aperture texture") ||
+            !Check(gpu.device->CreateShaderResourceView(aperture.Get(), nullptr, &view), "Aperture SRV"))
+        {
+            return nullptr;
+        }
+        it = masks.emplace(index, std::move(view)).first;
+    }
+    return it->second.Get();
+}
+
 // Distinguish a pending material from a cached result, including failed generation.
 std::optional<ID3D11ShaderResourceView*> DrawBindings::FindAutomaticAperture(const Draw& draw) const
 {
@@ -117,31 +137,48 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
                   [&](const auto& item)
                   {
                       return std::none_of(panes.begin(), panes.end(), [&](const Draw& pane)
-                                          { return pane.autoAperture && pane.hasUV && item.Matches(pane); });
+                                          { return pane.hasUV && item.Matches(pane); });
                   });
     for (const auto& pane : panes)
     {
-        if (pane.autoAperture && pane.hasUV && !FindAutomaticAperture(pane))
+        if (pane.hasUV && !FindAutomaticAperture(pane))
         {
             TextureMask item{pane.diffuse, pane.normal, pane.apertureEnvironmentMask, pane.apertureGlow,
-                             pane.apertureMaterialMask, {}, pane.diffuseSRGB};
-            const auto hr =
-                MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
-                                    pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask,
-                                    gpu.apertureAtlasCS.Get(), pane.apertureEnvironmentMask.Get(),
-                                    pane.apertureGlow.Get(), pane.apertureMaterialMask.Get());
+                             pane.apertureMaterialMask, {}, {}, pane.diffuseSRGB, pane.autoAperture, pane.aperture};
+            HRESULT hr = S_FALSE;
+            if (pane.autoAperture)
+            {
+                hr = MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
+                                         pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask,
+                                         gpu.apertureAtlasCS.Get(), pane.apertureEnvironmentMask.Get(),
+                                         pane.apertureGlow.Get(), pane.apertureMaterialMask.Get());
+            }
             if (FAILED(hr))
             {
                 spdlog::warn("Texture aperture generation failed: {} ({:08X})", pane.texture,
                              static_cast<unsigned>(hr));
             }
-            else if (settings.diagnostics)
+            else if (pane.autoAperture && settings.diagnostics)
             {
                 spdlog::info("Generated texture aperture: {} (environment mask {}, glow {}, material mask {})",
                              pane.texture,
                              pane.apertureEnvironmentMask ? "available" : "absent",
                              pane.apertureGlow ? "available" : "absent",
                              pane.apertureMaterialMask ? "available" : "absent");
+            }
+            auto* classificationMask = item.mask.Get();
+            if (!pane.autoAperture && pane.aperture < settings.apertures.size() &&
+                !settings.apertures[pane.aperture].glassOnly)
+            {
+                classificationMask = ProfileAperture(pane.aperture);
+            }
+            const auto classified =
+                MakeStainedGlassMaterial(gpu.device.Get(), gpu.context.Get(), gpu.stainedGlassCS.Get(),
+                                         pane.diffuse.Get(), pane.diffuseSRGB, classificationMask, &item.stainedGlass);
+            if (FAILED(classified))
+            {
+                spdlog::warn("Stained-glass classification failed: {} ({:08X})", pane.texture,
+                             static_cast<unsigned>(classified));
             }
             textureMasks.push_back(std::move(item));
             return true;

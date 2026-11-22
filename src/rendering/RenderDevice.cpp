@@ -79,7 +79,8 @@ bool RenderDevice::CreateShaders()
                                                   nullptr, shader), entry);
     };
     if (!createApertureShader("MakeMask", &apertureCS) ||
-        !createApertureShader("ClassifyAtlas", &apertureAtlasCS))
+        !createApertureShader("ClassifyAtlas", &apertureAtlasCS) ||
+        !createApertureShader("ClassifyStainedGlass", &stainedGlassCS))
     {
         return false;
     }

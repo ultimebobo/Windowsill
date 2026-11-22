@@ -31,7 +31,7 @@ export async function textureOperation(helper, mode, diffuse, normal, signal, en
   try {
     fs.writeFileSync(diffuseFile, diffuse);
     const args = [ mode, diffuseFile ];
-    if (mode === 'auto') {
+    if (mode === 'auto' || mode === 'classify') {
       for (const [file, bytes] of companionFiles) {
         if (bytes)
           fs.writeFileSync(file, bytes);
@@ -42,7 +42,7 @@ export async function textureOperation(helper, mode, diffuse, normal, signal, en
         helper, args,
         {encoding : 'buffer', windowsHide : true, maxBuffer : 280 * 1024 * 1024, timeout : 180000, signal});
     const width = stdout.readUInt32LE(0), height = stdout.readUInt32LE(4);
-    const channels = mode === 'preview' ? 4 : 1;
+    const channels = mode === 'auto' ? 1 : 4;
     if (stdout.length !== 8 + width * height * channels)
       throw Error('Invalid texture helper output');
     return {width, height, pixels : stdout.subarray(8)};

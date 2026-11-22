@@ -254,6 +254,69 @@ void CheckCaptureChanges()
     Require(!CaptureInputsChanged(previous, updated) && DiscoveryInputsChanged(previous, updated),
             "a legacy mask toggle did not refresh the interior panes");
 }
+
+// Keep the new opacity independent, bounded, persistent, and included in saved-value comparisons.
+void CheckStainedGlassOpacity()
+{
+    const SettingsFiles files("stained-opacity");
+    {
+        std::ofstream ini(files.base);
+        ini << "[Windowsill]\nGlassOpacity=0.2\nStainedGlassOpacity=0.8\n";
+    }
+    SettingsStore store;
+    store.Load(files.base);
+    Require(store.Read().current->glass.opacity == 0.2f &&
+                store.Read().current->glass.stainedGlassOpacity == 0.8f,
+            "The two opacity settings did not load independently");
+    auto edited = *store.Read().current;
+    edited.glass.stainedGlassOpacity = 1;
+    store.Publish(edited, false);
+    Require(store.Read().EffectiveGlass().stainedGlassOpacity == 1 &&
+                store.Read().EffectiveGlass().opacity == 0.2f,
+            "Changing stained-glass opacity also changed ordinary opacity");
+    Require(!CaptureInputsChanged(*store.Read().saved, *store.Read().current) &&
+                !DiscoveryInputsChanged(*store.Read().saved, *store.Read().current),
+            "An opacity edit required recapturing the scene");
+    store.Publish(*store.Read().current, true);
+    Require(store.Read().EffectiveGlass().stainedGlassOpacity == 0.8f,
+            "Saved-value comparison omitted stained-glass opacity");
+    store.Publish(*store.Read().current, false);
+    Require(store.Save(), "Stained-glass opacity could not be saved");
+    SettingsStore restarted;
+    restarted.Load(files.base);
+    Require(restarted.Read().current->glass.stainedGlassOpacity == 1 &&
+                restarted.Read().current->glass.opacity == 0.2f,
+            "Stained-glass opacity did not survive restart");
+    const SettingsFiles bounds("stained-opacity-bounds");
+    {
+        std::ofstream ini(bounds.base);
+        ini << "[Windowsill]\nGlassOpacity=0.2\nStainedGlassOpacity=-1\n";
+        std::ofstream user(bounds.user);
+        user << "[Windowsill]\nStainedGlassOpacity=1.5\n";
+    }
+    SettingsStore bounded;
+    bounded.Load(bounds.base);
+    Require(bounded.Read().EffectiveGlass().stainedGlassOpacity == 1 &&
+                bounded.Read().EffectiveGlass().opacity == 0.2f,
+            "Oversized stained-glass opacity escaped INI validation");
+    std::filesystem::remove(bounds.user);
+    bounded.Load(bounds.base);
+    Require(bounded.Read().EffectiveGlass().stainedGlassOpacity == 0,
+            "Negative stained-glass opacity escaped validation");
+    const GlassSettings defaults;
+    Require(defaults.stainedGlassOpacity > defaults.opacity,
+            "Stained artwork no longer has a more opaque default than ordinary panes");
+    const SettingsFiles legacy("stained-opacity-legacy");
+    {
+        std::ofstream ini(legacy.base);
+        ini << "[Windowsill]\nGlassOpacity=0.2\n";
+    }
+    SettingsStore existingConfiguration;
+    existingConfiguration.Load(legacy.base);
+    Require(existingConfiguration.Read().current->glass.stainedGlassOpacity == defaults.stainedGlassOpacity &&
+                existingConfiguration.Read().current->glass.opacity == 0.2f,
+            "Existing INIs did not acquire the new default independently of their ordinary opacity");
+}
 } // namespace
 
 // Run the settings regressions independently of Skyrim and its menu framework.
@@ -268,5 +331,6 @@ int main(int argc, char** argv)
                       {"per-control tooltip order and fallback", CheckMenuHelpOrder},
                       {"live edits and restart persistence", CheckRoundTrip},
                       {"save error and retry", CheckFailedSave},
-                      {"live capture and discovery changes", CheckCaptureChanges}});
+                      {"live capture and discovery changes", CheckCaptureChanges},
+                      {"independent stained-glass opacity", CheckStainedGlassOpacity}});
 }
