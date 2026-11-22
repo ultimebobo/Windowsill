@@ -53,6 +53,7 @@ endfunction()
 
 embed_hlsl(src/rendering/Windowsill.hlsl WindowsillShaderSource.h windowsillShaderSource)
 embed_hlsl(src/windows/TextureAperture.hlsl TextureApertureSource.h textureApertureSource)
+embed_hlsl(src/windows/ApertureMaterialModel.hlsl ApertureMaterialModelSource.h apertureMaterialModelSource)
 embed_hlsl(tools/TexturePreview.hlsl TexturePreviewSource.h texturePreviewSource)
 add_library(WindowsillShaderSources INTERFACE)
 target_include_directories(WindowsillShaderSources INTERFACE "${generated_include_dir}")
@@ -151,6 +152,8 @@ add_library(Windowsill SHARED
   src/windows/FacadeMapping.h
   src/windows/MappingSnapshot.h
   src/windows/TextureAperture.h
+  src/windows/EdgeAperture.h
+  src/windows/ApertureContour.h
   src/windows/TextureAperture.hlsl
   src/windows/WindowAlignment.h
   src/windows/WindowCircles.h
@@ -190,11 +193,16 @@ target_link_libraries(Windowsill PRIVATE WindowsillShaderSources spdlog::spdlog 
 set_target_properties(Windowsill PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 include(CTest)
 add_executable(WindowsillTextureTool EXCLUDE_FROM_ALL tools/TextureTool.cpp tools/TexturePreview.hlsl)
+add_executable(WindowsillApertureAnalysis EXCLUDE_FROM_ALL tools/ApertureAnalysis.cpp)
+target_include_directories(WindowsillApertureAnalysis PRIVATE src)
 target_include_directories(WindowsillTextureTool PRIVATE src)
 target_compile_definitions(WindowsillTextureTool PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(WindowsillTextureTool PRIVATE WindowsillShaderSources Microsoft::DirectXTK d3d11 d3dcompiler)
 set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(BUILD_TESTING)
+  add_executable(WindowsillEdgeApertureTests tests/EdgeApertureTests.cpp)
+  target_include_directories(WindowsillEdgeApertureTests PRIVATE src)
+  add_test(NAME source_edge_apertures COMMAND WindowsillEdgeApertureTests)
   add_executable(WindowsillSettingsTests tests/SettingsTests.cpp src/config/SettingsStore.cpp)
   target_include_directories(WindowsillSettingsTests PRIVATE src)
   target_compile_definitions(WindowsillSettingsTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -277,4 +285,9 @@ if(BUILD_TESTING)
   target_compile_definitions(WindowsillTextureApertureTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_link_libraries(WindowsillTextureApertureTests PRIVATE WindowsillShaderSources d3d11 d3dcompiler)
   add_test(NAME texture_driven_apertures COMMAND WindowsillTextureApertureTests)
+  add_executable(WindowsillApertureMaterialTests tests/ApertureMaterialTests.cpp)
+  target_include_directories(WindowsillApertureMaterialTests PRIVATE src)
+  target_compile_definitions(WindowsillApertureMaterialTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(WindowsillApertureMaterialTests PRIVATE WindowsillShaderSources d3d11 d3dcompiler)
+  add_test(NAME shared_aperture_material_rules COMMAND WindowsillApertureMaterialTests)
 endif()

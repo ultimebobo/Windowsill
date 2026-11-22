@@ -26,6 +26,7 @@ import {createEditorServer} from '../tools/aperture-editor.mjs';
 import {reviewedApertureCoverage} from './fixtures/ReviewedApertureCoverage.mjs';
 import {apertureMaterialLandmarks} from './fixtures/ApertureMaterialLandmarks.mjs';
 import {stainedGlassMaterials} from './fixtures/StainedGlassMaterials.mjs';
+import {nativeValidationMask} from '../tools/validate-apertures.mjs';
 const workspace = temporaryWorkspace(projectRoot);
 const originalDigest = 'a'.repeat(64);
 const replacementDigest = 'b'.repeat(64);
@@ -48,6 +49,29 @@ function dds(width = 16, height = 8, pixel = () => [90, 170, 210, 255]) {
       body.set(pixel(x, y), 128 + (y * width + x) * 4);
   return body;
 }
+
+test('editor loads mesh-bound material aliases before suffix companions', async () => {
+  const directory = path.join(workspace, 'bound-material-source');
+  const diffuse = dds(), normal = dds(16, 8, () => [128, 128, 255, 17]);
+  writeFixture(directory, 'textures/architecture/pane/window.dds', diffuse);
+  writeFixture(directory, 'textures/shared/normal.dds', normal);
+  writeFixture(directory, 'textures/architecture/pane/window_n.dds', dds());
+  const slots = ['architecture/pane/window.dds', 'shared/normal.dds', '', '', '', '', '', '', ''];
+  const count = Buffer.alloc(4);
+  count.writeUInt32LE(9);
+  const record = Buffer.concat([count, ...slots.flatMap(slot => {
+    const text = Buffer.from(slot), size = Buffer.alloc(4);
+    size.writeUInt32LE(text.length);
+    return [size, text];
+  })]);
+  writeFixture(directory, 'meshes/architecture/window.nif', record);
+  const service = new EditorService({sources: [directory], output: path.join(workspace, 'binding-profiles')});
+  service.scan();
+  const entry = service.entries.find(candidate => candidate.texture === 'textures/architecture/pane/window.dds');
+  assert(entry);
+  const loaded = await service.load(entry.id);
+  assert.deepEqual(loaded.normal, normal, 'The preview must use the mesh-bound normal map');
+});
 test('pixel masks preserve single pixels, holes, empty masks, non-square images and fragmented rows', () => {
   for (const [w, h] of [[ 16, 8 ], [ 8192, 1 ], [ 1, 16 ]]) {
     const mask = new Uint8Array(w * h);
@@ -374,7 +398,29 @@ test('reviewable auxiliary overlays have zero automatic coverage', {skip : !fs.e
   for (const entry of service.entries) {
     const mask = await service.automatic(entry.id);
     assert.deepEqual(mask, {width : 16, height : 8, pixels : Buffer.alloc(128)});
+    const nativeMask = await nativeValidationMask(service, entry.id);
+    assert.equal(nativeMask.width, 16);
+    assert.equal(nativeMask.height, 8);
+    assert(nativeMask.pixels.every(value => value === 255), 'Validation must exercise the native generator');
   }
+});
+
+test('native shader cache preserves masks and replaces corrupt bytecode',
+     {skip: !fs.existsSync(defaultHelper)}, async () => {
+  const root = path.join(workspace, 'native-shader-cache');
+  writeFixture(root, 'helper.exe', fs.readFileSync(defaultHelper));
+  const helper = path.join(root, 'helper.exe');
+  const diffuse = dds(32, 16, x => x < 16 ? [128, 128, 128, 255] : [8, 8, 8, 255]);
+  const expected = await textureOperation(helper, 'auto', diffuse);
+  assert(expected.pixels.some(value => value >= 128) && expected.pixels.some(value => value < 128));
+  const directory = path.join(root, 'shader-cache');
+  const cacheFile = path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('MakeMask-')));
+  fs.writeFileSync(cacheFile, 'corrupted bytecode');
+  assert.deepEqual((await textureOperation(helper, 'auto', diffuse)).pixels, expected.pixels);
+  assert(fs.statSync(cacheFile).size > 100);
+  const modified = fs.statSync(cacheFile).mtimeMs;
+  assert.deepEqual((await textureOperation(helper, 'auto', diffuse)).pixels, expected.pixels);
+  assert.equal(fs.statSync(cacheFile).mtimeMs, modified, 'Valid compiled bytecode should be reused');
 });
 
 // Check the finished mask's topology independently of the GPU cleanup implementation.
@@ -732,6 +778,9 @@ test('real DDS helper, production parser, save/reopen, backup, labels and detect
        assert.ok(fs.readFileSync(second.file + '.bak', 'utf8').includes('MaskRow=0 0,1'));
        assert.deepEqual((await service.texture(id)).rows, []);
        const label = JSON.parse(fs.readFileSync(saved.label, 'utf8'));
+       assert(label.detectorSources.includes('src/windows/EdgeAperture.h'));
+       assert(label.detectorSources.includes('src/windows/ApertureContour.h'));
+       assert.match(label.detectorSHA256, /^[a-f0-9]{64}$/);
        assert.equal(label.texture, 'textures/custom/window.dds');
        assert.deepEqual(label.rows, []);
        const savedReplacement = await service.save({...profile, id : replacementId, expectedRevision : second.revision});

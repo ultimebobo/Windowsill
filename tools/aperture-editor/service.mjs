@@ -8,14 +8,26 @@ import {promisify} from 'node:util';
 import {projectRoot} from '../lib/project.mjs';
 import {discoverTextures, readAsset, findCompanion, isAuxiliaryApertureTexture, steamDataFolders} from './assets.mjs';
 import {sections, findProfile, readMask, mergeMask, decodeRows, encodeRows} from './model.mjs';
+import {MaterialBindings} from '../lib/nif-textures.mjs';
 
 const execute = promisify(execFile);
 export const defaultHelper = path.join(projectRoot, 'build/bin/Release/WindowsillTextureTool.exe');
 // Fingerprint the source assets and authored revision used for a saved label.
 const hash = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
 const detector = 'src/windows/TextureAperture.hlsl';
-// Identify the implementation used to generate the preview.
-const detectorHash = () => hash(fs.readFileSync(path.join(projectRoot, detector)));
+const detectorSources = [detector, 'src/windows/TextureAperture.h', 'src/windows/EdgeAperture.h',
+                         'src/windows/ApertureContour.h', 'src/windows/RectangularAperture.h',
+                         'src/windows/ApertureMaterialModel.h', 'src/windows/ApertureMaterialModel.hlsl',
+                         'src/windows/ApertureMaterialWeights.h', 'src/windows/ApertureMaterialFeatures.h',
+                         'src/windows/ApertureHeight.h', 'src/windows/ApertureEvidence.h'];
+// Fingerprint both GPU classification and the shared CPU boundary fitting implementation.
+function detectorHash() {
+  const parts = [];
+  for (const source of detectorSources) {
+    parts.push(Buffer.from(source + '\0'), fs.readFileSync(path.join(projectRoot, source)));
+  }
+  return hash(Buffer.concat(parts));
+}
 
 // Decode one DDS or run the shared in-game detector in the native helper.
 export async function textureOperation(helper, mode, diffuse, normal, signal, environmentMask, glow, materialMask) {
@@ -72,6 +84,7 @@ export class EditorService {
     this.entries = [];
     this.warnings = [];
     this.cache = null;
+    this.materialBindings = null;
     this.automaticPreviews = new Map();
   }
   // Locate the editable aperture file within the output mod.
@@ -92,6 +105,7 @@ export class EditorService {
     this.sources = sources.map(p => path.resolve(p));
     const result = discoverTextures(this.sources, sections(this.profileText).map(s => s.name));
     this.entries = result.entries;
+    this.materialBindings = new MaterialBindings(this.sources, this.entries.map(entry => entry.texture));
     this.warnings = result.warnings;
     this.cache = null;
     this.automaticPreviews.clear();
@@ -118,9 +132,10 @@ export class EditorService {
     if (!entry)
       throw Error('Select a texture from the scanned list');
     const diffuse = readAsset(entry), preview = await textureOperation(this.helper, 'preview', diffuse);
-    const normalEntry = findCompanion(entry, '_n');
-    const environmentMaskEntry = findCompanion(entry, '_em');
-    const glowEntry = findCompanion(entry, '_g');
+    const binding = this.materialBindings?.variants(entry)[0];
+    const normalEntry = binding ? binding.normal : findCompanion(entry, '_n');
+    const environmentMaskEntry = binding?.environmentMask ?? findCompanion(entry, '_em');
+    const glowEntry = binding?.glow ?? findCompanion(entry, '_g');
     const materialMaskEntry = findCompanion(entry, '_m');
     const normal = normalEntry ? readAsset(normalEntry) : null;
     const environmentMask = environmentMaskEntry ? readAsset(environmentMaskEntry) : null;
@@ -201,6 +216,7 @@ export class EditorService {
       glowSHA256 : current.glow ? hash(current.glow) : null,
       materialMaskSHA256 : current.materialMask ? hash(current.materialMask) : null,
       detector,
+      detectorSources,
       detectorSHA256 : detectorHash()
     };
     const labelFile = path.join(labelDir, hash(profile.diffuseSHA256 + '\n' + model + '\n' + shape).slice(0, 20) +

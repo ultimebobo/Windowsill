@@ -10,12 +10,74 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
 using Microsoft::WRL::ComPtr;
 namespace
 {
+// Key bytecode by complete source, entry point, target, and flags, independently of texture data.
+std::filesystem::path ShaderCacheFile(const std::filesystem::path& directory, const char* entry)
+{
+    std::uint64_t fingerprint = 14695981039346656037ull;
+    for (const auto byte : ws::textureApertureSource)
+    {
+        fingerprint = (fingerprint ^ byte) * 1099511628211ull;
+    }
+    for (const auto byte : ws::textureApertureShaderTarget)
+    {
+        fingerprint = (fingerprint ^ static_cast<unsigned char>(byte)) * 1099511628211ull;
+    }
+    for (unsigned shift = 0; shift < 32; shift += 8)
+    {
+        fingerprint = (fingerprint ^ ((ws::textureApertureShaderFlags >> shift) & 255)) * 1099511628211ull;
+    }
+    std::ostringstream name;
+    name << entry << '-' << std::hex << fingerprint << ".cso";
+    return directory / name.str();
+}
+
+// Reuse offline shader compilation across validation cases and recover safely from invalid cached bytecode.
+ComPtr<ID3D11ComputeShader> ApertureShader(ID3D11Device* device, const std::filesystem::path& directory,
+                                           const char* entry)
+{
+    const auto cacheFile = ShaderCacheFile(directory, entry);
+    ComPtr<ID3DBlob> code, errors;
+    ComPtr<ID3D11ComputeShader> shader;
+    if (SUCCEEDED(D3DReadFileToBlob(cacheFile.c_str(), &code)) &&
+        SUCCEEDED(
+            device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)))
+    {
+        return shader;
+    }
+    code.Reset();
+    const auto compiled = ws::CompileTextureAperture(&code, &errors, entry);
+    if (FAILED(compiled) && errors)
+    {
+        std::cerr << static_cast<const char*>(errors->GetBufferPointer());
+    }
+    if (FAILED(compiled))
+    {
+        throw std::runtime_error("Aperture shader compilation failed");
+    }
+    const auto created = device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+                                                     shader.ReleaseAndGetAddressOf());
+    if (FAILED(created))
+    {
+        throw std::runtime_error("Aperture shader creation failed");
+    }
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (!error)
+    {
+        // This cache is optional. Read-only installations still generate identical masks.
+        D3DWriteBlobToFile(code.Get(), cacheFile.c_str(), TRUE);
+    }
+    return shader;
+}
+
 // Throw when a Direct3D or DDS operation fails.
 void Check(HRESULT hr)
 {
@@ -60,11 +122,12 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         const std::wstring_view mode = argc > 1 ? argv[1] : L"";
-        if (argc < 3 || (mode != L"preview" && mode != L"auto" && mode != L"classify" && mode != L"validate"))
+        if (argc < 3 || (mode != L"channels" && mode != L"preview" && mode != L"auto" && mode != L"classify" && mode != L"validate" && mode != L"analyze"))
         {
-            throw std::runtime_error("Usage: WindowsillTextureTool preview|auto|classify <diffuse.dds> [normal.dds|-] "
-                                     "[environment-mask.dds|-] [glow.dds|-] [material-mask.dds|-], "
-                                     "or validate <file.apertures>");
+            throw std::runtime_error(
+                "Usage: WindowsillTextureTool preview|auto|classify <diffuse.dds> [normal.dds|-] "
+                "[environment-mask.dds|-] [glow.dds|-] [material-mask.dds|-], "
+                "or validate <file.apertures>");
         }
         if (mode == L"validate")
         {
@@ -81,8 +144,14 @@ int wmain(int argc, wchar_t** argv)
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext> context;
         const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_0};
-        Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 1, D3D11_SDK_VERSION,
-                                &device, nullptr, &context));
+        auto creation = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 1,
+                                          D3D11_SDK_VERSION, &device, nullptr, &context);
+        if (FAILED(creation))
+        {
+            creation = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 1,
+                                          D3D11_SDK_VERSION, &device, nullptr, &context);
+        }
+        Check(creation);
         // Load data channels in authored color space, optionally skipping oversized mips.
         auto load = [&](const wchar_t* file, size_t maxSize = 0)
         {
@@ -99,7 +168,7 @@ int wmain(int argc, wchar_t** argv)
             return view;
         };
         auto diffuse = load(argv[2]);
-        if (mode == L"auto" || mode == L"classify")
+        if (mode == L"auto" || mode == L"classify" || mode == L"analyze")
         {
             ComPtr<ID3D11ShaderResourceView> normal;
             if (argc > 3 && std::wstring_view(argv[3]) != L"-")
@@ -128,29 +197,30 @@ int wmain(int argc, wchar_t** argv)
             // Compile the same aperture pass used by the renderer.
             const auto compile = [&](const char* entry)
             {
-                ComPtr<ID3DBlob> code, errors;
-                const auto compiled = ws::CompileTextureAperture(&code, &errors, entry);
-                if (FAILED(compiled) && errors)
-                {
-                    std::cerr << static_cast<const char*>(errors->GetBufferPointer());
-                }
-                Check(compiled);
-                ComPtr<ID3D11ComputeShader> shader;
-                Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
-                return shader;
+                return ApertureShader(device.Get(),
+                                      std::filesystem::path(argv[0]).parent_path() / L"shader-cache", entry);
             };
             const auto shader = compile("MakeMask");
             const auto atlasClassifier = compile("ClassifyAtlas");
+            const auto captureShader = compile("CaptureApertureFeatures");
             ComPtr<ID3D11ShaderResourceView> mask;
+            ws::ApertureAnalysis analysis;
             Check(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), diffuse.Get(),
-                                          normal.Get(), false, &mask, atlasClassifier.Get(), environmentMask.Get(),
-                                          glow.Get(), materialMask.Get()));
+                                          normal.Get(), false, &mask, atlasClassifier.Get(),
+                                          environmentMask.Get(), glow.Get(), materialMask.Get(),
+                                          mode == L"analyze" ? &analysis : nullptr, captureShader.Get()));
+            if (mode == L"analyze")
+            {
+                const unsigned header[]{analysis.width, analysis.height, analysis.sourceFlags, sizeof(ws::ApertureFeature)};
+                Write(header, sizeof(header));
+                Write(analysis.features.data(), analysis.features.size() * sizeof(ws::ApertureFeature));
+            }
             if (mode == L"classify")
             {
                 const auto classifier = compile("ClassifyStainedGlass");
                 ComPtr<ID3D11ShaderResourceView> material;
-                Check(ws::MakeStainedGlassMaterial(device.Get(), context.Get(), classifier.Get(), diffuse.Get(),
-                                                   false, mask.Get(), &material));
+                Check(ws::MakeStainedGlassMaterial(device.Get(), context.Get(), classifier.Get(),
+                                                   diffuse.Get(), false, mask.Get(), &material));
                 ComPtr<ID3D11Resource> resource;
                 material->GetResource(&resource);
                 ComPtr<ID3D11Texture2D> texture;
@@ -185,9 +255,9 @@ int wmain(int argc, wchar_t** argv)
             ComPtr<ID3D11UnorderedAccessView> target;
             Check(device->CreateUnorderedAccessView(output.Get(), nullptr, &target));
             ComPtr<ID3DBlob> code, errors;
-            Check(D3DCompile(ws::texturePreviewSource, sizeof(ws::texturePreviewSource), "TexturePreview.hlsl",
-                             nullptr, nullptr, "Main", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code,
-                             &errors));
+            Check(D3DCompile(ws::texturePreviewSource, sizeof(ws::texturePreviewSource),
+                             "TexturePreview.hlsl", nullptr, nullptr, mode == L"channels" ? "Channels" : "Main", "cs_5_0",
+                             D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors));
             ComPtr<ID3D11ComputeShader> shader;
             Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
                                               &shader));

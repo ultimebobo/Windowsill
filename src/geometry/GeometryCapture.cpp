@@ -8,6 +8,8 @@
 #include <RE/N/NiInterpController.h>
 #include <RE/N/NiBillboardNode.h>
 #include <RE/B/BSDismemberSkinInstance.h>
+#include <RE/B/BSLightingShaderMaterialGlowmap.h>
+#include <RE/B/BSLightingShaderMaterialMultiLayerParallax.h>
 
 namespace ws
 {
@@ -201,11 +203,12 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
     material.deep = color(source.deepWaterColor, 1);
     material.shallow = color(source.shallowWaterColor, SafeFloat(source.aboveWaterFogDistFar, 192, 1, 1e6f));
     const bool reflect = flags.any(Flag::kUseReflections, Flag::kUseCubemapReflections, Flag::kLODWater);
-    material.reflection = color(source.reflectionColor, reflect ? SafeFloat(source.reflectionAmount, .65f, 0, 1) : 0);
+    material.reflection =
+        color(source.reflectionColor, reflect ? SafeFloat(source.reflectionAmount, .65f, 0, 1) : 0);
     material.lighting = {SafeFloat(source.fresnelAmount, .04f, 0, 1),
-                       SafeFloat(source.sunSpecularPower, 128, 1, 1024),
-                       type ? SafeFloat(type->data.sunSpecularMagnitude, 1, 0, 4) : 1.f,
-                       flags.any(Flag::kVertexAlphaDepth) ? 1.f : 0.f};
+                         SafeFloat(source.sunSpecularPower, 128, 1, 1024),
+                         type ? SafeFloat(type->data.sunSpecularMagnitude, 1, 0, 4) : 1.f,
+                         flags.any(Flag::kVertexAlphaDepth) ? 1.f : 0.f};
     material.useVertexUV = flags.any(Flag::kVertexUV) && draw.hasUV;
     const RE::NiPoint2 scroll[]{source.normalScroll1, source.normalScroll2, source.normalScroll3};
     RE::NiSourceTexture* normals[]{source.normalTexture1.get(), source.normalTexture2.get(),
@@ -224,11 +227,13 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
             velocity = WaterScrollVelocity(direction, speed);
         }
         material.phases[i] = {SafeFloat(scroll[i].x, 0, -1e6f, 1e6f), SafeFloat(scroll[i].y, 0, -1e6f, 1e6f)};
-        material.layers[i] = {WaterLayerFrequency(wavelength, material.useVertexUV), strength, velocity[0], velocity[1]};
+        material.layers[i] = {WaterLayerFrequency(wavelength, material.useVertexUV), strength, velocity[0],
+                              velocity[1]};
     }
     if (flags.any(Flag::kUseCubemapReflections))
     {
-        draw.environment = TextureView(source.staticReflectionTexture.get(), draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
+        draw.environment =
+            TextureView(source.staticReflectionTexture.get(), draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
     }
     draw.distant = flags.any(Flag::kLODWater);
     draw.water = std::move(water);
@@ -247,7 +252,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     }
     if (property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
     {
-        return use == GeometryUse::Exterior && property->material->GetType() == RE::BSShaderMaterial::Type::kWater &&
+        return use == GeometryUse::Exterior &&
+               property->material->GetType() == RE::BSShaderMaterial::Type::kWater &&
                CaptureWater(*property, draw, waterType);
     }
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
@@ -263,7 +269,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     auto* lighting = geometry->lightingShaderProp_cast();
     const bool isEffect = property->GetMaterialType() == RE::BSShaderMaterial::Type::kEffect;
     if (UnsupportedEffectFades(isEffect, property->flags.any(Flag::kFalloff),
-                              property->flags.any(Flag::kSoftEffect)))
+                               property->flags.any(Flag::kSoftEffect)))
     {
         if (selection)
         {
@@ -320,13 +326,33 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         {
             draw.normalOwner = lightingMaterial->normalTexture;
         }
+        using MaterialFeature = RE::BSShaderMaterial::Feature;
+        const auto feature = lightingMaterial->GetFeature();
+        if (feature == MaterialFeature::kGlowMap)
+        {
+            draw.apertureGlow = TextureView(
+                static_cast<RE::BSLightingShaderMaterialGlowmap*>(lightingMaterial)->glowTexture.get(), draw);
+        }
+        else if (feature == MaterialFeature::kEnvironmentMap)
+        {
+            draw.apertureEnvironmentMask = TextureView(
+                static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envMaskTexture.get(),
+                draw);
+        }
+        else if (feature == MaterialFeature::kMultilayerParallax)
+        {
+            draw.apertureEnvironmentMask =
+                TextureView(static_cast<RE::BSLightingShaderMaterialMultiLayerParallax*>(lightingMaterial)
+                                ->envMaskTexture.get(),
+                            draw);
+        }
     }
     if (use == GeometryUse::InteriorGlass && lightingMaterial &&
         lightingMaterial->GetFeature() == RE::BSShaderMaterial::Feature::kEnvironmentMap)
     {
         draw.environment =
-            TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(), draw,
-                        D3D11_SRV_DIMENSION_TEXTURECUBE);
+            TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(),
+                        draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
     }
     draw.uvTransform = {material->texCoordScale[0].x, material->texCoordScale[0].y,
                         material->texCoordOffset[0].x, material->texCoordOffset[0].y};
@@ -383,7 +409,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         draw.terrainNoise =
             TextureView(static_cast<RE::BSLightingShaderMaterialLODLandscape*>(lightingMaterial)
-                            ->landscapeNoiseTexture.get(), draw);
+                            ->landscapeNoiseTexture.get(),
+                        draw);
         draw.detail.z = draw.terrainNoise ? 1.f : 0.f;
     }
     const bool objectLOD = property->flags.any(Flag::kLODObjects, Flag::kHDLODObjects) ||
@@ -392,7 +419,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     draw.objectLODProxy = IsObjectLODProxy(objectLOD, draw.landscape, draw.texture);
     const bool wind = property->flags.any(Flag::kTreeAnim) || feature == MaterialFeature::kTreeAnim;
     draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD) ? 1.f : 0.f;
-    draw.cullExteriorBackFaces = CullWindBackFaces(lighting != nullptr, wind, property->flags.any(Flag::kTwoSided));
+    draw.cullExteriorBackFaces =
+        CullWindBackFaces(lighting != nullptr, wind, property->flags.any(Flag::kTwoSided));
     D3D11_SHADER_RESOURCE_VIEW_DESC textureView{};
     draw.diffuse->GetDesc(&textureView);
     draw.diffuseSRGB = textureView.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||
@@ -405,7 +433,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
 }
 
 // Validate the vertex and index allocation against the captured mesh descriptor.
-bool CaptureVertexLayout(unsigned vertices, unsigned indices, const RE::BSGraphics::VertexDesc& descriptor, Draw& draw)
+bool CaptureVertexLayout(unsigned vertices, unsigned indices, const RE::BSGraphics::VertexDesc& descriptor,
+                         Draw& draw)
 {
     using VertexAttribute = RE::BSGraphics::Vertex;
     std::memcpy(&draw.descriptor, &descriptor, sizeof(descriptor));
@@ -430,8 +459,7 @@ bool CaptureVertexLayout(unsigned vertices, unsigned indices, const RE::BSGraphi
     D3D11_BUFFER_DESC vertexBuffer{}, indexBuffer{};
     draw.vertices->GetDesc(&vertexBuffer);
     draw.indices->GetDesc(&indexBuffer);
-    if (draw.count > indexBuffer.ByteWidth / 2 ||
-        vertices > vertexBuffer.ByteWidth / draw.stride)
+    if (draw.count > indexBuffer.ByteWidth / 2 || vertices > vertexBuffer.ByteWidth / draw.stride)
     {
         return {};
     }
@@ -585,8 +613,9 @@ std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID ow
         }
         const auto& partition = partitions->partitions[index];
         auto* buffers = partition.buffData;
-        if (!buffers || !buffers->vertexBuffer || !buffers->indexBuffer || !partition.bones || partition.strips ||
-            !buffers->vertexDesc.HasFlag(Vertex::VF_VERTEX) || !buffers->vertexDesc.HasFlag(Vertex::VF_SKINNED))
+        if (!buffers || !buffers->vertexBuffer || !buffers->indexBuffer || !partition.bones ||
+            partition.strips || !buffers->vertexDesc.HasFlag(Vertex::VF_VERTEX) ||
+            !buffers->vertexDesc.HasFlag(Vertex::VF_SKINNED))
         {
             return {};
         }
@@ -603,12 +632,13 @@ std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID ow
         draw.ranges.push_back({0, draw.count});
         draws.push_back(std::move(draw));
     }
-    const bool hasAnimation = std::any_of(draws.begin(), draws.end(),
-        [](const Draw& draw)
-        {
-            return std::any_of(draw.motion->nodes.begin(), draw.motion->nodes.end(),
-                               [](const MotionNode& node) { return node.track != nullptr; });
-        });
+    const bool hasAnimation =
+        std::any_of(draws.begin(), draws.end(),
+                    [](const Draw& draw)
+                    {
+                        return std::any_of(draw.motion->nodes.begin(), draw.motion->nodes.end(),
+                                           [](const MotionNode& node) { return node.track != nullptr; });
+                    });
     if (!hasAnimation)
     {
         return {};

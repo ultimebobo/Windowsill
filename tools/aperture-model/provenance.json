@@ -1,0 +1,2124 @@
+{
+  "_description": "Offline training and validation provenance for the shared source-image material classifier. Identities and held-out tiles are not runtime inputs.",
+  "model": {
+    "trees": 512,
+    "maximumDepth": 10,
+    "maximumLeaves": 95,
+    "logicalFeatures": 131,
+    "storedBytesPerPixel": 72,
+    "weightsSHA256": "2bbb15f26864433b94f241c74a9111bc93f0b8ba2be0d51373ea9142871c57c0",
+    "descriptorVersion": 1,
+    "descriptorSourceSHA256": "f16d04423502e7d248287bf8d6899d297fe3887304c28e7d895105403bf63cd5",
+    "parameters": {
+      "objective": "binary",
+      "metric": "binary_logloss",
+      "learning_rate": 0.08,
+      "num_leaves": 95,
+      "max_depth": 10,
+      "min_data_in_leaf": 40,
+      "feature_fraction": 0.9,
+      "lambda_l2": 0.2,
+      "max_bin": 255,
+      "num_threads": 8,
+      "seed": 1729,
+      "deterministic": true,
+      "force_col_wise": true,
+      "verbosity": -1
+    }
+  },
+  "training": {
+    "referenceProfilesSHA256": "9d30f5c458ee33d701f347fdd79438a5f33d006a88a98b6e516186ed36b3024b",
+    "referenceMasks": [
+      {
+        "texture": "textures/architecture/farmhouse/farmwindowinterior01.dds",
+        "hash": "e0f4689f42a0aae22366fa16d68e749576b7c96fb54ac3f93d092ffc57fb2dab",
+        "maskSHA256": "ee856f1c798c2fd9b928db839f7c04ef8fd9e283b470c4b63e459af31352aa4d"
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindows02.dds",
+        "hash": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+        "maskSHA256": "8959ab474acdba03704d59e7388316a74425900ade501ecc8d6770ed4df777f0"
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "hash": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "maskSHA256": "bc66c4f375784bf4b4d92f6953c5e6bb3340ed7ce2f577a29d61e0869d0d2eb8"
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "hash": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "maskSHA256": "0f5e3139d7e81dbba7346fccb02cdd88f94a155917bd5d212423bdb5425c7686"
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin01.dds",
+        "hash": "86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906",
+        "maskSHA256": "6421bea54ccba6360ac18a42a8560a6da27d05f65c620193acbb9aaa9275d62e"
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin02.dds",
+        "hash": "aabdeaa9ed9220ad39960ca49dcdfbe8a60ae8cf6b79feed1d226f2d517b68a4",
+        "maskSHA256": "7d2ec339e0e96fa50f3fba32033452bd51b606cf84a0d21a875cc58292be6c99"
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "hash": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "maskSHA256": "4bcff68f846fff0c209759837a6617290b6cb41608cd054e02a16503a52add53"
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01_em.dds",
+        "hash": "ca8396ab70b4c53b5c5989157de7ab65d8ee68a106baabf9bb8478a517c3cce6",
+        "maskSHA256": "788c6e54a6004eabace2ebb48892500669870f91bf8b069ffd4467e2f9c30b90"
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow01.dds",
+        "hash": "23eb10f2d7961c409785f7182b45d9fa1351cb4a8667b3a5509c22a9877ff582",
+        "maskSHA256": "b03b5d3de80b58de67bd2bceec732a107caeee93bda7a84192392fcc41b97d5c"
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02.dds",
+        "hash": "a9f6a388eaef4d754ac39e3e38479f4bc810f8ca99f846f1d5ea2d73cecfe48f",
+        "maskSHA256": "40d8eddacd5c9c024c5a9d8a1172ca41b913bf79a6d200fa1af8045f1fa925ad"
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02_em.dds",
+        "hash": "2d723f3090491d96ada070f2e7f0d32b3beaff738ee8a157f124bd06c187e9bb",
+        "maskSHA256": "40d8eddacd5c9c024c5a9d8a1172ca41b913bf79a6d200fa1af8045f1fa925ad"
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow01.dds",
+        "hash": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+        "maskSHA256": "d417d39e128225240963ad6d9fa31d10caab01251f017965b61b920726cfa5c8"
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "hash": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "maskSHA256": "6b551e930864ecf64108c37eeaf34d44d7d8cdbf527988164ea4b7336e4243fd"
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow04.dds",
+        "hash": "fe73f8a16f69cf896c27a3ac93c58312a72e37feb4635a1965a0c7678d80efe3",
+        "maskSHA256": "a2b09828e33609be67d2bce5f6a0e723cea1abe022f1af49c55790cd568e9b6a"
+      },
+      {
+        "texture": "textures/dungeons/ships/shipwindow01.dds",
+        "hash": "2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072",
+        "maskSHA256": "5168a8ffef2885d49b29202d549e305c4b6431215ac3743e570f3e6f1210eaf2"
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "hash": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "maskSHA256": "ede83f1d5fbe47513fc8fd6ef67697f800f121d47cc2414270f61458fd0729a8"
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow1.dds",
+        "hash": "e188269187b0495291603b04c8dfffd7d7c39a08afb45fa73db75e5551b26ca7",
+        "maskSHA256": "483559e04e35e9ce26c828fdebc369cf825eb3d8e19fce3a06307d469815afde"
+      },
+      {
+        "texture": "textures/dlc02/architecture/thirsk/meadhall/dlc2thirskwindow01.dds",
+        "hash": "dc3a68bf291c4b4a5d2005f97a3abb5ea8efcb0d105ecd0ba5b52fbd421671a5",
+        "maskSHA256": "8d05f7de9b367f6fa549447a1641eac8cc77e833560a4aeb3a5561522cb951be"
+      },
+      {
+        "texture": "textures/clutter/dbwindow01.dds",
+        "hash": "8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e",
+        "maskSHA256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+      },
+      {
+        "texture": "textures/architecture/markarth/mrkinnwindows01.dds",
+        "hash": "5bf21e94c2a1670dfb188517b90ee270d24109fa4b1daa7b472a6716ef531418",
+        "maskSHA256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindowinner01.dds",
+        "hash": "12c8a92afb045753ac80723b3f32f65a3365f31abd0315cb10aad6905beed710",
+        "maskSHA256": "8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90"
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowinner02.dds",
+        "hash": "f9fb9cfd4bf546495f42f8b93bf9d34ab261278ee312c94cdf5d90cd46c53c29",
+        "maskSHA256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrlodwindows01.dds",
+        "hash": "bcee214de4d12a8e887211dc124061d56336c7d489d0d0cdaefdd1b2eec4bdfb",
+        "maskSHA256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31"
+      },
+      {
+        "texture": "textures/architecture/windhelm/window.dds",
+        "hash": "9ba9d6c577ba74d85fc9d169408046063f4904e1514798619932e6f5da3ef441",
+        "maskSHA256": "71189f7fb6aed638640078fba3a35fda6c39c8962e74dcc75935aac948da9063"
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/bruma/exteriors/glasswindow11.dds",
+        "hash": "79ab4962b6c4effb99c6f4090d96bc5858891492bba4752329ee871e7fb57e99",
+        "maskSHA256": "891ceb8480f555d944c60bc4659d101e1e4bf4dfc2879432e0c4e78d9802d1a2"
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/cathedralwindow01.dds",
+        "hash": "221e9ea421c2f82164e617203b4c66a1982aa2c6bf407389cdf7e3155ed711f5",
+        "maskSHA256": "198e08a30b1895176e4efa2d1e07fafe5a0ff6be1c6a585f216df7134c581384"
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/akatoshexteriorround.dds",
+        "hash": "9ae118e9d2e6d2721f5b74fd0a79c1fa333d643db5ee05f9c16dfc0def9fbb2b",
+        "maskSHA256": "6957ff81893a5779cdb077201e996ba0a44d459f23cc40869c8c334fb6b23f8d"
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/bruma/exteriors/brumabigwindow01.dds",
+        "hash": "66397390060b6ddd12aaabefd7992f39058a0b057dbc1b28263daac7c42849ef",
+        "maskSHA256": "75bc24c0b6352bae23301b5c921ff12fe5a6f34d325186c65610de5a4cf0e5fc"
+      }
+    ],
+    "reservedTileSize": 128,
+    "guardPixels": 32,
+    "splits": [
+      {
+        "texture": "textures/architecture/farmhouse/farmwindowinterior01.dds",
+        "hash": "e0f4689f42a0aae22366fa16d68e749576b7c96fb54ac3f93d092ffc57fb2dab",
+        "variant": 0,
+        "heldOutTiles": [
+          21,
+          31,
+          62,
+          0,
+          18,
+          37,
+          39,
+          9,
+          54,
+          15,
+          12,
+          44,
+          41
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 114339,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindows02.dds",
+        "hash": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+        "variant": 0,
+        "heldOutTiles": [
+          30,
+          10,
+          20,
+          43,
+          33,
+          32,
+          4,
+          1,
+          58,
+          19,
+          53,
+          29,
+          42
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 58434,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindows02.dds",
+        "hash": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+        "variant": 1,
+        "heldOutTiles": [
+          30,
+          10,
+          20,
+          43,
+          33,
+          32,
+          4,
+          1,
+          58,
+          19,
+          53,
+          29,
+          42
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 58348,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "hash": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "variant": 0,
+        "heldOutTiles": [
+          31,
+          41,
+          9,
+          18,
+          45,
+          49,
+          33,
+          42,
+          61,
+          55,
+          63,
+          0,
+          12
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39355,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "hash": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "variant": 1,
+        "heldOutTiles": [
+          31,
+          41,
+          9,
+          18,
+          45,
+          49,
+          33,
+          42,
+          61,
+          55,
+          63,
+          0,
+          12
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39380,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "hash": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "variant": 2,
+        "heldOutTiles": [
+          31,
+          41,
+          9,
+          18,
+          45,
+          49,
+          33,
+          42,
+          61,
+          55,
+          63,
+          0,
+          12
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39362,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "hash": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "variant": 0,
+        "heldOutTiles": [
+          27,
+          48,
+          38,
+          3,
+          26,
+          60,
+          45,
+          16,
+          19,
+          57,
+          24,
+          5,
+          0
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39124,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "hash": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "variant": 1,
+        "heldOutTiles": [
+          27,
+          48,
+          38,
+          3,
+          26,
+          60,
+          45,
+          16,
+          19,
+          57,
+          24,
+          5,
+          0
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39130,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "hash": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "variant": 2,
+        "heldOutTiles": [
+          27,
+          48,
+          38,
+          3,
+          26,
+          60,
+          45,
+          16,
+          19,
+          57,
+          24,
+          5,
+          0
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39110,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin01.dds",
+        "hash": "86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906",
+        "variant": 0,
+        "heldOutTiles": [
+          32,
+          43,
+          46,
+          3,
+          58,
+          42,
+          34,
+          63,
+          23,
+          31,
+          40,
+          2,
+          10
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 69690,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin02.dds",
+        "hash": "aabdeaa9ed9220ad39960ca49dcdfbe8a60ae8cf6b79feed1d226f2d517b68a4",
+        "variant": 0,
+        "heldOutTiles": [
+          50,
+          53,
+          11,
+          26,
+          51,
+          58,
+          14,
+          36,
+          59,
+          4,
+          12,
+          32,
+          55
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 104236,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "hash": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "variant": 0,
+        "heldOutTiles": [
+          49,
+          41,
+          59,
+          15,
+          16,
+          12,
+          52,
+          48,
+          1,
+          23,
+          63,
+          47,
+          50
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39254,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "hash": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "variant": 1,
+        "heldOutTiles": [
+          49,
+          41,
+          59,
+          15,
+          16,
+          12,
+          52,
+          48,
+          1,
+          23,
+          63,
+          47,
+          50
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39245,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "hash": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "variant": 2,
+        "heldOutTiles": [
+          49,
+          41,
+          59,
+          15,
+          16,
+          12,
+          52,
+          48,
+          1,
+          23,
+          63,
+          47,
+          50
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39202,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01_em.dds",
+        "hash": "ca8396ab70b4c53b5c5989157de7ab65d8ee68a106baabf9bb8478a517c3cce6",
+        "variant": 0,
+        "heldOutTiles": [
+          60,
+          45,
+          63,
+          36,
+          6,
+          11,
+          52,
+          9,
+          18,
+          7,
+          38,
+          32,
+          4
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 113357,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow01.dds",
+        "hash": "23eb10f2d7961c409785f7182b45d9fa1351cb4a8667b3a5509c22a9877ff582",
+        "variant": 0,
+        "heldOutTiles": [
+          8,
+          16,
+          36,
+          62,
+          31,
+          60,
+          33,
+          0,
+          41,
+          56,
+          2,
+          63,
+          14
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 114598,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02.dds",
+        "hash": "a9f6a388eaef4d754ac39e3e38479f4bc810f8ca99f846f1d5ea2d73cecfe48f",
+        "variant": 0,
+        "heldOutTiles": [
+          51,
+          32,
+          49,
+          23,
+          61,
+          56,
+          58,
+          36,
+          30,
+          22,
+          44,
+          26,
+          25
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 114483,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02_em.dds",
+        "hash": "2d723f3090491d96ada070f2e7f0d32b3beaff738ee8a157f124bd06c187e9bb",
+        "variant": 0,
+        "heldOutTiles": [
+          52,
+          9,
+          18,
+          45,
+          50,
+          33,
+          1,
+          42,
+          46,
+          0,
+          24,
+          51,
+          7
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 114597,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow01.dds",
+        "hash": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+        "variant": 0,
+        "heldOutTiles": [
+          10,
+          58,
+          54,
+          48,
+          49,
+          40,
+          60,
+          46,
+          47,
+          8,
+          36,
+          5,
+          32
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 58578,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow01.dds",
+        "hash": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+        "variant": 1,
+        "heldOutTiles": [
+          10,
+          58,
+          54,
+          48,
+          49,
+          40,
+          60,
+          46,
+          47,
+          8,
+          36,
+          5,
+          32
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 58551,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "hash": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "variant": 0,
+        "heldOutTiles": [
+          24,
+          44,
+          55,
+          0,
+          63,
+          36,
+          29,
+          38,
+          6,
+          1,
+          15,
+          32,
+          14
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39322,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "hash": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "variant": 1,
+        "heldOutTiles": [
+          24,
+          44,
+          55,
+          0,
+          63,
+          36,
+          29,
+          38,
+          6,
+          1,
+          15,
+          32,
+          14
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39373,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "hash": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "variant": 2,
+        "heldOutTiles": [
+          24,
+          44,
+          55,
+          0,
+          63,
+          36,
+          29,
+          38,
+          6,
+          1,
+          15,
+          32,
+          14
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39336,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow04.dds",
+        "hash": "fe73f8a16f69cf896c27a3ac93c58312a72e37feb4635a1965a0c7678d80efe3",
+        "variant": 0,
+        "heldOutTiles": [
+          37,
+          45,
+          43,
+          40,
+          32,
+          13,
+          18,
+          62,
+          24,
+          28,
+          42,
+          22,
+          54
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 111021,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/dungeons/ships/shipwindow01.dds",
+        "hash": "2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072",
+        "variant": 0,
+        "heldOutTiles": [
+          10,
+          6,
+          0,
+          4
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 87943,
+        "heldOutPixels": 65536
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "hash": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "variant": 0,
+        "heldOutTiles": [
+          12,
+          32,
+          57,
+          27,
+          35,
+          59,
+          61,
+          45,
+          46,
+          24,
+          41,
+          58,
+          0
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 57980,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "hash": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "variant": 1,
+        "heldOutTiles": [
+          12,
+          32,
+          57,
+          27,
+          35,
+          59,
+          61,
+          45,
+          46,
+          24,
+          41,
+          58,
+          0
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 57971,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow1.dds",
+        "hash": "e188269187b0495291603b04c8dfffd7d7c39a08afb45fa73db75e5551b26ca7",
+        "variant": 0,
+        "heldOutTiles": [
+          46,
+          22,
+          35,
+          33,
+          36,
+          12,
+          23,
+          31,
+          4,
+          15,
+          43,
+          19,
+          26
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 114725,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/dlc02/architecture/thirsk/meadhall/dlc2thirskwindow01.dds",
+        "hash": "dc3a68bf291c4b4a5d2005f97a3abb5ea8efcb0d105ecd0ba5b52fbd421671a5",
+        "variant": 0,
+        "heldOutTiles": [
+          1,
+          7,
+          14,
+          12,
+          31,
+          29,
+          13
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 108772,
+        "heldOutPixels": 114688
+      },
+      {
+        "texture": "textures/clutter/dbwindow01.dds",
+        "hash": "8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e",
+        "variant": 0,
+        "heldOutTiles": [
+          2,
+          0,
+          40,
+          19,
+          3,
+          45,
+          57,
+          52,
+          53,
+          18,
+          43,
+          48,
+          37
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 60000,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/markarth/mrkinnwindows01.dds",
+        "hash": "5bf21e94c2a1670dfb188517b90ee270d24109fa4b1daa7b472a6716ef531418",
+        "variant": 0,
+        "heldOutTiles": [
+          44,
+          49,
+          18,
+          41,
+          63,
+          31,
+          38,
+          8,
+          10,
+          24,
+          60,
+          33,
+          22
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 60000,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindowinner01.dds",
+        "hash": "12c8a92afb045753ac80723b3f32f65a3365f31abd0315cb10aad6905beed710",
+        "variant": 0,
+        "heldOutTiles": [
+          1,
+          10,
+          11,
+          5
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 60000,
+        "heldOutPixels": 65536
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowinner02.dds",
+        "hash": "f9fb9cfd4bf546495f42f8b93bf9d34ab261278ee312c94cdf5d90cd46c53c29",
+        "variant": 0,
+        "heldOutTiles": [
+          10,
+          16,
+          46,
+          36,
+          19,
+          42,
+          31,
+          63,
+          38,
+          24,
+          23,
+          60,
+          29
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 60000,
+        "heldOutPixels": 212992
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrlodwindows01.dds",
+        "hash": "bcee214de4d12a8e887211dc124061d56336c7d489d0d0cdaefdd1b2eec4bdfb",
+        "variant": 0,
+        "heldOutTiles": [
+          1
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39936,
+        "heldOutPixels": 16384
+      },
+      {
+        "texture": "textures/architecture/windhelm/window.dds",
+        "hash": "9ba9d6c577ba74d85fc9d169408046063f4904e1514798619932e6f5da3ef441",
+        "variant": 0,
+        "heldOutTiles": [
+          1
+        ],
+        "tileSize": 128,
+        "guard": 32,
+        "trainingSamples": 39936,
+        "heldOutPixels": 16384
+      }
+    ],
+    "heldOutTextures": [
+      "textures/bscyrodiil/architecture/bruma/exteriors/glasswindow11.dds",
+      "textures/bscyrodiil/architecture/cathedralofjulianos/windows/cathedralwindow01.dds",
+      "textures/bscyrodiil/architecture/cathedralofjulianos/windows/akatoshexteriorround.dds",
+      "textures/bscyrodiil/architecture/bruma/exteriors/brumabigwindow01.dds"
+    ]
+  },
+  "learnerValidation": [
+    {
+      "texture": "textures/architecture/farmhouse/farmwindowinterior01.dds",
+      "diffuseSHA256": "e0f4689f42a0aae22366fa16d68e749576b7c96fb54ac3f93d092ffc57fb2dab",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9740557296404866,
+      "heldOutRegions": {
+        "coverage": 0.9519416416909692,
+        "iou": 0.9519416416909692,
+        "precision": 0.9737631494136993,
+        "recall": 0.9770006301197227,
+        "falseGlass": 3175,
+        "missedGlass": 2774
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/riften/riftenwindows02.dds",
+      "diffuseSHA256": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9892157952313302,
+      "heldOutRegions": {
+        "coverage": 0.9772262989958588,
+        "iou": 0.9772262989958588,
+        "precision": 0.9891612629159013,
+        "recall": 0.987803660773329,
+        "falseGlass": 1735,
+        "missedGlass": 1955
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/riften/riftenwindows02.dds",
+      "diffuseSHA256": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9892157952313302,
+      "heldOutRegions": {
+        "coverage": 0.9772262989958588,
+        "iou": 0.9772262989958588,
+        "precision": 0.9891612629159013,
+        "recall": 0.987803660773329,
+        "falseGlass": 1735,
+        "missedGlass": 1955
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+      "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9529900321536511,
+      "heldOutRegions": {
+        "coverage": 0.9285859070784659,
+        "iou": 0.9285859070784659,
+        "precision": 0.9687583474312171,
+        "recall": 0.9572518916065459,
+        "falseGlass": 2807,
+        "missedGlass": 3887
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+      "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9507656618520495,
+      "heldOutRegions": {
+        "coverage": 0.9259271157944335,
+        "iou": 0.9259271157944335,
+        "precision": 0.972412474554922,
+        "recall": 0.9509062115080064,
+        "falseGlass": 2453,
+        "missedGlass": 4464
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+      "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+      "kind": "shipped",
+      "materialIndex": 2,
+      "coverage": 0.9538918952594346,
+      "heldOutRegions": {
+        "coverage": 0.9314906029297063,
+        "iou": 0.9314906029297063,
+        "precision": 0.9703381341406406,
+        "recall": 0.9587915713531585,
+        "falseGlass": 2665,
+        "missedGlass": 3747
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow03.dds",
+      "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9399220520758472,
+      "heldOutRegions": {
+        "coverage": 0.9197689185487686,
+        "iou": 0.9197689185487686,
+        "precision": 0.9497325928211457,
+        "recall": 0.9668359334101141,
+        "falseGlass": 1955,
+        "missedGlass": 1267
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow03.dds",
+      "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9399220520758472,
+      "heldOutRegions": {
+        "coverage": 0.9197689185487686,
+        "iou": 0.9197689185487686,
+        "precision": 0.9497325928211457,
+        "recall": 0.9668359334101141,
+        "falseGlass": 1955,
+        "missedGlass": 1267
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow03.dds",
+      "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+      "kind": "shipped",
+      "materialIndex": 2,
+      "coverage": 0.9399905090555589,
+      "heldOutRegions": {
+        "coverage": 0.9199193468087224,
+        "iou": 0.9199193468087224,
+        "precision": 0.9494386352542199,
+        "recall": 0.9673070882630092,
+        "falseGlass": 1968,
+        "missedGlass": 1249
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/highhrothgar/hhwin01.dds",
+      "diffuseSHA256": "86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.989247311827957,
+      "heldOutRegions": {
+        "coverage": 0.9565764631843927,
+        "iou": 0.9565764631843927,
+        "precision": 0.975609756097561,
+        "recall": 0.9800128949065119,
+        "falseGlass": 304,
+        "missedGlass": 248
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/highhrothgar/hhwin02.dds",
+      "diffuseSHA256": "aabdeaa9ed9220ad39960ca49dcdfbe8a60ae8cf6b79feed1d226f2d517b68a4",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9692226054656408,
+      "heldOutRegions": {
+        "coverage": 1.0,
+        "iou": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "falseGlass": 0,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/whiterun/wrwindows01.dds",
+      "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.951990078332511,
+      "heldOutRegions": {
+        "coverage": 0.9449454525519434,
+        "iou": 0.9449454525519434,
+        "precision": 0.9599972152603732,
+        "recall": 0.9836783609878587,
+        "falseGlass": 2873,
+        "missedGlass": 1144
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/whiterun/wrwindows01.dds",
+      "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.951990078332511,
+      "heldOutRegions": {
+        "coverage": 0.9449454525519434,
+        "iou": 0.9449454525519434,
+        "precision": 0.9599972152603732,
+        "recall": 0.9836783609878587,
+        "falseGlass": 2873,
+        "missedGlass": 1144
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/whiterun/wrwindows01.dds",
+      "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+      "kind": "shipped",
+      "materialIndex": 2,
+      "coverage": 0.951990078332511,
+      "heldOutRegions": {
+        "coverage": 0.9449454525519434,
+        "iou": 0.9449454525519434,
+        "precision": 0.9599972152603732,
+        "recall": 0.9836783609878587,
+        "falseGlass": 2873,
+        "missedGlass": 1144
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/whiterun/wrwindows01_em.dds",
+      "diffuseSHA256": "ca8396ab70b4c53b5c5989157de7ab65d8ee68a106baabf9bb8478a517c3cce6",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9358332705724477,
+      "heldOutRegions": {
+        "coverage": 0.9349118025588614,
+        "iou": 0.9349118025588614,
+        "precision": 0.9524149233587198,
+        "recall": 0.9807218869123253,
+        "falseGlass": 2468,
+        "missedGlass": 971
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/winterhold/winterholdwindow01.dds",
+      "diffuseSHA256": "23eb10f2d7961c409785f7182b45d9fa1351cb4a8667b3a5509c22a9877ff582",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.987727218958243,
+      "heldOutRegions": {
+        "coverage": 0.9896781745266392,
+        "iou": 0.9896781745266392,
+        "precision": 0.9952580960151955,
+        "recall": 0.994366931280571,
+        "falseGlass": 709,
+        "missedGlass": 843
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/winterhold/winterholdwindow02.dds",
+      "diffuseSHA256": "a9f6a388eaef4d754ac39e3e38479f4bc810f8ca99f846f1d5ea2d73cecfe48f",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9858491805001051,
+      "heldOutRegions": {
+        "coverage": 0.9830552413273002,
+        "iou": 0.9830552413273002,
+        "precision": 0.9917263022752669,
+        "recall": 0.9911842980705257,
+        "falseGlass": 1044,
+        "missedGlass": 1113
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/winterhold/winterholdwindow02_em.dds",
+      "diffuseSHA256": "2d723f3090491d96ada070f2e7f0d32b3beaff738ee8a157f124bd06c187e9bb",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9821633619171642,
+      "heldOutRegions": {
+        "coverage": 0.980628744201769,
+        "iou": 0.980628744201769,
+        "precision": 0.9905342729505943,
+        "recall": 0.9899052132701421,
+        "falseGlass": 998,
+        "missedGlass": 1065
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow01.dds",
+      "diffuseSHA256": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9744217560470622,
+      "heldOutRegions": {
+        "coverage": 0.9328244946439962,
+        "iou": 0.9328244946439962,
+        "precision": 0.9587421440520866,
+        "recall": 0.9718364727989367,
+        "falseGlass": 1825,
+        "missedGlass": 1229
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow01.dds",
+      "diffuseSHA256": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9753239423507712,
+      "heldOutRegions": {
+        "coverage": 0.9379964355651389,
+        "iou": 0.9379964355651389,
+        "precision": 0.959250258764232,
+        "recall": 0.9769237820248408,
+        "falseGlass": 1811,
+        "missedGlass": 1007
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow02.dds",
+      "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9128732878562101,
+      "heldOutRegions": {
+        "coverage": 0.8612597684677221,
+        "iou": 0.8612597684677221,
+        "precision": 0.9308792565163726,
+        "recall": 0.9201014281271679,
+        "falseGlass": 2856,
+        "missedGlass": 3340
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow02.dds",
+      "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9770503656232027,
+      "heldOutRegions": {
+        "coverage": 0.9812921572774919,
+        "iou": 0.9812921572774919,
+        "precision": 0.9824466458034307,
+        "recall": 0.9988039135947181,
+        "falseGlass": 746,
+        "missedGlass": 50
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow02.dds",
+      "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+      "kind": "shipped",
+      "materialIndex": 2,
+      "coverage": 0.9764284893550664,
+      "heldOutRegions": {
+        "coverage": 0.9805068226120858,
+        "iou": 0.9805068226120858,
+        "precision": 0.9817519106407995,
+        "recall": 0.9987082266822955,
+        "falseGlass": 776,
+        "missedGlass": 54
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/solitude/swindow04.dds",
+      "diffuseSHA256": "fe73f8a16f69cf896c27a3ac93c58312a72e37feb4635a1965a0c7678d80efe3",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9239439192583458,
+      "heldOutRegions": {
+        "coverage": 0.8783498946100572,
+        "iou": 0.8783498946100572,
+        "precision": 0.9274646543866715,
+        "recall": 0.9431379734011597,
+        "falseGlass": 3422,
+        "missedGlass": 2638
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/dungeons/ships/shipwindow01.dds",
+      "diffuseSHA256": "2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9213271570067413,
+      "heldOutRegions": {
+        "coverage": 0.8885668826002955,
+        "iou": 0.8885668826002955,
+        "precision": 0.9618034198548407,
+        "recall": 0.9210696825116333,
+        "falseGlass": 621,
+        "missedGlass": 1340
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindow03.dds",
+      "diffuseSHA256": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.978761967490767,
+      "heldOutRegions": {
+        "coverage": 0.9591475253482906,
+        "iou": 0.9591475253482906,
+        "precision": 0.9750340497241395,
+        "recall": 0.9832964730531952,
+        "falseGlass": 4326,
+        "missedGlass": 2870
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindow03.dds",
+      "diffuseSHA256": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+      "kind": "shipped",
+      "materialIndex": 1,
+      "coverage": 0.9788769263892533,
+      "heldOutRegions": {
+        "coverage": 0.95923304974045,
+        "iou": 0.95923304974045,
+        "precision": 0.9754317066127635,
+        "recall": 0.9829821906646491,
+        "falseGlass": 4254,
+        "missedGlass": 2924
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindow1.dds",
+      "diffuseSHA256": "e188269187b0495291603b04c8dfffd7d7c39a08afb45fa73db75e5551b26ca7",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9906052979142266,
+      "heldOutRegions": {
+        "coverage": 0.9816786448234625,
+        "iou": 0.9816786448234625,
+        "precision": 0.9989602901735607,
+        "recall": 0.9826826745388826,
+        "falseGlass": 88,
+        "missedGlass": 1490
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/dlc02/architecture/thirsk/meadhall/dlc2thirskwindow01.dds",
+      "diffuseSHA256": "dc3a68bf291c4b4a5d2005f97a3abb5ea8efcb0d105ecd0ba5b52fbd421671a5",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9413415821733402,
+      "heldOutRegions": {
+        "coverage": 0.8897754602054349,
+        "iou": 0.8897754602054349,
+        "precision": 0.9248218666043686,
+        "recall": 0.9591500496692753,
+        "falseGlass": 3218,
+        "missedGlass": 1686
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/clutter/dbwindow01.dds",
+      "diffuseSHA256": "8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 1.0,
+      "heldOutRegions": {
+        "coverage": 1.0,
+        "iou": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "falseGlass": 0,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/markarth/mrkinnwindows01.dds",
+      "diffuseSHA256": "5bf21e94c2a1670dfb188517b90ee270d24109fa4b1daa7b472a6716ef531418",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9999809265136719,
+      "heldOutRegions": {
+        "coverage": 0.9999718299278846,
+        "iou": 0.0,
+        "precision": 0.0,
+        "recall": 1.0,
+        "falseGlass": 6,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/riften/riftenwindowinner01.dds",
+      "diffuseSHA256": "12c8a92afb045753ac80723b3f32f65a3365f31abd0315cb10aad6905beed710",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 1.0,
+      "heldOutRegions": {
+        "coverage": 1.0,
+        "iou": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "falseGlass": 0,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/whwindowinner02.dds",
+      "diffuseSHA256": "f9fb9cfd4bf546495f42f8b93bf9d34ab261278ee312c94cdf5d90cd46c53c29",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 0.9995288848876953,
+      "heldOutRegions": {
+        "coverage": 0.9987370417668269,
+        "iou": 0.0,
+        "precision": 0.0,
+        "recall": 1.0,
+        "falseGlass": 269,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/whiterun/wrlodwindows01.dds",
+      "diffuseSHA256": "bcee214de4d12a8e887211dc124061d56336c7d489d0d0cdaefdd1b2eec4bdfb",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 1.0,
+      "heldOutRegions": {
+        "coverage": 1.0,
+        "iou": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "falseGlass": 0,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/architecture/windhelm/window.dds",
+      "diffuseSHA256": "9ba9d6c577ba74d85fc9d169408046063f4904e1514798619932e6f5da3ef441",
+      "kind": "shipped",
+      "materialIndex": 0,
+      "coverage": 1.0,
+      "heldOutRegions": {
+        "coverage": 1.0,
+        "iou": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "falseGlass": 0,
+        "missedGlass": 0
+      },
+      "heldOutTexture": false
+    },
+    {
+      "texture": "textures/bscyrodiil/architecture/bruma/exteriors/glasswindow11.dds",
+      "diffuseSHA256": "79ab4962b6c4effb99c6f4090d96bc5858891492bba4752329ee871e7fb57e99",
+      "kind": "fixture",
+      "materialIndex": 0,
+      "coverage": 0.7894534291570082,
+      "heldOutRegions": null,
+      "heldOutTexture": true
+    },
+    {
+      "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/cathedralwindow01.dds",
+      "diffuseSHA256": "221e9ea421c2f82164e617203b4c66a1982aa2c6bf407389cdf7e3155ed711f5",
+      "kind": "fixture",
+      "materialIndex": 0,
+      "coverage": 0.898282386779219,
+      "heldOutRegions": null,
+      "heldOutTexture": true
+    },
+    {
+      "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/akatoshexteriorround.dds",
+      "diffuseSHA256": "9ae118e9d2e6d2721f5b74fd0a79c1fa333d643db5ee05f9c16dfc0def9fbb2b",
+      "kind": "fixture",
+      "materialIndex": 0,
+      "coverage": 0.7482522452671706,
+      "heldOutRegions": null,
+      "heldOutTexture": true
+    },
+    {
+      "texture": "textures/bscyrodiil/architecture/bruma/exteriors/brumabigwindow01.dds",
+      "diffuseSHA256": "66397390060b6ddd12aaabefd7992f39058a0b057dbc1b28263daac7c42849ef",
+      "kind": "fixture",
+      "materialIndex": 0,
+      "coverage": 0.818576106149178,
+      "heldOutRegions": null,
+      "heldOutTexture": true
+    }
+  ],
+  "nativeFeatureEquivalence": {
+    "materialVariants": 39,
+    "logicalFeatures": 131,
+    "differentValues": 0
+  },
+  "nativeValidation": {
+    "passed": true,
+    "vanillaTextures": 24,
+    "materialVariants": 37,
+    "heldOutFixtures": 4,
+    "minimumVanillaCoverage": 0.9125223253590924,
+    "unavailableAlternateIdentities": [
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "diffuseSHA256": "d73030fa1cbba73c9286716514db5b132a85457bee11c7bc1ae631df7f1bc7fa",
+        "kind": "shipped"
+      }
+    ],
+    "results": [
+      {
+        "texture": "textures/architecture/farmhouse/farmwindowinterior01.dds",
+        "diffuseSHA256": "e0f4689f42a0aae22366fa16d68e749576b7c96fb54ac3f93d092ffc57fb2dab",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.972873656125225,
+        "precision": 0.9839398544046657,
+        "recall": 0.9885717001758638,
+        "boundaryLength": 19136,
+        "expectedBoundaryLength": 14324,
+        "coverage": 0.972873656125225,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindows02.dds",
+        "diffuseSHA256": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9862089732008431,
+        "precision": 0.9942336284427559,
+        "recall": 0.9918823717849494,
+        "boundaryLength": 14395,
+        "expectedBoundaryLength": 11418,
+        "coverage": 0.9862089732008431,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindows02.dds",
+        "diffuseSHA256": "658dd094f57297953bf6877de6a0cce8056402daef344aca2835b3f4ba5f66c5",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9862089732008431,
+        "precision": 0.9942336284427559,
+        "recall": 0.9918823717849494,
+        "boundaryLength": 14395,
+        "expectedBoundaryLength": 11418,
+        "coverage": 0.9862089732008431,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9527598220507049,
+        "precision": 0.9759113668306395,
+        "recall": 0.9757056664090494,
+        "boundaryLength": 54820,
+        "expectedBoundaryLength": 53910,
+        "coverage": 0.9527598220507049,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9527598220507049,
+        "precision": 0.9759113668306395,
+        "recall": 0.9757056664090494,
+        "boundaryLength": 54820,
+        "expectedBoundaryLength": 53910,
+        "coverage": 0.9527598220507049,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowmaps.dds",
+        "diffuseSHA256": "4a88b834537eaebaf36daa825302d5f134539ba97d2469f8e737cdcb6421f73a",
+        "kind": "shipped",
+        "materialIndex": 2,
+        "iou": 0.9535684075382904,
+        "precision": 0.977279578244195,
+        "recall": 0.9751875043912035,
+        "boundaryLength": 54682,
+        "expectedBoundaryLength": 53910,
+        "coverage": 0.9535684075382904,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9396098091437735,
+        "precision": 0.9620585210277508,
+        "recall": 0.9757680160780936,
+        "boundaryLength": 38572,
+        "expectedBoundaryLength": 37680,
+        "coverage": 0.9396098091437735,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9396098091437735,
+        "precision": 0.9620585210277508,
+        "recall": 0.9757680160780936,
+        "boundaryLength": 38572,
+        "expectedBoundaryLength": 37680,
+        "coverage": 0.9396098091437735,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow03.dds",
+        "diffuseSHA256": "6e80a67d38d6a43946bb9d6b5e225471f203676491013b4e46feb980d9a50545",
+        "kind": "shipped",
+        "materialIndex": 2,
+        "iou": 0.939454114871776,
+        "precision": 0.9619650599397065,
+        "recall": 0.9756962388745335,
+        "boundaryLength": 38594,
+        "expectedBoundaryLength": 37680,
+        "coverage": 0.939454114871776,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin01.dds",
+        "diffuseSHA256": "86c12d07fcbd0928cc5e24f73953bad6a2315ccc4d4b7f1c7d1a17c246646906",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.991648786504439,
+        "precision": 0.9956655787613359,
+        "recall": 0.9959482302540743,
+        "boundaryLength": 2262,
+        "expectedBoundaryLength": 1996,
+        "coverage": 0.991648786504439,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/highhrothgar/hhwin02.dds",
+        "diffuseSHA256": "aabdeaa9ed9220ad39960ca49dcdfbe8a60ae8cf6b79feed1d226f2d517b68a4",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9689075747628958,
+        "precision": 0.9819234471434234,
+        "recall": 0.9865037829228056,
+        "boundaryLength": 9460,
+        "expectedBoundaryLength": 9388,
+        "coverage": 0.9689075747628958,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9157793796706567,
+        "precision": 0.9438945919048982,
+        "recall": 0.9684988704634946,
+        "boundaryLength": 44988,
+        "expectedBoundaryLength": 42908,
+        "coverage": 0.9157793796706567,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9157793796706567,
+        "precision": 0.9438945919048982,
+        "recall": 0.9684988704634946,
+        "boundaryLength": 44988,
+        "expectedBoundaryLength": 42908,
+        "coverage": 0.9157793796706567,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01.dds",
+        "diffuseSHA256": "19f39cacd3ce680efdcf4dd9d091eacebd14540d8cd5fcf9d3c8b27d5162c481",
+        "kind": "shipped",
+        "materialIndex": 2,
+        "iou": 0.9157793796706567,
+        "precision": 0.9438945919048982,
+        "recall": 0.9684988704634946,
+        "boundaryLength": 44988,
+        "expectedBoundaryLength": 42908,
+        "coverage": 0.9157793796706567,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrwindows01_em.dds",
+        "diffuseSHA256": "ca8396ab70b4c53b5c5989157de7ab65d8ee68a106baabf9bb8478a517c3cce6",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9343339972485165,
+        "precision": 0.9520020363829097,
+        "recall": 0.9805237016100359,
+        "boundaryLength": 45508,
+        "expectedBoundaryLength": 43600,
+        "coverage": 0.9343339972485165,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow01.dds",
+        "diffuseSHA256": "23eb10f2d7961c409785f7182b45d9fa1351cb4a8667b3a5509c22a9877ff582",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9632264121320478,
+        "precision": 0.9695779290415072,
+        "recall": 0.993245040333172,
+        "boundaryLength": 33985,
+        "expectedBoundaryLength": 34006,
+        "coverage": 0.9632264121320478,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02.dds",
+        "diffuseSHA256": "a9f6a388eaef4d754ac39e3e38479f4bc810f8ca99f846f1d5ea2d73cecfe48f",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9701087663604903,
+        "precision": 0.9836810617204145,
+        "recall": 0.9859768595041323,
+        "boundaryLength": 33398,
+        "expectedBoundaryLength": 33878,
+        "coverage": 0.9701087663604903,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/winterhold/winterholdwindow02_em.dds",
+        "diffuseSHA256": "2d723f3090491d96ada070f2e7f0d32b3beaff738ee8a157f124bd06c187e9bb",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9818958429553636,
+        "precision": 0.9907817194456472,
+        "recall": 0.9909487603305785,
+        "boundaryLength": 34568,
+        "expectedBoundaryLength": 33878,
+        "coverage": 0.9818958429553636,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow01.dds",
+        "diffuseSHA256": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9770498874937334,
+        "precision": 0.9867537192612696,
+        "recall": 0.9900352046120404,
+        "boundaryLength": 33857,
+        "expectedBoundaryLength": 31896,
+        "coverage": 0.9770498874937334,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow01.dds",
+        "diffuseSHA256": "1c9633c249e7994774dfb2eaa3a1d02f11eeabf0177b608e3d74c7725104e253",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9774065165099497,
+        "precision": 0.9870939816082612,
+        "recall": 0.9900588318684435,
+        "boundaryLength": 33847,
+        "expectedBoundaryLength": 31896,
+        "coverage": 0.9774065165099497,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9181510326303479,
+        "precision": 0.9609782999801596,
+        "recall": 0.9537077826725404,
+        "boundaryLength": 33067,
+        "expectedBoundaryLength": 29420,
+        "coverage": 0.9181510326303479,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9781218001692309,
+        "precision": 0.9864295462016343,
+        "recall": 0.9914630890401815,
+        "boundaryLength": 30971,
+        "expectedBoundaryLength": 29420,
+        "coverage": 0.9781218001692309,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow02.dds",
+        "diffuseSHA256": "7e0103b1540efd83ffdfd4a46599d82d7cd7a051014d6da31007ce2781163940",
+        "kind": "shipped",
+        "materialIndex": 2,
+        "iou": 0.9777561399238143,
+        "precision": 0.9855629903244846,
+        "recall": 0.9919636897610465,
+        "boundaryLength": 30946,
+        "expectedBoundaryLength": 29420,
+        "coverage": 0.9777561399238143,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/solitude/swindow04.dds",
+        "diffuseSHA256": "fe73f8a16f69cf896c27a3ac93c58312a72e37feb4635a1965a0c7678d80efe3",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.924785621184057,
+        "precision": 0.9543382228011553,
+        "recall": 0.9675997703129486,
+        "boundaryLength": 39830,
+        "expectedBoundaryLength": 37680,
+        "coverage": 0.924785621184057,
+        "passed": true
+      },
+      {
+        "texture": "textures/dungeons/ships/shipwindow01.dds",
+        "diffuseSHA256": "2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9125223253590924,
+        "precision": 0.9632368560807223,
+        "recall": 0.9454500436556029,
+        "boundaryLength": 15377,
+        "expectedBoundaryLength": 15627,
+        "coverage": 0.9125223253590924,
+        "passed": true
+      },
+      {
+        "texture": "textures/dungeons/ships/shipwindow01.dds",
+        "diffuseSHA256": "2793cd5d639dbac442f990f03334252efc4d848228566b46391954c02cd6b072",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9148110470592667,
+        "precision": 0.961888915299897,
+        "recall": 0.9492161538762266,
+        "boundaryLength": 15403,
+        "expectedBoundaryLength": 15627,
+        "coverage": 0.9148110470592667,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "diffuseSHA256": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9764665077769263,
+        "precision": 0.9856179435078498,
+        "recall": 0.9905808178664911,
+        "boundaryLength": 22964,
+        "expectedBoundaryLength": 20976,
+        "coverage": 0.9764665077769263,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "diffuseSHA256": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "kind": "shipped",
+        "materialIndex": 1,
+        "iou": 0.9780431936017845,
+        "precision": 0.9896137011055307,
+        "recall": 0.9881867955523963,
+        "boundaryLength": 22304,
+        "expectedBoundaryLength": 20976,
+        "coverage": 0.9780431936017845,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow03.dds",
+        "diffuseSHA256": "231a9e96c6e6ea5f38564d0f52cbec1a0006c9a19035ffffed91b4222e7af210",
+        "kind": "shipped",
+        "materialIndex": 2,
+        "iou": 0.97807989945491,
+        "precision": 0.9898695523237742,
+        "recall": 0.9879692652229627,
+        "boundaryLength": 22331,
+        "expectedBoundaryLength": 20976,
+        "coverage": 0.97807989945491,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindow1.dds",
+        "diffuseSHA256": "e188269187b0495291603b04c8dfffd7d7c39a08afb45fa73db75e5551b26ca7",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9904636707806623,
+        "precision": 0.9968106073431272,
+        "recall": 0.993612513307264,
+        "boundaryLength": 20934,
+        "expectedBoundaryLength": 19934,
+        "coverage": 0.9904636707806623,
+        "passed": true
+      },
+      {
+        "texture": "textures/dlc02/architecture/thirsk/meadhall/dlc2thirskwindow01.dds",
+        "diffuseSHA256": "dc3a68bf291c4b4a5d2005f97a3abb5ea8efcb0d105ecd0ba5b52fbd421671a5",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0.9405857740585774,
+        "precision": 0.9618000198160709,
+        "recall": 0.9770872222832253,
+        "boundaryLength": 17528,
+        "expectedBoundaryLength": 16774,
+        "coverage": 0.9405857740585774,
+        "passed": true
+      },
+      {
+        "texture": "textures/clutter/dbwindow01.dds",
+        "diffuseSHA256": "8101a1efe9eef658e9bb15d2de432336223deb6dae5ff8d483415ca14d3a371e",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 1,
+        "precision": 1,
+        "recall": 1,
+        "boundaryLength": 0,
+        "expectedBoundaryLength": 0,
+        "coverage": 1,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/markarth/mrkinnwindows01.dds",
+        "diffuseSHA256": "5bf21e94c2a1670dfb188517b90ee270d24109fa4b1daa7b472a6716ef531418",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 1,
+        "precision": 1,
+        "recall": 1,
+        "boundaryLength": 0,
+        "expectedBoundaryLength": 0,
+        "coverage": 1,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/riften/riftenwindowinner01.dds",
+        "diffuseSHA256": "12c8a92afb045753ac80723b3f32f65a3365f31abd0315cb10aad6905beed710",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 1,
+        "precision": 1,
+        "recall": 1,
+        "boundaryLength": 0,
+        "expectedBoundaryLength": 0,
+        "coverage": 1,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/whwindowinner02.dds",
+        "diffuseSHA256": "f9fb9cfd4bf546495f42f8b93bf9d34ab261278ee312c94cdf5d90cd46c53c29",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 0,
+        "precision": 0,
+        "recall": 1,
+        "boundaryLength": 56,
+        "expectedBoundaryLength": 0,
+        "coverage": 0.9999313354492188,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/whiterun/wrlodwindows01.dds",
+        "diffuseSHA256": "bcee214de4d12a8e887211dc124061d56336c7d489d0d0cdaefdd1b2eec4bdfb",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 1,
+        "precision": 1,
+        "recall": 1,
+        "boundaryLength": 0,
+        "expectedBoundaryLength": 0,
+        "coverage": 1,
+        "passed": true
+      },
+      {
+        "texture": "textures/architecture/windhelm/window.dds",
+        "diffuseSHA256": "9ba9d6c577ba74d85fc9d169408046063f4904e1514798619932e6f5da3ef441",
+        "kind": "shipped",
+        "materialIndex": 0,
+        "iou": 1,
+        "precision": 1,
+        "recall": 1,
+        "boundaryLength": 0,
+        "expectedBoundaryLength": 0,
+        "coverage": 1,
+        "passed": true
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/bruma/exteriors/glasswindow11.dds",
+        "diffuseSHA256": "79ab4962b6c4effb99c6f4090d96bc5858891492bba4752329ee871e7fb57e99",
+        "kind": "fixture",
+        "materialIndex": 0,
+        "iou": 0.9574520134368344,
+        "precision": 1,
+        "recall": 0.9574520134368344,
+        "boundaryLength": 6410,
+        "expectedBoundaryLength": 6556,
+        "passed": true
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/cathedralwindow01.dds",
+        "diffuseSHA256": "221e9ea421c2f82164e617203b4c66a1982aa2c6bf407389cdf7e3155ed711f5",
+        "kind": "fixture",
+        "materialIndex": 0,
+        "iou": 0.9465528981781293,
+        "precision": 0.9770978130670855,
+        "recall": 0.9680298454432403,
+        "boundaryLength": 31006,
+        "expectedBoundaryLength": 26678,
+        "passed": true
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/cathedralofjulianos/windows/akatoshexteriorround.dds",
+        "diffuseSHA256": "9ae118e9d2e6d2721f5b74fd0a79c1fa333d643db5ee05f9c16dfc0def9fbb2b",
+        "kind": "fixture",
+        "materialIndex": 0,
+        "iou": 0.935329243465176,
+        "precision": 0.9822455166890713,
+        "recall": 0.9514142841312057,
+        "boundaryLength": 15844,
+        "expectedBoundaryLength": 16266,
+        "passed": true
+      },
+      {
+        "texture": "textures/bscyrodiil/architecture/bruma/exteriors/brumabigwindow01.dds",
+        "diffuseSHA256": "66397390060b6ddd12aaabefd7992f39058a0b057dbc1b28263daac7c42849ef",
+        "kind": "fixture",
+        "materialIndex": 0,
+        "iou": 0.8709095744680851,
+        "precision": 0.9040766856429766,
+        "recall": 0.9595787326816232,
+        "boundaryLength": 7214,
+        "expectedBoundaryLength": 6062,
+        "passed": true
+      }
+    ]
+  }
+}

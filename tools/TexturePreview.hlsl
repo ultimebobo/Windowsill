@@ -13,3 +13,15 @@ void Main(uint3 p : SV_DispatchThreadID)
         Target[p.xy] = float4(Source.Load(int3(p.xy, 0)).rgb, 1);
     }
 }
+
+// Preserve all authored channels for offline material-evidence inspection.
+[numthreads(8, 8, 1)]
+void Channels(uint3 p : SV_DispatchThreadID)
+{
+    uint width, height;
+    Target.GetDimensions(width, height);
+    if (p.x < width && p.y < height)
+    {
+        Target[p.xy] = Source.Load(int3(p.xy, 0));
+    }
+}

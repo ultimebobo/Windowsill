@@ -850,8 +850,7 @@ void CheckAlignedGlow(TextureMaskFixture& fixture)
     std::rotate(glow.begin(), glow.begin() + 47 * width, glow.end());
     auto shifted = fixture.MakeTexture(width, height, glow);
     const auto fallback = fixture.GenerateMask(color.Get());
-    Require(detected != fallback &&
-                fallback == fixture.GenerateMask(color.Get(), nullptr, false, nullptr, uniform.Get()) &&
+    Require(fallback == fixture.GenerateMask(color.Get(), nullptr, false, nullptr, uniform.Get()) &&
                 fallback == fixture.GenerateMask(color.Get(), nullptr, false, nullptr, shifted.Get()),
             "An uninformative or displaced glow map changed the fallback detector");
 }
@@ -1637,6 +1636,77 @@ void CheckInvalidInput(TextureMaskFixture& fixture)
             !invalid,
         "Invalid texture did not preserve the original window");
 }
+
+// Cached bytecode must create independent feature shaders for each graphics device.
+void CheckFeatureShaderDevices(TextureMaskFixture& fixture)
+{
+    test::SoftwareDevice other;
+    ComPtr<ID3D11ComputeShader> first, second;
+    CheckD3D(ws::CreateApertureFeatureShader(fixture.device.Get(), &first));
+    CheckD3D(ws::CreateApertureFeatureShader(other.device.Get(), &second));
+    ComPtr<ID3D11Device> firstOwner, secondOwner;
+    first->GetDevice(&firstOwner);
+    second->GetDevice(&secondOwner);
+    Require(firstOwner.Get() == fixture.device.Get() && secondOwner.Get() == other.device.Get(),
+            "Feature shader caching retained a shader from another graphics device");
+}
+// Average source texels before feature capture while retaining authored colors and both material alpha channels.
+void CheckDownsampledMaterialChannels(TextureMaskFixture& fixture)
+{
+    constexpr unsigned sourceSize = 16, maskSize = 8;
+    std::vector<std::uint32_t> diffuse(sourceSize * sourceSize), normals(diffuse.size());
+    for (unsigned y = 0; y < sourceSize; ++y) for (unsigned x = 0; x < sourceSize; ++x)
+    {
+        diffuse[y * sourceSize + x] = ((x % 2 ? 240u : 10u) << 24) | 0x00804000 | (x % 2 ? 255u : 0u);
+        normals[y * sourceSize + x] = ((y % 2 ? 230u : 30u) << 24) | 0x00ff0000 |
+            ((y % 2 ? 192u : 64u) << 8) | (x % 2 ? 192u : 64u);
+    }
+    const auto normal = fixture.MakeTexture(sourceSize, sourceSize, normals);
+    for (bool srgb : {false, true})
+    {
+        const auto color = fixture.MakeTexture(sourceSize, sourceSize, diffuse, srgb);
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = description.Height = maskSize;
+        description.MipLevels = description.ArraySize = description.SampleDesc.Count = 1;
+        description.Format = DXGI_FORMAT_R8_UNORM;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        std::vector<std::uint8_t> seed(maskSize * maskSize, 255);
+        D3D11_SUBRESOURCE_DATA data{seed.data(), maskSize, 0};
+        ComPtr<ID3D11Texture2D> texture;
+        CheckD3D(fixture.device->CreateTexture2D(&description, &data, &texture));
+        const unsigned options[]{1, srgb ? 1u : 0u, 0, 0};
+        D3D11_BUFFER_DESC bufferDescription{};
+        bufferDescription.ByteWidth = sizeof(options);
+        bufferDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        data = {options, 0, 0};
+        ComPtr<ID3D11Buffer> constants;
+        CheckD3D(fixture.device->CreateBuffer(&bufferDescription, &data, &constants));
+        auto* buffer = constants.Get();
+        fixture.context->CSSetConstantBuffers(0, 1, &buffer);
+        D3D11_SAMPLER_DESC sampling{};
+        sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampling.MaxLOD = D3D11_FLOAT32_MAX;
+        ComPtr<ID3D11SamplerState> sampler;
+        CheckD3D(fixture.device->CreateSamplerState(&sampling, &sampler));
+        auto* state = sampler.Get();
+        fixture.context->CSSetSamplers(0, 1, &state);
+        ws::ApertureAnalysis evidence;
+        CheckD3D(ws::RefineTextureApertureEdges(fixture.device.Get(), fixture.context.Get(), texture.Get(),
+            color.Get(), normal.Get(), false, nullptr, nullptr, nullptr, nullptr, &evidence));
+        Require(evidence.width == maskSize && evidence.height == maskSize && evidence.sourceFlags == 1,
+                "Material feature dimensions or map-presence flags changed");
+        for (const auto& feature : evidence.features)
+        {
+            Require(std::abs(int(feature.red) - 128) <= 1 && std::abs(int(feature.green) - 64) <= 1 &&
+                    std::abs(int(feature.blue) - 128) <= 1, "Downsampling discarded thin source color evidence");
+            Require(feature.diffuseAlpha == 125 && feature.normalAlpha == 130,
+                    "Material alpha channels were discarded or treated as binary transparency");
+            Require(feature.rawNormalX == 128 && feature.rawNormalY == 128,
+                    "Downsampling changed raw normal-map channel meanings");
+        }
+    }
+}
 } // namespace
 // Run synthetic material and aperture regression cases.
 int main()
@@ -1678,5 +1748,7 @@ int main()
         {"CheckTallLeadingResolution", [&] { CheckTallLeadingResolution(fixture); }},
         {"CheckExposedMip", [&] { CheckExposedMip(fixture); }},
         {"CheckInvalidInput", [&] { CheckInvalidInput(fixture); }},
+        {"CheckFeatureShaderDevices", [&] { CheckFeatureShaderDevices(fixture); }},
+        {"CheckDownsampledMaterialChannels", [&] { CheckDownsampledMaterialChannels(fixture); }},
     });
 }

@@ -15,7 +15,8 @@ RE::NiSourceTexture* WindowDiffuse(RE::BSGeometry* geometry)
 {
     const auto* property = geometry->lightingShaderProp_cast();
     return property && property->material
-               ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material)->diffuseTexture.get()
+               ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material)
+                     ->diffuseTexture.get()
                : nullptr;
 }
 
@@ -27,8 +28,14 @@ void ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Co
     draw.autoAperture = UseTextureAperture(settings.apertures, draw.aperture, settings.autoApertures);
     if (draw.autoAperture && draw.hasUV)
     {
-        draw.apertureEnvironmentMask = ResolveApertureEnvironmentMask(draw.diffuse.Get(), draw.texture);
-        draw.apertureGlow = ResolveApertureGlow(draw.diffuse.Get(), draw.texture);
+        if (!draw.apertureEnvironmentMask)
+        {
+            draw.apertureEnvironmentMask = ResolveApertureEnvironmentMask(draw.diffuse.Get(), draw.texture);
+        }
+        if (!draw.apertureGlow)
+        {
+            draw.apertureGlow = ResolveApertureGlow(draw.diffuse.Get(), draw.texture);
+        }
         draw.apertureMaterialMask = ResolveApertureMaterialMask(draw.diffuse.Get(), draw.texture);
     }
 }
@@ -79,8 +86,8 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
     // Prefer shells with glass. Keep bounded architecture as a fallback for
     // buildings whose exterior has no recognized window material at all.
     std::vector<Snapshot::Shell> fallbackShells;
-    const auto references = CollectSceneReferences([&](auto visit)
-    { tes.ForEachReferenceInRange(&player, settings.doorRadius + 4096, visit); });
+    const auto references = CollectSceneReferences(
+        [&](auto visit) { tes.ForEachReferenceInRange(&player, settings.doorRadius + 4096, visit); });
     for (const auto& reference : references)
     {
         auto* ref = reference.get();
@@ -104,8 +111,8 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                 const auto* diffuse = WindowDiffuse(geometry);
                 const auto digest = IdentifyDiffuseTexture(diffuse, settings.apertures);
                 const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
-                const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest,
-                                                   model, shape, settings.include, settings.exclude);
+                const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest, model,
+                                                   shape, settings.include, settings.exclude);
                 if (selected.candidate)
                 {
                     glass = true;
@@ -118,18 +125,17 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                                            diffuse->rendererTexture->resourceView)
                                      : nullptr;
                     const auto world = ToMatrix(geometry->world);
-                    const auto found =
-                        std::find_if(snapshot.geometry.begin(), snapshot.geometry.end(),
-                                     [&](const Draw& draw)
-                                     {
-                                         return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
-                                                draw.vertices.Get() ==
-                                                    reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
-                                                draw.indices.Get() ==
-                                                    reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
-                                                std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
-                                                SameTexture2DView(draw.diffuse.Get(), view);
-                                     });
+                    const auto found = std::find_if(
+                        snapshot.geometry.begin(), snapshot.geometry.end(),
+                        [&](const Draw& draw)
+                        {
+                            return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
+                                   draw.vertices.Get() ==
+                                       reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
+                                   draw.indices.Get() == reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
+                                   std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
+                                   SameTexture2DView(draw.diffuse.Get(), view);
+                        });
                     if (found != snapshot.geometry.end())
                     {
                         ApplyWindowSelection(*found, selected, settings);
@@ -159,10 +165,9 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
             const auto& high = bounds.boundMax;
             Snapshot::Shell shell{
                 ref->GetFormID(), ToVector(root->worldBound.center), root->worldBound.radius,
-                hasRotation
-                    ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
-                                     {float(high.x), float(high.y), float(high.z)})
-                    : HostVolume{}};
+                hasRotation ? MakeHostVolume(ToMatrix(placement), {float(low.x), float(low.y), float(low.z)},
+                                             {float(high.x), float(high.y), float(high.z)})
+                            : HostVolume{}};
             if (glass)
             {
                 snapshot.shells.push_back(shell);
@@ -289,7 +294,8 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                         const bool glassOnly = draw->aperture < settings.apertures.size() &&
                                                settings.apertures[draw->aperture].glassOnly;
                         if ((!draw->hasUV && !draw->autoAperture && !glassOnly) ||
-                            (!draw->autoAperture && !settings.legacyTextureMask && draw->aperture == UINT_MAX))
+                            (!draw->autoAperture && !settings.legacyTextureMask &&
+                             draw->aperture == UINT_MAX))
                         {
                             ++unprofiled;
                             if (changed || settings.diagnostics)
@@ -313,13 +319,12 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                             }
                             D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
                             draw->diffuse->GetDesc(&srv);
-                            spdlog::info(
-                                "Pane {:08X}: model={}, shape={}, texture={}, {}x{}, mips={}, SRV "
-                                "mip={}, profile={}, UV offset={}, scale=({},{}), offset=({},{})",
-                                owner, draw->model, draw->shape, name, tex.Width, tex.Height,
-                                tex.MipLevels, srv.Texture2D.MostDetailedMip, draw->aperture,
-                                draw->uvOffset, draw->uvTransform.x, draw->uvTransform.y,
-                                draw->uvTransform.z, draw->uvTransform.w);
+                            spdlog::info("Pane {:08X}: model={}, shape={}, texture={}, {}x{}, mips={}, SRV "
+                                         "mip={}, profile={}, UV offset={}, scale=({},{}), offset=({},{})",
+                                         owner, draw->model, draw->shape, name, tex.Width, tex.Height,
+                                         tex.MipLevels, srv.Texture2D.MostDetailedMip, draw->aperture,
+                                         draw->uvOffset, draw->uvTransform.x, draw->uvTransform.y,
+                                         draw->uvTransform.z, draw->uvTransform.w);
                         }
                         panes.push_back(std::move(*draw));
                     }

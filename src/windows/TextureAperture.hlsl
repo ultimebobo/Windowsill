@@ -1,5 +1,5 @@
 // Classify the loaded window material into glass and opaque regions.
-// Ignore alpha because Skyrim also uses it for specularity on opaque windows.
+// Keep alpha as material evidence because Skyrim also uses it for opaque-surface specularity.
 
 Texture2D<float4> Color : register(t0);
 Texture2D<float4> Normals : register(t1);
@@ -10,6 +10,10 @@ Texture2D<float4> Glow : register(t5);
 Texture2D<float4> MaterialMask : register(t6);
 RWTexture2D<float> Mask : register(u0);
 RWTexture2D<uint> AtlasDecision : register(u1);
+RWTexture2D<float4> ApertureFeatures : register(u2);
+RWTexture2D<float4> ApertureSurfaceFeatures : register(u3);
+RWTexture2D<float4> ApertureMaterialFeatures : register(u4);
+RWTexture2D<float4> ApertureChannelFeatures : register(u5);
 SamplerState PointClamp : register(s0);
 SamplerState LinearClamp : register(s1);
 cbuffer Options : register(b0)
@@ -926,6 +930,99 @@ bool OpaqueStroke(float2 uv, float2 texel, bool feathered = false)
         }
     }
     return false;
+}
+
+// Read authored values before averaging so sRGB views and ordinary views produce the same material evidence.
+float4 FeaturePoint(Texture2D<float4> source, float2 uv, bool authoredColor)
+{
+    float4 value = source.SampleLevel(PointClamp, uv, 0);
+    if (authoredColor)
+    {
+        value.rgb = Authored(value.rgb);
+    }
+    return value;
+}
+
+// Preserve subtexel frame detail when a larger source atlas is reduced to the bounded aperture resolution.
+float4 FeatureSample(Texture2D<float4> source, float2 uv, float2 texel, bool authoredColor = false)
+{
+    uint width, height;
+    source.GetDimensions(width, height);
+    if (any(float2(width, height) * texel > 1.01))
+    {
+        float2 step = texel * 0.25;
+        return (FeaturePoint(source, uv + float2(-step.x, -step.y), authoredColor) +
+                FeaturePoint(source, uv + float2(step.x, -step.y), authoredColor) +
+                FeaturePoint(source, uv + float2(-step.x, step.y), authoredColor) +
+                FeaturePoint(source, uv + float2(step.x, step.y), authoredColor)) * 0.25;
+    }
+    return FeaturePoint(source, uv, authoredColor);
+}
+
+// Capture bounded color, signed relief, fine normal variation, and independently validated material hints.
+[numthreads(8, 8, 1)]
+void CaptureApertureFeatures(uint3 id : SV_DispatchThreadID)
+{
+    uint width, height;
+    ApertureFeatures.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height)
+    {
+        return;
+    }
+    float2 texel = 1.0 / float2(width, height);
+    float2 uv = (float2(id.xy) + 0.5) * texel;
+    float2 normal = 0;
+    float normalSquare = 0;
+    if (HasNormal)
+    {
+        [unroll]
+        for (int y = -1; y <= 1; ++y)
+        {
+            [unroll]
+            for (int x = -1; x <= 1; ++x)
+            {
+                float2 sample = FeatureSample(Normals, uv + float2(x, y) * texel, texel).xy * 2 - 1;
+                normal += sample;
+                normalSquare += dot(sample, sample);
+            }
+        }
+    }
+    normal /= 9;
+    bool protectedStroke = CandidateMask.Load(int3(id.xy, 0)) < 0.5 && OpaqueStroke(uv, texel, false);
+    float packedRelief = (floor(saturate(length(normal)) * 127) + (protectedStroke ? 128 : 0)) / 255.0;
+    float roughness = sqrt(max(0, normalSquare / 9 - dot(normal, normal))) / sqrt(2.0);
+    uint atlas = AtlasEvidence.Load(int3(0, 0, 0)) & 0xff;
+    float hint = 0;
+    float3 sourceEnvironment = (CompanionFlags & EnvironmentInput) ? FeatureSample(EnvironmentMask, uv, texel).rgb : 0;
+    float3 sourceGlow = (CompanionFlags & GlowInput) ? FeatureSample(Glow, uv, texel).rgb : 0;
+    float environmentValue = max(sourceEnvironment.r, max(sourceEnvironment.g, sourceEnvironment.b));
+    float glowValue = max(sourceGlow.r, max(sourceGlow.g, sourceGlow.b));
+    if (atlas == ReflectionMask || atlas == BrightReflectionMask)
+    {
+        hint = environmentValue;
+    }
+    else if (atlas == AlignedGlow || atlas == TexturedGlow || atlas == ReliefGlow || atlas == NeutralGlow)
+    {
+        hint = glowValue;
+    }
+    else if (atlas == AlignedMaterialMask)
+    {
+        hint = MaterialAt(uv);
+    }
+    float colorMean=0, colorSquare=0;
+    [unroll] for(int cy=-1;cy<=1;++cy) [unroll] for(int cx=-1;cx<=1;++cx)
+    {
+        float value=Light(FeatureSample(Color, uv+float2(cx,cy)*texel, texel, true).rgb);
+        colorMean+=value/9; colorSquare+=value*value/9;
+    }
+    float colorVariation=sqrt(max(0,colorSquare-colorMean*colorMean));
+    ApertureMaterialFeatures[id.xy]=float4(glowValue, environmentValue,
+        (CompanionFlags&MaterialInput)?MaterialAt(uv):0,colorVariation);
+    float4 sourceNormal = HasNormal ? FeatureSample(Normals, uv, texel) : float4(0.5, 0.5, 1, 1);
+    ApertureChannelFeatures[id.xy] = float4(FeatureSample(Color, uv, texel).a,
+                                            sourceNormal.a, sourceNormal.xy);
+    ApertureFeatures[id.xy] = float4(FeatureSample(Color, uv, texel, true).rgb, packedRelief);
+    ApertureSurfaceFeatures[id.xy] = float4(normal * 0.5 + 0.5, roughness, hint);
 }
 
 // Read a binary mask texel without treating an out-of-bounds load as a frame.
