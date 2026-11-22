@@ -197,6 +197,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 The DLL and release debug symbols are written to `build/bin/Release`. Keep the matching PDB when investigating a crash. Tests cover plugin resource lifetime, environment interpolation, aperture parsing and rasterization, geometry selection, scheduling, portal mapping, and software-rendered Direct3D shader behavior.
 
+The build compiles and embeds all runtime shaders in the DLL. Entering an interior loads this optimized bytecode directly, avoiding first-use HLSL compilation stalls. Shader source changes automatically rebuild the bytecode; no extra shader files or runtime cache need to be installed.
+
 Build, validate, and package the installable ZIP in `dist` with [Build.ps1](Build.ps1). The installed dependency tree supplies the license notices for the archive.
 
 ```powershell

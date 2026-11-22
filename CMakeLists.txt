@@ -58,6 +58,32 @@ embed_hlsl(tools/TexturePreview.hlsl TexturePreviewSource.h texturePreviewSource
 add_library(WindowsillShaderSources INTERFACE)
 target_include_directories(WindowsillShaderSources INTERFACE "${generated_include_dir}")
 
+add_executable(WindowsillShaderCompiler tools/ShaderCompiler.cpp)
+target_compile_definitions(WindowsillShaderCompiler PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(WindowsillShaderCompiler PRIVATE d3dcompiler)
+
+# Compile every runtime entry point when its source or compiler changes, before any consumer builds.
+function(compile_hlsl source header shader_namespace)
+  set(output "${generated_include_dir}/${header}")
+  add_custom_command(OUTPUT "${output}"
+    COMMAND WindowsillShaderCompiler "${CMAKE_CURRENT_SOURCE_DIR}/${source}" "${output}"
+      "${shader_namespace}" ${ARGN}
+    DEPENDS WindowsillShaderCompiler "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+    VERBATIM
+  )
+  add_custom_target(${shader_namespace} DEPENDS "${output}")
+  add_dependencies(WindowsillShaderSources ${shader_namespace})
+endfunction()
+
+compile_hlsl(src/rendering/Windowsill.hlsl WindowsillShaderBytecode.h render_bytecode
+  VS vs_5_0 SkinnedVS vs_5_0 WaterPS ps_5_0 ScenePS ps_5_0 LODScenePS ps_5_0
+  CopySceneryDepthPS ps_5_0 GlassPS ps_5_0 SkyVS vs_5_0 SkyPS ps_5_0 EntryPS ps_5_0
+  ShadowPS ps_5_0 ParticleVS vs_5_0 ParticlePS ps_5_0)
+compile_hlsl(src/windows/TextureAperture.hlsl TextureApertureBytecode.h aperture_bytecode
+  MakeMask cs_5_0 ClassifyAtlas cs_5_0 ClassifyStainedGlass cs_5_0 CaptureApertureFeatures cs_5_0)
+compile_hlsl(src/windows/ApertureMaterialModel.hlsl ApertureMaterialModelBytecode.h material_bytecode
+  ClassifyMaterial cs_5_0)
+
 add_library(WindowsillFacadeRefinement STATIC
   src/windows/WindowFacadePlacement.h
   src/windows/WindowFacadeRefinement.cpp
@@ -200,6 +226,10 @@ target_compile_definitions(WindowsillTextureTool PRIVATE WIN32_LEAN_AND_MEAN NOM
 target_link_libraries(WindowsillTextureTool PRIVATE WindowsillShaderSources Microsoft::DirectXTK d3d11 d3dcompiler)
 set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(BUILD_TESTING)
+  find_program(NODE_EXECUTABLE node REQUIRED)
+  add_test(NAME runtime_shader_compilation_regression COMMAND "${NODE_EXECUTABLE}"
+    "${CMAKE_SOURCE_DIR}/tests/runtime-shaders.test.mjs" "$<TARGET_FILE:Windowsill>"
+    "$<TARGET_FILE:WindowsillShaderCompiler>")
   add_executable(WindowsillEdgeApertureTests tests/EdgeApertureTests.cpp)
   target_include_directories(WindowsillEdgeApertureTests PRIVATE src)
   add_test(NAME source_edge_apertures COMMAND WindowsillEdgeApertureTests)
@@ -243,6 +273,14 @@ if(BUILD_TESTING)
   target_include_directories(WindowsillAppearanceTests PRIVATE src)
   add_test(NAME appearance_environment_and_apertures COMMAND WindowsillAppearanceTests "${CMAKE_SOURCE_DIR}/config/Windowsill.apertures")
   if(COMMONLIB_SOURCE)
+    add_executable(WindowsillLoadingPerformanceTests tests/LoadingPerformanceTests.cpp src/rendering/RenderDevice.cpp)
+    target_include_directories(WindowsillLoadingPerformanceTests PRIVATE src)
+    target_compile_definitions(WindowsillLoadingPerformanceTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(WindowsillLoadingPerformanceTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
+    target_precompile_headers(WindowsillLoadingPerformanceTests PRIVATE src/core/PCH.h)
+    target_link_libraries(WindowsillLoadingPerformanceTests PRIVATE
+      WindowsillShaderSources CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
+    add_test(NAME cold_interior_initialization COMMAND WindowsillLoadingPerformanceTests)
     add_executable(WindowsillWeatherLayersTests tests/WeatherLayersTests.cpp src/environment/WeatherLayers.cpp)
     target_include_directories(WindowsillWeatherLayersTests PRIVATE src)
     target_compile_definitions(WindowsillWeatherLayersTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

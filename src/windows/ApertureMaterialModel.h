@@ -1,6 +1,6 @@
 // Classify pane material with shared learned rules, using D3D11 and no external inference dependency.
 #pragma once
-#include "ApertureMaterialModelSource.h"
+#include "ApertureMaterialModelBytecode.h"
 #include "ApertureMaterialWeights.h"
 #include "ApertureMaterialFeatures.h"
 #include <d3d11.h>
@@ -9,32 +9,12 @@
 
 namespace ws
 {
-// Retain immutable bytecode while creating the compute shader on the caller's current device.
+// Create the material shader from build-time bytecode on the caller's current device.
 inline HRESULT CreateApertureMaterialShader(ID3D11Device* device, ID3D11ComputeShader** output)
 {
-    struct Compilation
-    {
-        Microsoft::WRL::ComPtr<ID3DBlob> code;
-        HRESULT result;
-
-        // Compile the generic feature-decision traversal once across material generation calls.
-        Compilation()
-        {
-            Microsoft::WRL::ComPtr<ID3DBlob> errors;
-            result =
-                D3DCompile(apertureMaterialModelSource, sizeof(apertureMaterialModelSource),
-                           "ApertureMaterialModel.hlsl", nullptr, nullptr, "ClassifyMaterial", "cs_5_0",
-                           D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
-        }
-    };
-    static const Compilation compilation;
     *output = nullptr;
-    if (FAILED(compilation.result))
-    {
-        return compilation.result;
-    }
-    return device->CreateComputeShader(compilation.code->GetBufferPointer(),
-                                       compilation.code->GetBufferSize(), nullptr, output);
+    return device->CreateComputeShader(material_bytecode::ClassifyMaterial,
+                                       sizeof(material_bytecode::ClassifyMaterial), nullptr, output);
 }
 
 // Upload bounded source evidence and evaluate every pixel with the same identity-free material rules.

@@ -22,7 +22,7 @@ struct RenderDevice
   private:
     // Allocate the sampleable depth copy shared by LOD and water passes.
     bool PrepareSceneryDepthCopy();
-    // Compile and create the render shaders.
+    // Create render shaders from embedded bytecode.
     bool CreateShaders();
     // Allocate the per-draw constant buffer.
     bool CreateConstants();

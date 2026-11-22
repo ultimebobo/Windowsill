@@ -1,9 +1,9 @@
 // Create the Direct3D resources, shaders, and states for exterior rendering.
 #include "rendering/RenderDevice.h"
 #include "rendering/D3DHelpers.h"
-#include "WindowsillShaderSource.h"
+#include "WindowsillShaderBytecode.h"
 #include "geometry/SurfacePolicy.h"
-#include "windows/TextureAperture.h"
+#include "TextureApertureBytecode.h"
 #include "rendering/ShadowPolicy.h"
 #include "rendering/ProjectionPolicy.h"
 
@@ -11,20 +11,15 @@ namespace ws
 {
 namespace
 {
-// Compile one entry point from the embedded renderer HLSL.
-ComPtr<ID3DBlob> Compile(const char* entry, const char* profile)
+// Copy embedded bytecode into the blob retained for input-layout creation.
+template <std::size_t Size> ComPtr<ID3DBlob> LoadShaderBytecode(const unsigned char (&bytecode)[Size])
 {
-    ComPtr<ID3DBlob> code, error;
-    const auto hr = D3DCompile(windowsillShaderSource, sizeof(windowsillShaderSource), "Windowsill.hlsl",
-                               nullptr, nullptr, entry, profile,
-                               D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code,
-                               &error);
-    if (FAILED(hr))
+    ComPtr<ID3DBlob> code;
+    if (!Check(D3DCreateBlob(Size, &code), "Shader bytecode"))
     {
-        spdlog::error("Shader {}: {}", entry,
-                      error ? static_cast<const char*>(error->GetBufferPointer()) : "no diagnostics");
         return {};
     }
+    std::memcpy(code->GetBufferPointer(), bytecode, Size);
     return code;
 }
 } // namespace
@@ -45,47 +40,42 @@ bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
     {
         return false;
     }
-    return CreateShaders() && CreateConstants() && SetAnisotropy(settings.anisotropy) && CreateFixedSamplers() &&
-           CreatePipelineStates();
+    return CreateShaders() && CreateConstants() && SetAnisotropy(settings.anisotropy) &&
+           CreateFixedSamplers() && CreatePipelineStates();
 }
 
-// Compile and create the shaders for each rendering and aperture pass.
+// Create every rendering and aperture shader from optimized build-time bytecode.
 bool RenderDevice::CreateShaders()
 {
-    vertexCode = Compile("VS", "vs_5_0");
-    skinnedCode = Compile("SkinnedVS", "vs_5_0");
-    auto water = Compile("WaterPS", "ps_5_0");
-    auto scene = Compile("ScenePS", "ps_5_0");
-    auto lodScene = Compile("LODScenePS", "ps_5_0");
-    auto copyDepth = Compile("CopySceneryDepthPS", "ps_5_0");
-    auto glass = Compile("GlassPS", "ps_5_0");
-    auto skyVertex = Compile("SkyVS", "vs_5_0"), skyPixel = Compile("SkyPS", "ps_5_0"),
-         entry = Compile("EntryPS", "ps_5_0");
-    auto shadowCode = Compile("ShadowPS", "ps_5_0");
-    auto particleVertex = Compile("ParticleVS", "vs_5_0"), particlePixel = Compile("ParticlePS", "ps_5_0");
-    // Report the compiler diagnostics for either aperture pass.
-    const auto createApertureShader = [&](const char* entry, ID3D11ComputeShader** shader)
-    {
-        ComPtr<ID3DBlob> apertureCode, apertureErrors;
-        if (!Check(CompileTextureAperture(&apertureCode, &apertureErrors, entry), entry))
-        {
-            if (apertureErrors)
-            {
-                spdlog::error("{}", static_cast<const char*>(apertureErrors->GetBufferPointer()));
-            }
-            return false;
-        }
-        return Check(device->CreateComputeShader(apertureCode->GetBufferPointer(), apertureCode->GetBufferSize(),
-                                                  nullptr, shader), entry);
-    };
-    if (!createApertureShader("MakeMask", &apertureCS) ||
-        !createApertureShader("ClassifyAtlas", &apertureAtlasCS) ||
-        !createApertureShader("ClassifyStainedGlass", &stainedGlassCS))
+    vertexCode = LoadShaderBytecode(render_bytecode::VS);
+    skinnedCode = LoadShaderBytecode(render_bytecode::SkinnedVS);
+    auto water = LoadShaderBytecode(render_bytecode::WaterPS);
+    auto scene = LoadShaderBytecode(render_bytecode::ScenePS);
+    auto lodScene = LoadShaderBytecode(render_bytecode::LODScenePS);
+    auto copyDepth = LoadShaderBytecode(render_bytecode::CopySceneryDepthPS);
+    auto glass = LoadShaderBytecode(render_bytecode::GlassPS);
+    auto skyVertex = LoadShaderBytecode(render_bytecode::SkyVS),
+         skyPixel = LoadShaderBytecode(render_bytecode::SkyPS),
+         entry = LoadShaderBytecode(render_bytecode::EntryPS);
+    auto shadowCode = LoadShaderBytecode(render_bytecode::ShadowPS);
+    auto particleVertex = LoadShaderBytecode(render_bytecode::ParticleVS),
+         particlePixel = LoadShaderBytecode(render_bytecode::ParticlePS);
+    if (!Check(device->CreateComputeShader(aperture_bytecode::MakeMask, sizeof(aperture_bytecode::MakeMask),
+                                           nullptr, &apertureCS),
+               "Aperture shader") ||
+        !Check(device->CreateComputeShader(aperture_bytecode::ClassifyAtlas,
+                                           sizeof(aperture_bytecode::ClassifyAtlas), nullptr,
+                                           &apertureAtlasCS),
+               "Atlas classifier") ||
+        !Check(device->CreateComputeShader(aperture_bytecode::ClassifyStainedGlass,
+                                           sizeof(aperture_bytecode::ClassifyStainedGlass), nullptr,
+                                           &stainedGlassCS),
+               "Stained glass classifier"))
     {
         return false;
     }
-    if (!vertexCode || !scene || !lodScene || !copyDepth || !glass || !skyVertex || !skyPixel || !entry || !shadowCode ||
-        !particleVertex || !particlePixel || !skinnedCode || !water)
+    if (!vertexCode || !scene || !lodScene || !copyDepth || !glass || !skyVertex || !skyPixel || !entry ||
+        !shadowCode || !particleVertex || !particlePixel || !skinnedCode || !water)
     {
         return false;
     }
@@ -108,9 +98,11 @@ bool RenderDevice::CreateShaders()
                                           nullptr, &vertex),
                "Vertex shader") ||
         !Check(device->CreateVertexShader(skinnedCode->GetBufferPointer(), skinnedCode->GetBufferSize(),
-                                         nullptr, &skinnedVS), "Skinned vertex shader") ||
-        !Check(device->CreatePixelShader(water->GetBufferPointer(), water->GetBufferSize(), nullptr, &waterPS),
-               "Water shader") ||
+                                          nullptr, &skinnedVS),
+               "Skinned vertex shader") ||
+        !Check(
+            device->CreatePixelShader(water->GetBufferPointer(), water->GetBufferSize(), nullptr, &waterPS),
+            "Water shader") ||
         !Check(
             device->CreatePixelShader(scene->GetBufferPointer(), scene->GetBufferSize(), nullptr, &scenePS),
             "Scene shader") ||
@@ -244,7 +236,8 @@ bool RenderDevice::CreatePipelineStates()
         return false;
     }
     rs.CullMode = D3D11_CULL_BACK;
-    if (!Check(device->CreateRasterizerState(&rs, &singleSidedWindowRaster), "Single-sided scenery rasterizer"))
+    if (!Check(device->CreateRasterizerState(&rs, &singleSidedWindowRaster),
+               "Single-sided scenery rasterizer"))
     {
         return false;
     }
@@ -304,8 +297,8 @@ bool RenderDevice::CreatePipelineStates()
         return false;
     }
     // Scene alpha belongs to the engine and may be read by later effects.
-    b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN |
-                              D3D11_COLOR_WRITE_ENABLE_BLUE;
+    b.RenderTargetWriteMask =
+        D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
     return Check(device->CreateBlendState(&bs, &glassBlend), "Scene color blend");
 }
 
@@ -385,8 +378,8 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     {
         return false;
     }
-    spdlog::info("Scene color allocation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)",
-                 width, height, sceneWidth, sceneHeight, scale * scale);
+    spdlog::info("Scene color allocation: {} x {}; exterior: {} x {} ({} spatial samples per pixel)", width,
+                 height, sceneWidth, sceneHeight, scale * scale);
     return true;
 }
 

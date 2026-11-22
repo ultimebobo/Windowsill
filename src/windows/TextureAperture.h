@@ -1,6 +1,7 @@
 // Generate bounded glass masks from diffuse and optional material maps.
 #pragma once
 #include "TextureApertureSource.h"
+#include "TextureApertureBytecode.h"
 #include "RectangularAperture.h"
 #include "EdgeAperture.h"
 #include "ApertureContour.h"
@@ -34,29 +35,12 @@ inline HRESULT CompileTextureAperture(ID3DBlob** code, ID3DBlob** errors, const 
                       errors);
 }
 
-// Keep immutable feature bytecode across materials while creating shaders for the current device.
+// Create the feature shader from build-time bytecode without blocking first use on compilation.
 inline HRESULT CreateApertureFeatureShader(ID3D11Device* device, ID3D11ComputeShader** shader)
 {
-    struct Compilation
-    {
-        Microsoft::WRL::ComPtr<ID3DBlob> code;
-        HRESULT result;
-
-        // Compile the source evidence pass once, including concurrent first-use calls.
-        Compilation()
-        {
-            Microsoft::WRL::ComPtr<ID3DBlob> errors;
-            result = CompileTextureAperture(&code, &errors, "CaptureApertureFeatures");
-        }
-    };
-    static const Compilation compilation;
     *shader = nullptr;
-    if (FAILED(compilation.result))
-    {
-        return compilation.result;
-    }
-    return device->CreateComputeShader(compilation.code->GetBufferPointer(),
-                                       compilation.code->GetBufferSize(), nullptr, shader);
+    return device->CreateComputeShader(aperture_bytecode::CaptureApertureFeatures,
+                                       sizeof(aperture_bytecode::CaptureApertureFeatures), nullptr, shader);
 }
 
 // Read a bounded binary mask for source-only broad-context statistics.
