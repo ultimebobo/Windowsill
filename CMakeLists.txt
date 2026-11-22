@@ -214,6 +214,8 @@ if(BUILD_TESTING)
   add_executable(WindowsillReviewedPlacementTests
     tests/ReviewedPlacementTests.cpp
     tests/fixtures/CandlehearthPlacementCapture.h
+    tests/fixtures/CathedralPlacementCapture.h
+    tests/fixtures/CathedralEntrancePlacementCapture.h
     tests/fixtures/ReviewedPlacementCaptures.h
     tests/fixtures/FacadePlacementCaptures.h
     tests/fixtures/DoorwayLevelPlacementCapture.h

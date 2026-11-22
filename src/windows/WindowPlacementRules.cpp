@@ -217,6 +217,132 @@ void CompleteEstimatedWindowPairs(const WindowMatchReport& report, std::span<Win
     }
 }
 
+// Predict a nearby opening from a measured pane on the same interior wall.
+std::optional<WindowView> NeighborWindowPrediction(size_t source, size_t anchor,
+                                                  const WindowMatchReport& report,
+                                                  std::span<const WindowPlacement> placements)
+{
+    const auto& pane = report.interiorOpenings[source].surface;
+    const auto& reference = report.interiorOpenings[anchor].surface;
+    const auto& placement = placements[report.interiorOpenings[anchor].pieces.front()];
+    const float reach = std::max(reference.width, reference.height);
+    const auto offset = pane.center - reference.center;
+    Mat4 toExterior{};
+    if (!placement.valid || !placement.matched || placement.registeredFacade ||
+        placement.method == WindowPlacementMethod::Curve ||
+        WindowDot(pane.normal, reference.normal) < .995f ||
+        std::abs(WindowDot(offset, reference.normal)) > .1f * reach ||
+        Distance2(pane.center, reference.center) > 4 * reach * reach ||
+        !Inverse(placement.portal, toExterior))
+    {
+        return {};
+    }
+    const float scale = std::sqrt(Distance2(TransformDirection(placement.portal, {1, 0, 0}), {}));
+    if (!std::isfinite(scale) || scale <= 0)
+    {
+        return {};
+    }
+    return WindowView{Transform(toExterior, pane.center),
+                       WindowUnit(TransformDirection(toExterior, {-pane.normal.x, -pane.normal.y, 0})),
+                       scale, -1, true};
+}
+
+// Allow modest reveal-depth differences while requiring a tight fit along the wall and in height.
+bool FitsNeighborPrediction(const WindowSurface& pane, const WindowView& prediction,
+                            const WindowSurface& target)
+{
+    const float width = pane.width / prediction.scale, height = pane.height / prediction.scale;
+    const auto delta = target.center - prediction.center;
+    const Vec3 tangent{-prediction.normal.y, prediction.normal.x, 0};
+    return WindowDot(prediction.normal, target.normal) >= .995f &&
+           std::abs(WindowDot(delta, prediction.normal)) <= .5f * std::max(width, height) &&
+           std::abs(WindowDot(delta, tangent)) <= .25f * width && std::abs(delta.z) <= .1f * height &&
+           std::abs(target.width - width) <= .1f * width && std::abs(target.height - height) <= .1f * height;
+}
+
+// Complete multipart glazing only when independent nearby measured panes agree on one unclaimed group.
+void CompleteNeighborWindowPairs(const WindowMatchReport& report, std::span<WindowPlacement> placements)
+{
+    const auto views = CurrentWindowViews(report, placements);
+    std::vector<size_t> claims(report.exteriorOpenings.size());
+    for (const auto& view : views)
+    {
+        if (view.target >= 0)
+        {
+            ++claims[view.target];
+        }
+    }
+    std::vector<std::optional<size_t>> matches(views.size());
+    std::vector<size_t> contenders(claims.size());
+    for (size_t index = 0; index < views.size(); ++index)
+    {
+        const auto& opening = report.interiorOpenings[index];
+        const auto& placement = placements[opening.pieces.front()];
+        if (opening.pieces.size() < 2 || !views[index].valid || views[index].target >= 0 ||
+            placement.registeredFacade || placement.method != WindowPlacementMethod::Neighborhood)
+        {
+            continue;
+        }
+        std::vector<size_t> support(claims.size());
+        for (size_t anchor = 0; anchor < views.size(); ++anchor)
+        {
+            // Shared slots are one measurement and cannot supply independent anchors.
+            if (views[anchor].target < 0 || claims[views[anchor].target] != 1)
+            {
+                continue;
+            }
+            const auto prediction = NeighborWindowPrediction(index, anchor, report, placements);
+            if (!prediction)
+            {
+                continue;
+            }
+            std::optional<size_t> selected;
+            size_t count = 0;
+            for (size_t target = 0; target < claims.size(); ++target)
+            {
+                if (!claims[target] && report.exteriorOpenings[target].pieces.size() >= 2 &&
+                    FitsNeighborPrediction(opening.surface, *prediction, report.exteriorOpenings[target].surface))
+                {
+                    selected = target;
+                    ++count;
+                }
+            }
+            if (count == 1)
+            {
+                ++support[*selected];
+            }
+        }
+        size_t count = 0;
+        for (size_t target = 0; target < support.size(); ++target)
+        {
+            if (support[target] >= 2)
+            {
+                matches[index] = target;
+                ++count;
+            }
+        }
+        if (count == 1)
+        {
+            ++contenders[*matches[index]];
+        }
+        else
+        {
+            matches[index].reset();
+        }
+    }
+    for (size_t index = 0; index < matches.size(); ++index)
+    {
+        if (matches[index] && contenders[*matches[index]] == 1)
+        {
+            const size_t target = *matches[index];
+            const auto& pane = report.interiorOpenings[index].surface;
+            const auto& exterior = report.exteriorOpenings[target].surface;
+            StoreRefinedWindowView(index, {exterior.center, exterior.normal, WindowOpeningScale(pane, exterior),
+                                          static_cast<int>(target), true}, report, placements);
+        }
+    }
+}
+
 // Keep a projected ground-floor opening within the footprint of the entrance shell.
 Vec3 ConfineToEntranceFootprint(Vec3 point, const HostVolume& host, const Mat4& boxToWorld)
 {
@@ -303,6 +429,20 @@ void RepairDoorwayLevel(const WindowPlacementInput& input, const WindowMatchRepo
         auto confined = ConfineToEntranceFootprint(seed, input.entranceVolume, boxToWorld);
         const Vec3 tangent{-source.normal.y, source.normal.x, 0};
         const auto& view = views[index];
+        // A connected shell has its own measured ground-floor glazing. The entrance shell's
+        // footprint must not pull an established opening back onto a different part of the building.
+        if (view.target >= 0 && WindowDot(view.normal, source.normal) >= .965f)
+        {
+            const auto& target = report.exteriorOpenings[view.target];
+            const bool belongsToConnectedShell = std::all_of(
+                target.pieces.begin(), target.pieces.end(),
+                [&](size_t piece) { return input.outsideSources[piece].owner != input.entranceOwner; });
+            if (belongsToConnectedShell && atEntranceLevel(target.surface) &&
+                WindowShapeDifference(source, target.surface) <= .2f)
+            {
+                continue;
+            }
+        }
         const bool groundedMatch = view.target >= 0 && WindowDot(view.normal, source.normal) >= .965f &&
             std::find(groundGlazing.begin(), groundGlazing.end(), static_cast<size_t>(view.target)) != groundGlazing.end();
         const bool pastSide = WindowDot(seed - confined, source.normal) > width ||
@@ -416,6 +556,7 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
                                    input.entrance, &report, input.framedCircles, exteriorOwners, overlays);
     CompleteWindowLightPairs(report, placements);
     CompleteEstimatedWindowPairs(report, placements);
+    CompleteNeighborWindowPairs(report, placements);
     RegisterWindowLayout(report, placements);
     RepairDoorwayLevel(input, report, entranceWalls, placements);
     ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);

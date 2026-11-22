@@ -52,6 +52,8 @@ struct PlacementCapture
     std::span<const ExpectedPlacement> expected;
     std::span<const size_t> excluded{};
     bool measureOpeningCenters{};
+    HostVolume entranceVolume{};
+    std::uint32_t entranceOwner{};
 };
 
 #include "fixtures/ReviewedPlacementCaptures.h"
@@ -61,6 +63,8 @@ struct PlacementCapture
 #include "fixtures/RotatedInnPlacementCapture.h"
 #include "fixtures/SplitInnPlacementCapture.h"
 #include "fixtures/DoorwayLevelPlacementCapture.h"
+#include "fixtures/CathedralPlacementCapture.h"
+#include "fixtures/CathedralEntrancePlacementCapture.h"
 
 struct ReplayPanes
 {
@@ -205,6 +209,24 @@ void RelocateCapture(ReplayPanes& inside, ReplayPanes& outside, std::span<Framed
     }
 }
 
+// Reconstruct vertical opaque faces from the captured entrance shell's oriented bounds.
+std::vector<FacadeTriangle> ReadEntranceShellWalls(const HostVolume& volume)
+{
+    Mat4 toWorld{};
+    if (!volume.valid || !Inverse(volume.worldToBox, toWorld))
+    {
+        return {};
+    }
+    const std::array<Vec3, 8> corners{{{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
+                                      {-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}}};
+    std::array<Vec3, 8> positions;
+    std::transform(corners.begin(), corners.end(), positions.begin(),
+                    [&](Vec3 point) { return Transform(toWorld, point); });
+    constexpr std::array<std::uint16_t, 24> indices{0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+                                                  2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
+    return ReadFacadeTriangles(positions, indices, std::array{IndexRange{0, 24}});
+}
+
 // Check every reviewed position after reordering or relocating the captured inputs.
 void CheckCapture(const PlacementCapture& capture)
 {
@@ -235,8 +257,12 @@ void CheckCapture(const PlacementCapture& capture)
                                              outside.surfaces,
                                              inside.sources,
                                              outside.sources,
-                                             frames};
-            const auto placements = PlaceWindows(input, report, {});
+                                             frames,
+                                             {capture.entranceVolume.worldToBox * inverse, capture.entranceVolume.valid},
+                                             capture.entranceOwner ? capture.entranceOwner ^ 0x03000000 : 0};
+            const auto entranceWalls = ReadEntranceShellWalls(input.entranceVolume);
+            const std::array entranceMeshes{std::span<const FacadeTriangle>(entranceWalls)};
+            const auto placements = PlaceWindows(input, report, {}, {}, {}, entranceMeshes);
             for (const auto index : capture.excluded)
             {
                 const auto surface = ReplayIndex(index, inside.surfaces.size(), reverse);
@@ -303,6 +329,101 @@ void CheckCapture(const PlacementCapture& capture)
             if (!capture.measureOpeningCenters)
             {
                 CheckSharedSlots(capture, rendered);
+            }
+        }
+    }
+}
+
+// Require independent multipart evidence and preserve existing isolated-pane placements.
+void CheckCathedralCompletionEvidence()
+{
+    enum class Evidence
+    {
+        Measured,
+        Ambiguous,
+        Resized,
+        Displaced,
+        Reversed,
+        SingleAnchor
+    };
+    for (const auto evidence : {Evidence::Measured, Evidence::Ambiguous, Evidence::Resized,
+                                Evidence::Displaced, Evidence::Reversed, Evidence::SingleAnchor})
+    {
+        auto inside = ReadPanes(cathedralInside, cathedralMeshes, false);
+        auto outside = ReadPanes(cathedralOutside, cathedralMeshes, false);
+        for (const auto index : {19, 20, 21, 30, 31})
+        {
+            auto& pane = outside.surfaces[index];
+            switch (evidence)
+            {
+            case Evidence::Ambiguous:
+            {
+                auto duplicate = pane;
+                duplicate.center = duplicate.center + Vec3{8 * pane.normal.x, 8 * pane.normal.y, 0};
+                outside.surfaces.push_back(duplicate);
+                const auto source = outside.sources[index];
+                outside.sources.push_back(source);
+                break;
+            }
+            case Evidence::Resized:
+                pane.height *= 1.5f;
+                break;
+            case Evidence::Displaced:
+                pane.center.z += 100;
+                break;
+            case Evidence::Reversed:
+                pane.normal = Vec3{} - pane.normal;
+                break;
+            default:
+                break;
+            }
+        }
+        if (evidence == Evidence::SingleAnchor)
+        {
+            outside.surfaces[0].height = 0;
+        }
+        const WindowPlacementInput input{cathedralCapture.doorPortal, cathedralCapture.hostVolume,
+                                         cathedralCapture.entrance, inside.surfaces, outside.surfaces,
+                                         inside.sources, outside.sources, {}};
+        WindowMatchReport report;
+        const auto placements = PlaceWindows(input, report, {});
+        Require(placements[203].matched == (evidence == Evidence::Measured),
+                "decorative glazing completion ignored missing or incompatible geometric evidence");
+        if (evidence == Evidence::Measured)
+        {
+            const auto& large = placements[203];
+            for (const auto piece : {196, 197, 198, 202, 203})
+            {
+                Require(placements[piece].exterior == large.exterior,
+                        "a completed multipart opening received inconsistent portals");
+                for (size_t row = 0; row < 4; ++row)
+                {
+                    Require(std::equal(std::begin(placements[piece].portal.m[row]),
+                                        std::end(placements[piece].portal.m[row]), std::begin(large.portal.m[row])),
+                            "a completed multipart opening received inconsistent portals");
+                }
+            }
+            Require(placements[205].matched && placements[206].exterior == placements[205].exterior,
+                    "the smaller decorative opening lost its measured counterpart");
+            std::vector<std::uint32_t> exteriorOwners;
+            for (const auto& source : outside.sources)
+            {
+                exteriorOwners.push_back(source.owner);
+            }
+            const auto original = AlignWindows(inside.surfaces, outside.surfaces, input.doorPortal,
+                                                input.hostVolume, input.entrance, nullptr, {}, exteriorOwners);
+            for (const auto piece : {135, 242})
+            {
+                Require(placements[piece].matched == original[piece].matched &&
+                            placements[piece].exterior == original[piece].exterior,
+                        "multipart completion reassigned an isolated pane");
+                for (size_t row = 0; row < 4; ++row)
+                {
+                    Require(std::equal(std::begin(placements[piece].portal.m[row]),
+                                        std::end(placements[piece].portal.m[row]),
+                                        std::begin(original[piece].portal.m[row])),
+                            "multipart completion moved an isolated pane");
+                }
             }
         }
     }
@@ -891,6 +1012,10 @@ int main()
                       {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }},
                       {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }},
                       {"Chapel placement is shared by all exterior doors", CheckChapelEntrances},
+                      {"Cathedral reviewed missing counterparts", [] { CheckCapture(cathedralCapture); }},
+                      {"Cathedral doorway repair retains reviewed connected-shell windows",
+                       [] { CheckCapture(recapturedCathedralCapture); }},
+                      {"Cathedral completion requires independent unambiguous evidence", CheckCathedralCompletionEvidence},
                       {"Independent and remote doors keep separate facades", CheckUnrelatedFacadeEntrances},
                       {"Inn doorways use the appropriate room and facade", CheckSplitInnEntrances},
                       {"Inn downstairs views stay on the doorway level", CheckInnDoorwayLevel},
