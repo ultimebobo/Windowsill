@@ -12,6 +12,7 @@ try
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},
+        {"CheckPerspectivePaneOcclusion", [&] { fixture.CheckPerspectivePaneOcclusion(); }},
         {"CheckSceneComposition", [&] { fixture.CheckSceneComposition(); }},
         {"CheckWindowBorderCoverage", [&] { fixture.CheckWindowBorderCoverage(); }},
         {"CheckProfileMasks", [&] { fixture.CheckProfileMasks(); }},

@@ -186,8 +186,30 @@ float VisibleSurfaceDepth(float4 position)
     return GameDepth.Load(int3(min(uint2(saturate(uv) * size), size - 1), 0));
 }
 
+// Keep projected-depth tolerance from admitting physically separate trim or neighboring panes.
+float PaneDepthMatch(float2 position, float paneDepth, float roomDepth, float3 normal)
+{
+    if (abs(paneDepth - roomDepth) > Viewport.z)
+    {
+        return 0;
+    }
+    float2 clipXY = (position * Viewport.xy * 2 - 1) * float2(1, -1);
+    float4 pane = mul(InverseViewProjection, float4(clipXY, paneDepth, 1));
+    float4 room = mul(InverseViewProjection, float4(clipXY, roomDepth, 1));
+    if (abs(pane.w) < 1e-8 || abs(room.w) < 1e-8)
+    {
+        return 0;
+    }
+    // A quarter game unit allows reconstruction/rasterization roundoff without
+    // letting the allowance grow quadratically with camera distance. Measure
+    // perpendicular to the actual triangle so oblique glass keeps the same cap.
+    const float maximumPlaneSeparation = 0.25;
+    float separation = abs(dot(normal, room.xyz / room.w - pane.xyz / pane.w));
+    return separation <= maximumPlaneSeparation ? 1 : 0;
+}
+
 // Resolve how much of the pane is visible across nearby room-depth samples.
-float PaneVisibility(float4 position, float2 slope, float2 offset)
+float PaneVisibility(float4 position, float2 slope, float3 normal, float2 offset)
 {
     uint2 size = ActiveDepthSize();
     float2 uv = (position.xy + offset) * Viewport.xy + DepthJitter.xy;
@@ -207,7 +229,7 @@ float PaneVisibility(float4 position, float2 slope, float2 offset)
             int2 pixel = clamp(origin + int2(x, y), int2(0, 0), int2(size) - 1);
             float2 samplePosition = ((float2(pixel) + 0.5) / size - DepthJitter.xy) / Viewport.xy;
             float paneDepth = position.z + dot(slope, samplePosition - position.xy);
-            float match = abs(paneDepth - GameDepth.Load(int3(pixel, 0))) <= Viewport.z ? 1 : 0;
+            float match = PaneDepthMatch(samplePosition, paneDepth, GameDepth.Load(int3(pixel, 0)), normal);
             float2 weight = lerp(1 - fraction, fraction, float2(x, y));
             coverage += match * weight.x * weight.y;
         }
@@ -840,8 +862,9 @@ float4 GlassPS(Varying input) : SV_TARGET
     float2 uvDy = ddy(input.uv);
     float3 worldDx = ddx(input.world);
     float3 worldDy = ddy(input.world);
+    float3 paneNormal = normalize(cross(worldDx, worldDy));
     float2 depthSlope = float2(ddx(input.pos.z), ddy(input.pos.z));
-    float visibility = PaneVisibility(input.pos, depthSlope, 0);
+    float visibility = PaneVisibility(input.pos, depthSlope, paneNormal, 0);
     clip(visibility - 0.001);
     float4 diffuse = Diffuse.Sample(SurfaceSampler, input.uv);
     float coverage = ApertureCoverage(input.uv, uvDx, uvDy, diffuse.rgb, input.world);
@@ -868,7 +891,7 @@ float4 GlassPS(Varying input) : SV_TARGET
     float3 paneWorld = input.world + worldDx * warpOffset.x + worldDy * warpOffset.y;
     // Fade refraction into the unwarped view as the glass meets the trim.
     float distortion = smoothstep(0.5, 1, min(coverage, Aperture(paneUV, diffuse.rgb, paneWorld)));
-    if (distortion > 0 && PaneVisibility(input.pos, depthSlope, warpOffset) > 0.99)
+    if (distortion > 0 && PaneVisibility(input.pos, depthSlope, paneNormal, warpOffset) > 0.99)
     {
         view = lerp(view, Exterior.SampleLevel(ScreenSampler, saturate(warped), 0).rgb, distortion);
     }

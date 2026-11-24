@@ -46,8 +46,9 @@ inline constexpr std::array floatSettings{
     LiveSetting<float>{SettingsPage::Rendering, "Brightness", &LiveSettings::brightness,
                        {"Brightness multiplier for the exterior view. 1x is neutral.", "%.3fx"}, 0.05f, 3},
     LiveSetting<float>{SettingsPage::Rendering, "DepthTolerance", &LiveSettings::depthTolerance,
-                       {"Allowed difference between the pane and game depth samples.\n"
-                        "This is measured in normalized depth-buffer values.", "%.6f"}, 0.000001f, 0.005f},
+                       {"Maximum difference between the pane and game depth samples, in normalized depth.\n"
+                        "A separate 0.25 game-unit plane-distance cap protects nearby trim and panes.",
+                        "%.6f"}, 0.000001f, 0.005f},
     LiveSetting<float>{SettingsPage::Capture, "CaptureRadius", &LiveSettings::captureRadius,
                        {"Radius around the player used to capture loaded exterior geometry, in Skyrim units.",
                         "%.0f units"}, 2048, 50000},

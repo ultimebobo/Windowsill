@@ -2,6 +2,96 @@
 #include "ShaderFixture.h"
 namespace shader_test
 {
+// Keep shallow foreground trim and neighboring panes opaque at every camera distance.
+void ShaderFixture::CheckPerspectivePaneOcclusion()
+{
+    const auto saved = params;
+    auto neutralExterior = MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 64, nullptr, 0, true);
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, neutralExterior);
+    const float white[]{1, 1, 1, 1};
+    context->ClearRenderTargetView(exterior.rtv.Get(), white);
+    params.settings = {1, 0, 0, 0};
+    params.material.z = 2;
+    params.reflection.w = 0;
+    params.viewport.z = .00015f;
+    params.quality.x = 3;
+    constexpr float nearPlane = 5;
+    constexpr float farPlane = 10000;
+    const float depthScale = farPlane / (farPlane - nearPlane);
+    const float depthOffset = -nearPlane * depthScale;
+    // Exercise inverse projection away from the origin, as in a real interior cell.
+    const Vec3 cameraOrigin{16384, -8192, 4096};
+    auto cameraTransform = Mat4::Identity();
+    cameraTransform.m[0][3] = -cameraOrigin.x;
+    cameraTransform.m[1][3] = -cameraOrigin.y;
+    cameraTransform.m[2][3] = -cameraOrigin.z;
+    for (float distance : {80.f, 400.f, 1200.f})
+    {
+        for (const auto tilt : {UVPoint{0, 0}, UVPoint{.3f, -.2f}})
+        {
+            params.model = Mat4::Identity();
+            params.model.m[0][0] = params.model.m[1][1] = distance;
+            params.model.m[2][0] = tilt.x * distance;
+            params.model.m[2][1] = tilt.y * distance;
+            params.model.m[0][3] = cameraOrigin.x;
+            params.model.m[1][3] = cameraOrigin.y;
+            params.model.m[2][3] = cameraOrigin.z + distance - .5f;
+            params.view = {};
+            params.view.m[0][0] = params.view.m[1][1] = 1;
+            params.view.m[2][2] = depthScale;
+            params.view.m[2][3] = depthOffset;
+            params.view.m[3][2] = 1;
+            params.view = params.view * cameraTransform;
+            Require(Inverse(params.view, params.inverseView), "Perspective fixture projection is singular");
+            for (unsigned resolution : {64u, 32u})
+            {
+                for (const auto jitter : {UVPoint{0, 0}, UVPoint{.375f, -.4375f}})
+                {
+                    params.depthJitter = {jitter.x / 64, jitter.y / 64, 0, 0};
+                    for (float separation : {0.f, .05f, -2.f, 2.f})
+                    {
+                        std::vector<float> pixels(resolution * resolution);
+                        for (unsigned y = 0; y < resolution; ++y)
+                        {
+                            for (unsigned x = 0; x < resolution; ++x)
+                            {
+                                const float rayX = 2 * ((x + .5f) / resolution - params.depthJitter.x) - 1;
+                                const float rayY = 1 - 2 * ((y + .5f) / resolution - params.depthJitter.y);
+                                const float surfaceDistance =
+                                    (distance + separation) / (1 - tilt.x * rayX - tilt.y * rayY);
+                                pixels[y * resolution + x] = depthScale + depthOffset / surfaceDistance;
+                            }
+                        }
+                        auto depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, resolution, resolution,
+                                                 pixels.data(), resolution * sizeof(float));
+                        UploadParameters();
+                        Composite(glass.srv.Get(), depth.srv.Get());
+                        for (unsigned x : {20u, 32u, 44u})
+                        {
+                            const auto pixel = ReadPixel(x);
+                            const bool samePane = std::abs(separation) < .1f;
+                            if (!(samePane ? pixel[0] > 200 : pixel[0] < 2))
+                            {
+                                throw std::runtime_error(
+                                    "Perspective pane mismatch: distance=" + std::to_string(distance) +
+                                    ", separation=" + std::to_string(separation) +
+                                    ", tilt=" + std::to_string(tilt.x) +
+                                    ", resolution=" + std::to_string(resolution) +
+                                    ", x=" + std::to_string(x) + ", red=" + std::to_string(pixel[0]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, neutralExterior);
+    params = saved;
+    UploadParameters();
+}
+
 // Verify fractional pane visibility when the room depth and pane use different sample grids.
 void ShaderFixture::CheckJitteredPaneDepth()
 {
