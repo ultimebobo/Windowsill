@@ -199,6 +199,8 @@ The DLL and release debug symbols are written to `build/bin/Release`. Keep the m
 
 The build compiles and embeds all runtime shaders in the DLL. Entering an interior loads this optimized bytecode directly, avoiding first-use HLSL compilation stalls. Shader source changes automatically rebuild the bytecode; no extra shader files or runtime cache need to be installed.
 
+Interior geometry analysis submits up to 32 independent readbacks at once, within a 64 MiB staging reservation, and polls them without waiting for the GPU. This removes the former one-mesh-per-frame delay before windows become transparent. Window placement still uses the complete room and facade inputs. The component regression measures simulated world frames for an interior with 130 supported meshes; total in-game entry time also depends on scene discovery, material analysis and GPU completion.
+
 Build, validate, and package the installable ZIP in `dist` with [Build.ps1](Build.ps1). The installed dependency tree supplies the license notices for the archive.
 
 ```powershell

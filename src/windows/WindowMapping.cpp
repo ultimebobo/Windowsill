@@ -105,6 +105,26 @@ bool CopyBuffer(ID3D11Buffer* source, ComPtr<ID3D11Buffer>& target, RenderDevice
     gpu.context->CopyResource(target.Get(), source);
     return true;
 }
+// Reserve both buffers and a worst-case mask before adding a mesh to the staging batch.
+std::uint64_t StagingBytes(const Draw& draw, bool facadeOnly)
+{
+    std::uint64_t bytes = !facadeOnly && draw.autoAperture ? 1024 * 1024 : 0;
+    for (auto* buffer : {draw.vertices.Get(), draw.indices.Get()})
+    {
+        if (buffer)
+        {
+            D3D11_BUFFER_DESC descriptor{};
+            buffer->GetDesc(&descriptor);
+            if (descriptor.ByteWidth > 16 * 1024 * 1024)
+            {
+                // Let Start reject unsupported buffers instead of waiting for staging capacity.
+                return 0;
+            }
+            bytes += descriptor.ByteWidth;
+        }
+    }
+    return bytes;
+}
 } // namespace
 // Match all detector inputs, including the loaded texture's exposed mip.
 bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
@@ -119,7 +139,7 @@ bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
 // Drop staged and matched geometry when the captured scene changes.
 void WindowMapping::Reset()
 {
-    pending.reset();
+    pending.clear();
     materialReadbacks.clear();
     meshes.clear();
     windows.clear();
@@ -140,11 +160,12 @@ void WindowMapping::Reset()
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
 bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
-                          bool canGenerateAperture, bool facadeOnly)
+                          bool& canGenerateAperture, bool facadeOnly, std::uint64_t stagingBytes)
 {
     Readback job;
     job.mesh = index;
     job.facadeOnly = facadeOnly;
+    job.stagingBytes = stagingBytes;
     const auto& draw = meshes[index].draw;
     const bool isInterior = std::find(interior.begin(), interior.end(), index) != interior.end();
     bool valid = facadeOnly || draw.autoAperture || draw.aperture < settings.apertures.size();
@@ -170,6 +191,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
             {
                 return false;
             }
+            canGenerateAperture = false;
             MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), draw.diffuse.Get(),
                                 draw.normal.Get(), draw.diffuseSRGB, &mask, gpu.apertureAtlasCS.Get(),
                                 draw.apertureEnvironmentMask.Get(), draw.apertureGlow.Get(),
@@ -212,14 +234,13 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
         meshes[index].ready = true;
         return false;
     }
-    pending = std::move(job);
+    pending.push_back(std::move(job));
     return true;
 }
 // Poll staging without waiting for the GPU, then extract window surfaces or opaque wall triangles.
-bool WindowMapping::Finish(RenderDevice& gpu)
+bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
 {
     D3D11_MAPPED_SUBRESOURCE vertices{}, indices{}, mask{};
-    auto& job = *pending;
     const auto vr =
         gpu.context->Map(job.vertices.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &vertices);
     if (vr == DXGI_ERROR_WAS_STILL_DRAWING)
@@ -354,7 +375,6 @@ bool WindowMapping::Finish(RenderDevice& gpu)
         gpu.context->Unmap(job.mask.Get(), 0);
     }
     mesh.ready = true;
-    pending.reset();
     dirty = mappingDirty = true;
     return true;
 }
@@ -362,7 +382,7 @@ bool WindowMapping::Finish(RenderDevice& gpu)
 const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, RenderDevice& gpu,
                                                        DrawBindings& bindings)
 {
-    const bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
+    bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
     if (snapshot.lock() != frame.exterior || cell != frame.cell || host != frame.host)
     {
         Reset();
@@ -370,6 +390,10 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         cell = frame.cell;
         host = frame.host;
     }
+    // Bound CPU analysis as well as staging memory; one large mesh may exceed this slice.
+    const auto analysisDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+    std::erase_if(pending, [&](Readback& job)
+                  { return std::chrono::steady_clock::now() < analysisDeadline && Finish(job, gpu); });
     const auto obtain = [&](const Draw& draw)
     {
         const auto found = std::find_if(meshes.begin(), meshes.end(),
@@ -460,11 +484,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         dirty = mappingDirty = true;
         windows.clear();
     }
-    if (pending)
-    {
-        Finish(gpu);
-    }
-    if (!pending)
+    if (pending.empty())
     {
         std::vector<bool> used(meshes.size());
         for (const auto* list : {&interior, &exterior, &facades, &facadeDetails})
@@ -500,19 +520,38 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     // Do not publish partial assignments: adding a later window must not steal
     // an already visible correspondence during initial readback.
+    constexpr size_t maxReadbacks = 32;
+    constexpr std::uint64_t maxStagingBytes = 64 * 1024 * 1024;
+    const auto submissionDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+    auto stagingBytes = std::accumulate(pending.begin(), pending.end(), std::uint64_t{},
+                                        [](std::uint64_t total, const Readback& job)
+                                        { return total + job.stagingBytes; });
+    bool waiting = false;
     for (const auto* list : {&exterior, &interior, &facades, &facadeDetails})
     {
         for (const auto index : *list)
         {
             if (!meshes[index].ready)
             {
-                if (!pending)
+                const bool queued = std::any_of(pending.begin(), pending.end(),
+                                                 [&](const Readback& job) { return job.mesh == index; });
+                const bool facadeOnly = list == &facades || list == &facadeDetails;
+                const auto bytes = StagingBytes(meshes[index].draw, facadeOnly);
+                if (!queued && pending.size() < maxReadbacks && bytes <= maxStagingBytes - stagingBytes &&
+                    std::chrono::steady_clock::now() < submissionDeadline)
                 {
-                    Start(index, gpu, bindings, canGenerateAperture, list == &facades || list == &facadeDetails);
+                    if (Start(index, gpu, bindings, canGenerateAperture, facadeOnly, bytes))
+                    {
+                        stagingBytes += bytes;
+                    }
                 }
-                return windows;
+                waiting |= !meshes[index].ready;
             }
         }
+    }
+    if (waiting)
+    {
+        return windows;
     }
     if (!dirty)
     {

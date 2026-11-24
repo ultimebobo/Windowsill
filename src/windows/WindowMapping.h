@@ -41,7 +41,7 @@ inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, 
     return true;
 }
 // Render-thread ownership: asynchronous readback of retained buffers, never
-// engine nodes. At most one mesh copy is started per Present.
+// engine nodes. Bounded batches overlap independent copies across world frames.
 class WindowMapping
 {
   public:
@@ -69,6 +69,7 @@ class WindowMapping
         ComPtr<ID3D11Buffer> vertices, indices;
         ComPtr<ID3D11Texture2D> mask;
         bool facadeOnly{};
+        std::uint64_t stagingBytes{};
     };
     struct MaterialReadback
     {
@@ -79,12 +80,12 @@ class WindowMapping
         bool Matches(const Draw& draw) const;
     };
     // Queue readback of a wall mesh or a window mesh and its aperture.
-    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool canGenerateAperture,
-               bool facadeOnly);
+    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool& canGenerateAperture,
+               bool facadeOnly, std::uint64_t stagingBytes);
     // Poll staged resources and extract the mesh's opening surfaces.
-    bool Finish(RenderDevice& gpu);
+    bool Finish(Readback& job, RenderDevice& gpu);
     std::vector<Mesh> meshes;
-    std::optional<Readback> pending;
+    std::vector<Readback> pending;
     std::vector<MaterialReadback> materialReadbacks;
     std::vector<MappedWindow> windows;
     std::weak_ptr<const Snapshot> snapshot;

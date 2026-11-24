@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 
 export const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const release =
-    Object.freeze({version : '0.2.46', companionVersion : 246, commonLibVersion : '15.2.0'});
+    Object.freeze({version : '0.2.47', companionVersion : 247, commonLibVersion : '15.2.0'});
 export const sourceArchiveName = `Windowsill-${release.version}-source.zip`;
 export const modArchiveName = `Windowsill-${release.version}.zip`;
 export const dependencyArchives = Object.freeze([

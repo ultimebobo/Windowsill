@@ -1613,7 +1613,81 @@ void CheckLargeWindowMapping(RenderDevice& gpu)
             "the last facade opening was discarded before it could be matched");
 }
 
-// Run the GPU-backed component regression cases.
+// Finish submitted GPU work between simulated world frames without relying on driver timing.
+void CompleteMappingCopies(RenderDevice& gpu)
+{
+    D3D11_QUERY_DESC descriptor{D3D11_QUERY_EVENT, 0};
+    ComPtr<ID3D11Query> complete;
+    RequireD3D(gpu.device->CreateQuery(&descriptor, &complete));
+    gpu.context->End(complete.Get());
+    gpu.context->Flush();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (gpu.context->GetData(complete.Get(), nullptr, 0, 0) == S_FALSE)
+    {
+        Require(std::chrono::steady_clock::now() < deadline, "mapping copies did not complete");
+        std::this_thread::yield();
+    }
+}
+
+// A room with many independent meshes must not wait one world frame for each mesh.
+void CheckBatchedInteriorEntry(RenderDevice& gpu)
+{
+    Config settings;
+    ApertureProfile glass;
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    auto snapshot = std::make_shared<Snapshot>();
+    snapshot->geometry.push_back(MakeWindow(*gpu.device.Get(), {0, 100, 200}, 10, true));
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    frame.exterior = snapshot;
+    frame.panes.push_back(MakeWindow(*gpu.device.Get(), {0, 120, 200}, 20));
+    Require(mapping.Update(frame, gpu, bindings).empty(), "initial readback published unfinished geometry");
+    CompleteMappingCopies(gpu);
+    Require(mapping.Update(frame, gpu, bindings).size() == 1,
+            "a small interior did not become ready on the next frame after GPU completion");
+    mapping.Reset();
+    // Distinct transforms force real readbacks, even though the source buffers are shared.
+    auto wall = snapshot->geometry.front();
+    wall.windowCandidate = false;
+    wall.structure = true;
+    wall.surface.x = -1;
+    for (unsigned i = 0; i < 128; ++i)
+    {
+        wall.world.m[0][3] = 10000.f + 200.f * i;
+        snapshot->geometry.push_back(wall);
+    }
+    // An unsupported mesh must be rejected rather than waiting forever for batch capacity.
+    wall.vertices = MakeBuffer(*gpu.device.Get(), 66 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    snapshot->geometry.push_back(wall);
+    unsigned frames = 0;
+    const auto start = std::chrono::steady_clock::now();
+    while (frames < 192)
+    {
+        ++frames;
+        const auto& windows = mapping.Update(frame, gpu, bindings);
+        if (!windows.empty())
+        {
+            Require(windows.size() == 1 && !windows.front().inferred,
+                    "batching published incomplete window correspondence");
+            break;
+        }
+        CompleteMappingCopies(gpu);
+    }
+    std::cout << "Interior entry: " << frames << " world frames for 130 supported meshes, "
+              << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
+              << " ms on WARP\n";
+    Require(frames < 12, "interior entry still serializes geometry across world frames");
+    // Changing rooms with a full batch pending must discard every old staging owner.
+    mapping.Reset();
+    Require(mapping.Update(frame, gpu, bindings).empty(), "reset reused a completed room");
+    ++frame.cell;
+    Require(mapping.Update(frame, gpu, bindings).empty(), "pending batch leaked into another room");
+}
+
 // Run the component checks on a software Direct3D device.
 int main()
 {
@@ -1636,6 +1710,7 @@ int main()
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},
             {"large facade keeps the last exterior match", [&] { CheckLargeWindowMapping(gpu); }},
             {"neighboring building ownership and courtyard readback",
