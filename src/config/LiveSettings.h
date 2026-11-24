@@ -15,7 +15,7 @@ using TextureTerms = std::vector<std::string>;
 struct LiveSettings
 {
     float captureRadius{30000}, doorRadius{2500}, captureSeconds{2}, paneRange{5000};
-    unsigned maxDraws{12000}, maxPanes{96}, maxRetainedMiB{1536};
+    unsigned maxDraws{12000}, maxPanes{}, maxRetainedMiB{1536};
     float brightness{1.0f}, leadCutoff{0.18f}, depthTolerance{0.00015f};
     bool diagnostics{}, legacyTextureMask{}, linearSceneColor{}, mappingDiagnostics{true};
     unsigned autoApertures{1}, anisotropy{16}, debugView{}, exteriorSampleScale{};
@@ -68,8 +68,9 @@ inline constexpr std::array floatSettings{
 };
 inline constexpr std::array integerSettings{
     LiveSetting<unsigned>{SettingsPage::Rendering, "MaxPanes", &LiveSettings::maxPanes,
-                          {"Maximum number of visible panes drawn per frame. Placement considers all eligible panes.",
-                           "%d panes"}, 1, 256},
+                          {"Maximum number of visible glass surfaces drawn per frame. 0 draws all in-view surfaces.\n"
+                           "A positive limit can leave windows opaque in dense interiors. Placement considers all eligible panes.",
+                           "%d panes", "0 All visible panes"}, 0, 256},
     LiveSetting<unsigned>{SettingsPage::Rendering, "Anisotropy", &LiveSettings::anisotropy,
                           {"Texture filtering level for surfaces seen at oblique angles.", "%dx"}, 1, 16},
     LiveSetting<unsigned>{SettingsPage::Rendering, "ExteriorSampleScale", &LiveSettings::exteriorSampleScale,

@@ -1,6 +1,6 @@
 # Build the SKSE plugin, native tests, and optional offline DDS helper.
 cmake_minimum_required(VERSION 3.25)
-project(Windowsill VERSION 0.2.47 LANGUAGES CXX)
+project(Windowsill VERSION 0.2.48 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
@@ -150,6 +150,7 @@ add_library(Windowsill SHARED
   src/rendering/SceneRenderHook.cpp
   src/rendering/SceneRenderHook.h
   src/rendering/ProjectionPolicy.h
+  src/rendering/WindowVisibility.h
   src/rendering/RenderDevice.cpp
   src/rendering/RenderDevice.h
   src/rendering/RenderPipeline.cpp

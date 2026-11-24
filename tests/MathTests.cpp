@@ -2,6 +2,7 @@
 #include "TestSupport.h"
 #include "core/PortalMath.h"
 #include "rendering/ProjectionPolicy.h"
+#include "rendering/WindowVisibility.h"
 using namespace ws;
 using test::Require;
 namespace
@@ -58,6 +59,37 @@ void CheckFrustum()
               !SphereVisible(clip, {1.05f, 0, .5f}, .1f)),
             "Frustum culling failed");
 }
+// Verify unlimited selection, explicit budgets, stable ties, and ordinary visibility filters.
+void CheckWindowVisibility()
+{
+    struct Window
+    {
+        struct Bounds
+        {
+            Vec3 center;
+            float radius;
+        } pane;
+    };
+    std::vector<Window> windows(300, {{{0, 0, .5f}, .01f}});
+    const auto view = Mat4::Identity();
+    const auto all = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 0);
+    Require(all.size() == windows.size(), "unlimited windows inherited a hidden surface cap");
+    const auto limited = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 96);
+    Require(limited.size() == 96 && limited.front() == &windows.front() && limited.back() == &windows[95],
+            "an explicit pane limit lost its budget or stable tie order");
+    windows[0].pane.center.z = .8f;
+    windows[1].pane.center.z = .2f;
+    const auto nearest = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 1);
+    Require(nearest.size() == 1 && nearest.front() == &windows[1], "pane budget did not prioritize the nearest surface");
+    windows[0].pane.center.x = 3;
+    windows[1].pane.center.z = -.5f;
+    windows[2].pane.center.z = 1.5f;
+    const auto filtered = SelectVisibleWindows(std::span<const Window>(windows), view, {}, .6f, 0);
+    Require(filtered.size() == windows.size() - 3, "unlimited panes bypassed range or frustum clipping");
+    Require(SelectVisibleWindows(std::span<const Window>{}, view, {}, 2, 0).empty(),
+            "empty window geometry produced a visible pane");
+}
+
 // Check exterior clipping with an independent far plane.
 void CheckExteriorDepth()
 {
@@ -141,6 +173,7 @@ int main()
 {
     return test::Run({{"portal mapping", CheckPortalMapping},
                       {"frustum clipping", CheckFrustum},
+                      {"unlimited and budgeted window visibility", CheckWindowVisibility},
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},

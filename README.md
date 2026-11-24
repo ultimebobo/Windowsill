@@ -47,12 +47,14 @@ Starting directly indoors provides no exterior snapshot until you go outside and
 
 `SKSE/Plugins/Windowsill.ini` supplies startup values. Changing `Enabled` requires restarting Skyrim. The [shipped configuration](config/Windowsill.ini) documents all settings.
 
+For existing installations, set **MaxPanes** to `0` in the Rendering page to keep all in-view glass surfaces transparent, then save settings. Older INIs retain their explicit pane limit when upgraded.
+
 | Settings | Purpose |
 | --- | --- |
 | `Enabled` | Enable or disable the plugin |
 | `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets |
 | `DoorRadius` | Controls entrance discovery |
-| `PaneRange`, `MaxPanes` | Limit the distance and number of panes rendered per frame; placement uses all eligible captured panes |
+| `PaneRange`, `MaxPanes` | Limit rendering distance and optionally surface count; `MaxPanes=0` (default) draws all in-view surfaces; placement uses all eligible captured panes |
 | `GlassOpacity`, `StainedGlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass; stained artwork has its own opacity |
 | `GlassNormalStrength`, `GlassDistortionPixels` | Adjust glass surface waviness |
 | `Brightness`, `Anisotropy` | Adjust exterior brightness and texture filtering |

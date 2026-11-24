@@ -1,5 +1,7 @@
 // Replay reviewed building placements through the live mapping pipeline.
 #include "TestSupport.h"
+#include "config/LiveSettings.h"
+#include "rendering/WindowVisibility.h"
 #include "scene/BuildingFacade.h"
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementRules.h"
@@ -332,6 +334,67 @@ void CheckCapture(const PlacementCapture& capture)
             }
         }
     }
+}
+
+// Sweep a dense captured room through the renderer's visibility selection without dropping glass.
+void CheckDenseRoomVisibility()
+{
+    struct Window
+    {
+        WindowSurface pane;
+    };
+    const auto captured = ReadPanes(recapturedCathedralCapture.inside, recapturedCathedralCapture.meshes, false);
+    std::vector<Window> windows;
+    Vec3 eye{};
+    for (const auto& pane : captured.surfaces)
+    {
+        windows.push_back({pane});
+        eye = eye + pane.center;
+    }
+    eye = {eye.x / windows.size(), eye.y / windows.size(), eye.z / windows.size()};
+    const LiveSettings settings;
+    size_t maximumVisible = 0;
+    for (float yawDegrees : {0.f, 5.f, 10.f, 15.f, 20.f})
+    {
+        for (float pitchDegrees : {30.f, 35.f, 40.f, 45.f})
+        {
+            const float yaw = yawDegrees * std::numbers::pi_v<float> / 180;
+            const float pitch = pitchDegrees * std::numbers::pi_v<float> / 180;
+            const Vec3 forward{std::cos(yaw) * std::cos(pitch), std::sin(yaw) * std::cos(pitch), std::sin(pitch)};
+            const Vec3 right{-std::sin(yaw), std::cos(yaw), 0};
+            const Vec3 up{-std::cos(yaw) * std::sin(pitch), -std::sin(yaw) * std::sin(pitch), std::cos(pitch)};
+            const float vertical = std::tan(35.f * std::numbers::pi_v<float> / 180);
+            const float horizontal = vertical * 3440.f / 1440;
+            Mat4 view{};
+            const Vec3 rows[]{right, up, forward, forward};
+            const float scales[]{1 / horizontal, 1 / vertical, 6000.f / 5985, 1};
+            for (unsigned row = 0; row < 4; ++row)
+            {
+                view.m[row][0] = rows[row].x * scales[row];
+                view.m[row][1] = rows[row].y * scales[row];
+                view.m[row][2] = rows[row].z * scales[row];
+                view.m[row][3] = -WindowDot(rows[row], eye) * scales[row];
+            }
+            view.m[2][3] -= 15.f * 6000 / 5985;
+            const auto visible = SelectVisibleWindows(std::span<const Window>(windows), view, eye,
+                                                       settings.paneRange, settings.maxPanes);
+            const SphereFrustum frustum(view);
+            size_t expected = 0;
+            for (const auto& window : windows)
+            {
+                if (Distance2(window.pane.center, eye) <= settings.paneRange * settings.paneRange &&
+                    frustum.Visible(window.pane.center, window.pane.radius))
+                {
+                    ++expected;
+                    Require(std::find(visible.begin(), visible.end(), &window) != visible.end(),
+                            "camera movement dropped an in-view glass surface under the default settings");
+                }
+            }
+            Require(visible.size() == expected, "window selection retained out-of-view surfaces");
+            maximumVisible = std::max(maximumVisible, expected);
+        }
+    }
+    Require(maximumVisible > 96, "dense room regression no longer exceeds the former pane limit");
 }
 
 // Require independent multipart evidence and preserve existing isolated-pane placements.
@@ -1016,6 +1079,7 @@ int main()
                       {"Cathedral doorway repair retains reviewed connected-shell windows",
                        [] { CheckCapture(recapturedCathedralCapture); }},
                       {"Cathedral completion requires independent unambiguous evidence", CheckCathedralCompletionEvidence},
+                      {"Dense room keeps all in-view glass while the camera turns", CheckDenseRoomVisibility},
                       {"Independent and remote doors keep separate facades", CheckUnrelatedFacadeEntrances},
                       {"Inn doorways use the appropriate room and facade", CheckSplitInnEntrances},
                       {"Inn downstairs views stay on the doorway level", CheckInnDoorwayLevel},

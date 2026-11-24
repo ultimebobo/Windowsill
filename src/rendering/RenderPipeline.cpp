@@ -3,6 +3,7 @@
 #include "config/SettingsStore.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/PipelineStateGuard.h"
+#include "rendering/WindowVisibility.h"
 
 namespace ws
 {
@@ -91,29 +92,12 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
         return;
     }
     // Rendering limits are applied only after placement has used the full layout.
-    const SphereFrustum roomFrustum(state.params.view);
-    const float paneRangeSquared = settings.paneRange * settings.paneRange;
-    std::vector<const MappedWindow*> visibleWindows;
-    for (const auto& window : windows)
-    {
-        if (Distance2(window.pane.center, packet->playerPosition) <= paneRangeSquared &&
-            roomFrustum.Visible(window.pane.center, window.pane.radius))
-        {
-            visibleWindows.push_back(&window);
-        }
-    }
+    const auto visibleWindows = SelectVisibleWindows(std::span<const MappedWindow>(windows),
+                                                     state.params.view, packet->playerPosition,
+                                                     settings.paneRange, settings.maxPanes);
     if (visibleWindows.empty())
     {
         return;
-    }
-    if (visibleWindows.size() > settings.maxPanes)
-    {
-        std::stable_sort(visibleWindows.begin(), visibleWindows.end(),
-                         [&](const MappedWindow* a, const MappedWindow* b)
-                         {
-                             return Distance2(a->pane.center, packet->playerPosition) <
-                                    Distance2(b->pane.center, packet->playerPosition);
-                         });
     }
     if (!shadows.Render(packet, gpu, bindings, state.params, state.viewport,
                         state.animationElapsed))
@@ -123,10 +107,6 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     const auto baseline = state.params;
     for (const auto* visible : visibleWindows)
     {
-        if (state.paneDraws >= settings.maxPanes)
-        {
-            break;
-        }
         const auto& window = *visible;
         state.params = baseline;
         state.params.exteriorDepth.z = 1;

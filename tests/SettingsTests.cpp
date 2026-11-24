@@ -80,7 +80,7 @@ void CheckMenuPresentation()
         {"Anisotropy", "x"}, {"Brightness", "x"}, {"InteriorScale", "x"},
     };
     std::set<std::string_view> hinted{
-        "ExteriorSampleScale", "CaptureSeconds", "AutoApertures", "IncludeTextures", "DebugView",
+        "ExteriorSampleScale", "CaptureSeconds", "AutoApertures", "IncludeTextures", "DebugView", "MaxPanes",
     };
     const auto check = [&](const auto& settings)
     {
@@ -209,6 +209,33 @@ void CheckRoundTrip()
             "saving rewrote the base INI");
 }
 
+// Keep unlimited panes as the shipped default and preserve explicit limits through load/save.
+void CheckPaneLimit(const std::filesystem::path& shippedIni)
+{
+    Require(LiveSettings{}.maxPanes == 0, "default settings limited visible glass surfaces");
+    SettingsStore shipped;
+    shipped.Load(shippedIni);
+    Require(shipped.Read().current->maxPanes == 0, "the shipped INI limited visible glass surfaces");
+
+    const SettingsFiles files("pane-limit");
+    {
+        std::ofstream ini(files.base);
+        ini << "[Windowsill]\nMaxPanes=96\n";
+    }
+    SettingsStore store;
+    store.Load(files.base);
+    Require(store.Read().current->maxPanes == 96, "an existing explicit pane budget was discarded");
+    for (unsigned limit : {0u, 12u, 0u})
+    {
+        auto edited = *store.Read().current;
+        edited.maxPanes = limit;
+        store.Publish(edited, false);
+        Require(store.Read().current->maxPanes == limit && store.Save(), "pane limit was clamped or could not be saved");
+        store.Load(files.base);
+        Require(store.Read().current->maxPanes == limit, "pane limit did not survive restart");
+    }
+}
+
 // Verify edits remain active after a save failure and can be saved on retry.
 void CheckFailedSave()
 {
@@ -330,6 +357,7 @@ int main(int argc, char** argv)
                       {"menu units and inline guidance", CheckMenuPresentation},
                       {"per-control tooltip order and fallback", CheckMenuHelpOrder},
                       {"live edits and restart persistence", CheckRoundTrip},
+                      {"unlimited and explicit pane limits", [&] { CheckPaneLimit(argv[1]); }},
                       {"save error and retry", CheckFailedSave},
                       {"live capture and discovery changes", CheckCaptureChanges},
                       {"independent stained-glass opacity", CheckStainedGlassOpacity}});
