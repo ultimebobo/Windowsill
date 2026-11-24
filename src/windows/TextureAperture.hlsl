@@ -77,9 +77,11 @@ void ClassifyStainedGlass(uint lane : SV_GroupIndex)
         }
         InterlockedAdd(StainedSamples, 1);
         float chroma = high - low;
-        // Weathered artwork can have muted pigments. Require both measurable color
-        // separation and relative saturation so near-neutral compression noise stays ordinary.
-        if (chroma < 0.025 || chroma < high * 0.12)
+        // Weathered artwork can retain distinct hues at low saturation. Require
+        // measurable channel separation as well, so dark compression noise and
+        // bright near-neutral variation stay ordinary. Palette coverage below
+        // still rejects small stains and requires substantial distinct pigments.
+        if (chroma < 0.02 || chroma < high * 0.08)
         {
             continue;
         }

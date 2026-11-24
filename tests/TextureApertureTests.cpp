@@ -1,4 +1,4 @@
-// Verify aperture generation using synthetic diffuse, normal, and companion maps.
+// Verify aperture generation and glass opacity classification using synthetic material maps.
 #include "D3DTestSupport.h"
 #include "windows/TextureAperture.h"
 #include "windows/WindowAlignment.h"
@@ -172,6 +172,55 @@ void CheckStainedGlassClassification(TextureMaskFixture& fixture)
     pixels[1] = 0xffb05030;
     auto stains = fixture.MakeTexture(32, 32, pixels);
     Require(!fixture.IsStainedGlass(stains.Get()), "Isolated stains changed the opacity of ordinary panes");
+}
+// Recognize low-saturation pigments without promoting neutral noise, shading, or tiny colored marks.
+void CheckMutedStainedGlassClassification(TextureMaskFixture& fixture)
+{
+    constexpr unsigned size = 32;
+    std::vector<std::uint32_t> pigments(size * size);
+    std::vector<std::uint32_t> faintPigments(size * size);
+    std::vector<std::uint32_t> noise(size * size);
+    std::vector<std::uint32_t> brightNoise(size * size);
+    std::vector<std::uint32_t> tinted(size * size);
+    std::vector<std::uint32_t> sparse(size * size, 0xff606060);
+    for (unsigned y = 0; y < size; ++y)
+    {
+        for (unsigned x = 0; x < size; ++x)
+        {
+            const unsigned index = y * size + x;
+            pigments[index] = x < size / 2 ? 0xff60606a : 0xff6a6060;
+            faintPigments[index] = x < size / 2 ? 0xff3c3c42 : 0xff423c3c;
+            noise[index] = x < size / 2 ? 0xff202024 : 0xff242020;
+            brightNoise[index] = x < size / 2 ? 0xffb4b4ba : 0xffbab4b4;
+            const unsigned shade = 48 + (x + y) % 80;
+            tinted[index] = 0xff000000 | shade | ((shade + 8) << 8) | ((shade + 16) << 16);
+            if (x < 2)
+            {
+                sparse[index] = x == 0 ? 0xff60606a : 0xff6a6060;
+            }
+        }
+    }
+    for (bool srgb : {false, true})
+    {
+        auto artwork = fixture.MakeTexture(size, size, pigments, srgb);
+        Require(fixture.IsStainedGlass(artwork.Get(), srgb),
+                "Substantial muted pigments did not receive stained-glass opacity");
+        auto faintArtwork = fixture.MakeTexture(size, size, faintPigments, srgb);
+        Require(fixture.IsStainedGlass(faintArtwork.Get(), srgb),
+                "Faint but distinct pigments did not receive stained-glass opacity");
+        auto neutral = fixture.MakeTexture(size, size, noise, srgb);
+        Require(!fixture.IsStainedGlass(neutral.Get(), srgb),
+                "Near-neutral color noise was mistaken for stained artwork");
+        auto brightNeutral = fixture.MakeTexture(size, size, brightNoise, srgb);
+        Require(!fixture.IsStainedGlass(brightNeutral.Get(), srgb),
+                "Low-saturation color noise was mistaken for stained artwork");
+        auto shading = fixture.MakeTexture(size, size, tinted, srgb);
+        Require(!fixture.IsStainedGlass(shading.Get(), srgb),
+                "Shading in a single tinted pigment was mistaken for stained artwork");
+        auto marks = fixture.MakeTexture(size, size, sparse, srgb);
+        Require(!fixture.IsStainedGlass(marks.Get(), srgb),
+                "Small muted marks changed the opacity of ordinary glass");
+    }
 }
 // Verify glass, shutters, mullions, and sRGB handling.
 void CheckGlassClassification(TextureMaskFixture& fixture)
@@ -1714,6 +1763,7 @@ int main()
     TextureMaskFixture fixture;
     return test::Run({
         {"CheckStainedGlassClassification", [&] { CheckStainedGlassClassification(fixture); }},
+        {"CheckMutedStainedGlassClassification", [&] { CheckMutedStainedGlassClassification(fixture); }},
         {"CheckGlassClassification", [&] { CheckGlassClassification(fixture); }},
         {"CheckTextureReplacer", [&] { CheckTextureReplacer(fixture); }},
         {"CheckMottledGlass", [&] { CheckMottledGlass(fixture); }},
