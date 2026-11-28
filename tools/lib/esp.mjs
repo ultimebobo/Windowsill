@@ -25,7 +25,7 @@ function pluginHeader() {
   header.writeUInt32LE(0x801, 8);
   return record('TES4', 0x200, 0, Buffer.concat([
     subrecord('HEDR', header),
-    subrecord('CNAM', terminatedString('Windowsill contributors')),
+    subrecord('CNAM', terminatedString('ultimebobo')),
     subrecord('SNAM',
               terminatedString(`Windowsill ${
                   release.version} experimental. Native exterior snapshot renderer; no cell overrides.`)),

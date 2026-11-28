@@ -7,7 +7,7 @@
 SKSEPluginInfo(
     .Version = {0, 2, 48, 0},
     .Name = "Windowsill"sv,
-    .Author = "Windowsill contributors"sv,
+    .Author = "ultimebobo"sv,
     // CommonLibSSE-NG selects engine layouts for each runtime. Declaring this Dependent
     // without the post-629 flag makes SKSE reject the DLL before SKSEPlugin_Load is called.
     .StructCompatibility = SKSE::StructCompatibility::Independent,
