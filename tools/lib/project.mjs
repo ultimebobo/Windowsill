@@ -3,8 +3,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
-export const release =
-    Object.freeze({version : '0.2.48', companionVersion : 248, commonLibVersion : '15.2.0'});
+const version = '1.0.0';
+const [major, minor, patch] = version.split('.').map(Number);
+export const release = Object.freeze({
+  version,
+  companionVersion : major * 10000 + minor * 100 + patch,
+  commonLibVersion : '15.2.0'
+});
 export const sourceArchiveName = `Windowsill-${release.version}-source.zip`;
 export const modArchiveName = `Windowsill-${release.version}.zip`;
 export const dependencyArchives = Object.freeze([

@@ -1,6 +1,6 @@
 # Windowsill
 
-Windowsill is an experimental SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
+Windowsill is an SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
 
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
 
@@ -23,8 +23,6 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 Windowsill does not replace architecture or override cells, worldspaces, placed references, or navigation meshes. Its lightweight companion ESP contains only a metadata global. No Papyrus scripts or plugin save data are used.
 
 For component responsibilities, dependency contracts and the scene/render workflow, see [the architecture guide](ARCHITECTURE.md).
-
-**The project is experimental. Automated checks cover rendering and geometry logic, but in-game visual acceptance, performance, and broad compatibility remain unverified.**
 
 ## Requirements
 

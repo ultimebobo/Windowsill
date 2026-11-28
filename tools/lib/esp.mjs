@@ -28,7 +28,7 @@ function pluginHeader() {
     subrecord('CNAM', terminatedString('ultimebobo')),
     subrecord('SNAM',
               terminatedString(`Windowsill ${
-                  release.version} experimental. Native exterior snapshot renderer; no cell overrides.`)),
+                  release.version}. Native exterior snapshot renderer; no cell overrides.`)),
     subrecord('MAST', terminatedString('Skyrim.esm')),
     subrecord('DATA', Buffer.alloc(8)),
   ]));
