@@ -420,7 +420,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     const bool wind = property->flags.any(Flag::kTreeAnim) || feature == MaterialFeature::kTreeAnim;
     draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD) ? 1.f : 0.f;
     draw.cullExteriorBackFaces =
-        CullWindBackFaces(lighting != nullptr, wind, property->flags.any(Flag::kTwoSided));
+        CullThinSurfaceBackFaces(lighting != nullptr, wind, draw.surface.x >= 0,
+                                 property->flags.any(Flag::kTwoSided));
     D3D11_SHADER_RESOURCE_VIEW_DESC textureView{};
     draw.diffuse->GetDesc(&textureView);
     draw.diffuseSRGB = textureView.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||

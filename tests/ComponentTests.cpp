@@ -673,8 +673,8 @@ void CheckWindOpacity(RenderDevice& gpu, const Config& settings)
     gpu.context->ClearState();
 }
 
-// Render opposing, intersecting fabric layers with different vertex colors from both sides.
-void CheckWindSidedness(RenderDevice& gpu, const Config& settings)
+// Render opposing fabric layers for animated and static cutout materials from both sides.
+void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
 {
     gpu.context->ClearState();
     Require(gpu.Resize(64, 64, 1), "fabric render target was unavailable");
@@ -717,14 +717,16 @@ void CheckWindSidedness(RenderDevice& gpu, const Config& settings)
     params.ambient = {1, 1, 1, 0};
     params.view.m[1][1] = params.view.m[3][3] = 256;
     // Use the production rasterizer and color/depth shaders with a reversed-Z perspective.
-    const auto render = [&](bool wind, bool twoSided, float cameraDirection, float shift)
+    const auto render = [&](bool wind, bool cutout, bool twoSided, float cameraDirection, float shift)
     {
         const float clear[4]{};
         auto* color = gpu.sceneRTV.Get();
         gpu.context->ClearRenderTargetView(color, clear);
         gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
         gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
-        draw.cullExteriorBackFaces = CullWindBackFaces(true, wind, twoSided);
+        draw.surface.x = cutout ? .5f : -1.f;
+        draw.surface.y = 6;
+        draw.cullExteriorBackFaces = CullThinSurfaceBackFaces(true, wind, draw.surface.x >= 0, twoSided);
         gpu.context->RSSetState(gpu.SceneryRasterizer(draw));
         params.view.m[0][0] = 256 * cameraDirection;
         params.view.m[0][3] = shift;
@@ -734,17 +736,21 @@ void CheckWindSidedness(RenderDevice& gpu, const Config& settings)
         gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
         return std::pair{ReadExteriorColor(gpu, 16, 32), ReadExteriorColor(gpu, 48, 32)};
     };
-    const auto [oldLeft, oldRight] = render(false, false, 1, 0);
+    const auto [oldLeft, oldRight] = render(false, false, false, 1, 0);
     Require(oldLeft.x > .4f && oldRight.y > .4f, "the opposite layer did not cut across the reference fabric");
-    for (const float shift : {-16.f, 0.f, 16.f})
+    for (const bool wind : {true, false})
     {
-        const auto [frontLeft, frontRight] = render(true, false, 1, shift);
-        const auto [backLeft, backRight] = render(true, false, -1, shift);
-        Require(frontLeft.x > .4f && frontRight.x > .4f && backLeft.y > .4f && backRight.y > .4f,
-                "a single-sided wind material showed the facing-away layer or lost its visible side");
+        for (const float shift : {-16.f, 0.f, 16.f})
+        {
+            const auto [frontLeft, frontRight] = render(wind, !wind, false, 1, shift);
+            const auto [backLeft, backRight] = render(wind, !wind, false, -1, shift);
+            Require(frontLeft.x > .4f && frontRight.x > .4f && backLeft.y > .4f && backRight.y > .4f,
+                    "a single-sided wind or static cutout material showed its opposing layer");
+        }
+        const auto [twoSidedLeft, twoSidedRight] = render(wind, !wind, true, 1, 0);
+        Require(twoSidedLeft.x > .4f && twoSidedRight.y > .4f,
+                "an authored two-sided wind or static cutout material was culled");
     }
-    const auto [twoSidedLeft, twoSidedRight] = render(true, true, 1, 0);
-    Require(twoSidedLeft.x > .4f && twoSidedRight.y > .4f, "an authored two-sided wind material was culled");
     gpu.context->ClearState();
 }
 
@@ -1706,7 +1712,7 @@ int main()
             {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
             {"stable exterior detail across LOD overlaps", [&] { CheckExteriorLODDepth(gpu, settings); }},
             {"wind and LOD vertex opacity", [&] { CheckWindOpacity(gpu, settings); }},
-            {"opposing wind-animated fabric faces", [&] { CheckWindSidedness(gpu, settings); }},
+            {"opposing animated and static cutout faces", [&] { CheckThinSurfaceSidedness(gpu, settings); }},
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},

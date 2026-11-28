@@ -38,10 +38,10 @@ inline constexpr bool IgnoreVertexOpacity(bool lighting, bool wind, bool objectL
     return lighting && (wind || objectLOD);
 }
 
-// Single-sided wind materials may author each side of a thin mesh as a separate surface.
-inline constexpr bool CullWindBackFaces(bool lighting, bool wind, bool twoSided) noexcept
+// Wind and cutout materials can author opposing faces on the same thin surface.
+inline constexpr bool CullThinSurfaceBackFaces(bool lighting, bool wind, bool alphaTest, bool twoSided) noexcept
 {
-    return lighting && wind && !twoSided;
+    return lighting && (wind || alphaTest) && !twoSided;
 }
 
 // Both segmented shape types share the sub-index range layout.

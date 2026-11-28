@@ -7,7 +7,7 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 ## Features
 
 - Shape-context correspondence with courtyard walls, constrained storeys, connected building pieces and aperture scales, with profiled glass and automatic texture-based detection for other window materials.
-- Two-sided retained scenery and shadow casters, with facade clipping and perspective that follows camera movement.
+- Retained scenery and shadow casters, with facade clipping and perspective that follows camera movement. Wind and cutout surfaces preserve authored sidedness to prevent opposing layers from flickering.
 - Glass masks that preserve painted frames and leading, with depth checks so room objects still obscure the view.
 - Current-hour weather lighting, directional ambient colors, moving sunlight and retained-scenery shadows, exterior image-space grading, fog, selected cloud layers, and precipitation using the active weather's particle textures and settings.
 - Glass transmission with the original texture's color and surface variation, subtle distortion, and angle-dependent reflections.

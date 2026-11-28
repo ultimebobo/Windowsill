@@ -82,6 +82,36 @@ void CheckUnsupportedEffectFades()
             "heat-distortion exclusion changed");
 }
 
+// Check captured static roof materials and preserve the other scenery sidedness rules.
+void CheckThinSurfaceSidedness()
+{
+    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+    using Flags = decltype(RE::BSShaderProperty::flags);
+    // Both stock market roof meshes use these shader and alpha-property flags.
+    const Flags flags{static_cast<Flag>(0x0000802182400300ull)};
+    constexpr std::uint16_t alphaFlags = 0x12ec;
+    const bool roofAlphaTest = (alphaFlags & (1 << 9)) != 0;
+    Require(!flags.any(Flag::kTreeAnim) && roofAlphaTest,
+            "the captured roofs no longer exercise static cutout geometry");
+    Require(ws::CullThinSurfaceBackFaces(true, flags.any(Flag::kTreeAnim), roofAlphaTest,
+                                         flags.any(Flag::kTwoSided)),
+            "a static cutout roof still renders its opposing underside");
+    for (const bool wind : {false, true})
+    {
+        for (const bool alphaTest : {false, true})
+        {
+            Require(!ws::CullThinSurfaceBackFaces(true, wind, alphaTest, true),
+                    "an explicitly two-sided lighting material lost its back face");
+            Require(!ws::CullThinSurfaceBackFaces(false, wind, alphaTest, false),
+                    "an effect material inherited lighting-material culling");
+        }
+    }
+    Require(!ws::CullThinSurfaceBackFaces(true, false, false, false),
+            "ordinary opaque scenery lost its two-sided replay");
+    Require(ws::CullThinSurfaceBackFaces(true, true, false, false),
+            "a wind material lost its original back-face culling");
+}
+
 // Separate object LOD proxies from normal scenery.
 void CheckProxyClassification()
 {
@@ -363,6 +393,7 @@ int main()
         {"editor marker flags", CheckEditorMarkers},
         {"app culling and animated static roots", CheckExteriorDetailVisibility},
         {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},
+        {"static cutout roof and authored material sidedness", CheckThinSurfaceSidedness},
         {"CheckProxyClassification", CheckProxyClassification},
         {"CheckVisibleRanges", CheckVisibleRanges},
         {"CheckMeshLOD", CheckMeshLOD},
