@@ -76,7 +76,7 @@ Hover over a control for details. Sliders show units where applicable, and numer
 
 Select **Save settings** on any Windowsill page to save all pending edits. Skyrim reads `SKSE/Plugins/Windowsill.user.ini` over `Windowsill.ini` on startup. To change an overridden value outside the game, edit or remove its entry in `Windowsill.user.ini` before launching Skyrim.
 
-On the **Glass** page, **Compare with saved glass values** switches the rendered appearance between your edits and the last saved values. **Reset to saved glass values** discards the pending glass edits.
+Select **Reset to saved values** on the **Rendering**, **Capture**, **Discovery**, or **Diagnostics** page to discard that page's pending edits. Other pages keep their pending edits. On the **Glass** page, **Compare with saved glass values** switches the rendered appearance between your edits and the last saved values. **Reset to saved glass values** discards the pending glass edits.
 
 Skyrim's console also supports all eight controls. Use `setgs fWindowsillGlassOpacity 0.7`, then close the console to see the new appearance. Use `getgs fWindowsillGlassOpacity` to read the edited value.
 

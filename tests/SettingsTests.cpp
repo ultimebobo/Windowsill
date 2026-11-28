@@ -209,6 +209,86 @@ void CheckRoundTrip()
             "saving rewrote the base INI");
 }
 
+// Restore every page's typed settings without touching other edits, saved values, or disk.
+void CheckPageResets()
+{
+    const SettingsFiles files("page-resets");
+    const std::string overrides = "[Windowsill]\nBrightness=1.75\nMaxDraws=4096\n"
+                                  "IncludeTextures=glass,window\nDiagnostics=1\nGlassTint=0.42\n";
+    {
+        std::ofstream ini(files.base);
+        ini << "[Windowsill]\nPaneRange=3500\nCaptureRadius=10000\nExcludeTextures=decoration\n";
+        std::ofstream user(files.user);
+        user << overrides;
+    }
+    SettingsStore store;
+    store.Load(files.base);
+    const auto initial = store.Read();
+    auto edited = *initial.current;
+    const auto changeNumbers = [&](const auto& settings)
+    {
+        for (const auto& setting : settings)
+        {
+            auto& value = edited.*setting.member;
+            value = NormalizeSetting(setting, value == setting.minimum ? setting.maximum : setting.minimum, value);
+        }
+    };
+    changeNumbers(floatSettings);
+    changeNumbers(integerSettings);
+    for (const auto& setting : booleanSettings)
+    {
+        edited.*setting.member = !(edited.*setting.member);
+    }
+    edited.include.clear();
+    edited.exclude = {"different"};
+    edited.glass.tint = 0.9f;
+
+    for (const auto page : {SettingsPage::Rendering, SettingsPage::Capture,
+                            SettingsPage::Discovery, SettingsPage::Diagnostics})
+    {
+        store.Publish(edited, true);
+        const auto pending = store.Read();
+        store.ResetPage(page);
+        const auto reset = store.Read();
+        const auto check = [&](const auto& settings)
+        {
+            for (const auto& setting : settings)
+            {
+                const auto& expected = setting.page == page ? *initial.saved : edited;
+                Require((*reset.current).*setting.member == expected.*setting.member, setting.key);
+            }
+        };
+        check(floatSettings);
+        check(integerSettings);
+        check(booleanSettings);
+        check(textureSettings);
+        Require(reset.current->glass == edited.glass && reset.compareGlass,
+                "resetting another page changed glass edits or comparison mode");
+        Require(reset.saved == initial.saved && *pending.current == edited &&
+                    initial.current == initial.saved && reset.saveStatus == SettingsSaveStatus::Ready,
+                "a page reset changed its baseline, previous snapshots, or reported a save");
+        store.ResetPage(page);
+        Require(store.Read().current == reset.current, "resetting an unchanged page republished settings");
+    }
+    {
+        std::ifstream user(files.user);
+        const std::string contents((std::istreambuf_iterator<char>(user)), {});
+        Require(contents == overrides, "a page reset wrote to the saved INI");
+    }
+
+    store.Publish(edited, false);
+    Require(store.Save(), "could not advance the reset baseline");
+    auto pending = edited;
+    pending.brightness = initial.saved->brightness;
+    pending.captureRadius = initial.saved->captureRadius;
+    store.Publish(pending, false);
+    store.ResetPage(SettingsPage::Rendering);
+    const auto reset = store.Read();
+    Require(reset.current->brightness == edited.brightness &&
+                reset.current->captureRadius == pending.captureRadius && !reset.compareGlass,
+            "a page reset ignored the latest save or overwrote a later edit on another page");
+}
+
 // Keep unlimited panes as the shipped default and preserve explicit limits through load/save.
 void CheckPaneLimit(const std::filesystem::path& shippedIni)
 {
@@ -357,6 +437,7 @@ int main(int argc, char** argv)
                       {"menu units and inline guidance", CheckMenuPresentation},
                       {"per-control tooltip order and fallback", CheckMenuHelpOrder},
                       {"live edits and restart persistence", CheckRoundTrip},
+                      {"per-page reset to saved values", CheckPageResets},
                       {"unlimited and explicit pane limits", [&] { CheckPaneLimit(argv[1]); }},
                       {"save error and retry", CheckFailedSave},
                       {"live capture and discovery changes", CheckCaptureChanges},

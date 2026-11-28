@@ -1,4 +1,4 @@
-// Read the base INI and atomically save the menu's overrides as a separate INI.
+// Load, reset, and publish live settings, saving menu overrides as a separate INI.
 #include "config/SettingsStore.h"
 #include "core/ProcessLifetime.h"
 #include <Windows.h>
@@ -245,6 +245,21 @@ void SettingsStore::Publish(LiveSettings edited, bool compareGlass)
         snapshot.saveStatus = SettingsSaveStatus::Ready;
     }
     snapshot.compareGlass = compareGlass;
+}
+
+// Restore only the selected page, preserving other pending edits and the glass comparison.
+void SettingsStore::ResetPage(SettingsPage page)
+{
+    const auto before = Read();
+    auto edited = *before.current;
+    VisitSettings([&](const auto& setting)
+    {
+        if (setting.page == page)
+        {
+            edited.*setting.member = (*before.saved).*setting.member;
+        }
+    });
+    Publish(std::move(edited), before.compareGlass);
 }
 
 // Save the edited snapshot and advance the comparison baseline after a successful write.

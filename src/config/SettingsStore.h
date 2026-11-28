@@ -32,6 +32,9 @@ class SettingsStore
     // Publish an edited copy of the current settings on the game thread.
     void Publish(LiveSettings edited, bool compareGlass);
 
+    // Discard pending edits on one menu page using the latest saved values on the game thread.
+    void ResetPage(SettingsPage page);
+
     // Save current edits and update the comparison baseline on the game thread.
     bool Save();
 

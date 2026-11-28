@@ -1,4 +1,4 @@
-// Add optional live settings pages through the framework's exported widget API.
+// Add optional live settings pages with save and per-page reset controls through the widget API.
 #include "plugin/GlassTuning.h"
 #include "config/SettingsStore.h"
 #include "core/PCH.h"
@@ -157,6 +157,11 @@ template <SettingsPage Page> void __stdcall DrawSettingsPage()
     DrawSettings<Page>(booleanSettings, *snapshot.current);
     DrawSettings<Page>(integerSettings, *snapshot.current);
     DrawSettings<Page>(textureSettings, *snapshot.current);
+    if (widgets.help.Draw({"Discard pending edits on this page and return to its saved values."},
+                          [] { return widgets.button("Reset to saved values"); }))
+    {
+        gameTasks->AddTask([] { GameSettings().ResetPage(Page); });
+    }
     DrawSave(snapshot);
 }
 
