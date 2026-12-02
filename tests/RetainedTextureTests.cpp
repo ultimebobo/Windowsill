@@ -1,5 +1,6 @@
+// Verify independent texture-view reuse, descriptor invalidation, and resource retirement.
 #include "TestSupport.h"
-#include "rendering/RetainedTexture.h"
+#include "rendering/RetainedTextureCache.h"
 #include <array>
 #include <vector>
 
@@ -8,6 +9,7 @@ namespace
 using Microsoft::WRL::ComPtr;
 using test::Require;
 
+// Require successful setup of the software-device fixture.
 void RequireD3D(HRESULT result)
 {
     Require(SUCCEEDED(result), "texture lifetime fixture D3D call failed");
@@ -18,48 +20,59 @@ void RequireD3D(HRESULT result)
 class HostView final : public ID3D11ShaderResourceView
 {
   public:
+    // Wrap the borrowed host interface without extending its simulated lifetime.
     explicit HostView(ID3D11ShaderResourceView* view) : view(view) {}
+    // Simulate host retirement independently of outside COM reference counts.
     void Retire()
     {
         retired = true;
         view.Reset();
     }
+    // Reject unsupported host queries in the lifetime fixture.
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** output) override
     {
         *output = nullptr;
         return E_NOINTERFACE;
     }
+    // Record attempts to retain a host-managed view.
     ULONG STDMETHODCALLTYPE AddRef() override
     {
         ++retainedCalls;
         lateCalls += retired;
         return ++references;
     }
+    // Record releases that incorrectly occur after host retirement.
     ULONG STDMETHODCALLTYPE Release() override
     {
         lateCalls += retired;
         return --references;
     }
+    // Forward a borrowed device query while the host is live.
     void STDMETHODCALLTYPE GetDevice(ID3D11Device** output) override
     {
         view->GetDevice(output);
     }
+    // Keep host-private data outside this interface-lifetime fixture.
     HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override
     {
         return E_NOTIMPL;
     }
+    // Reject private-data writes on the simulated host view.
     HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override
     {
         return E_NOTIMPL;
     }
+    // Reject retained private interfaces on the simulated host view.
     HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override
     {
         return E_NOTIMPL;
     }
+    // Expose the resource while the live host owns its view.
     void STDMETHODCALLTYPE GetResource(ID3D11Resource** output) override
     {
         view->GetResource(output);
     }
+    // Preserve the host descriptor for independent view creation.
     void STDMETHODCALLTYPE GetDesc(D3D11_SHADER_RESOURCE_VIEW_DESC* output) override
     {
         view->GetDesc(output);
@@ -73,6 +86,7 @@ class HostView final : public ID3D11ShaderResourceView
     bool retired{};
 };
 
+// Create a texture fixture with a restricted exposed mip range.
 ComPtr<ID3D11ShaderResourceView> MakeView(ID3D11Device& device, bool cube)
 {
     D3D11_TEXTURE2D_DESC texture{};
@@ -106,6 +120,7 @@ ComPtr<ID3D11ShaderResourceView> MakeView(ID3D11Device& device, bool cube)
     return view;
 }
 
+// Reproduce the unsafe host-reference retention that independent views prevent.
 void CheckRetirementFailure(ID3D11Device& device)
 {
     auto view = MakeView(device, true);
@@ -117,6 +132,7 @@ void CheckRetirementFailure(ID3D11Device& device)
     Require(host.lateCalls == 1, "old view retention did not reproduce a call after host retirement");
 }
 
+// Verify retained views and copied snapshots survive host unload with the same pixels.
 void CheckRetainedView(ID3D11Device& device, bool cube)
 {
     auto original = MakeView(device, cube);
@@ -170,6 +186,7 @@ void CheckRetainedView(ID3D11Device& device, bool cube)
     Require(host.lateCalls == 0, "snapshot cleanup called a retired host view");
 }
 
+// Reject absent sources and mismatched texture dimensions.
 void CheckInvalidInputs(ID3D11Device& device)
 {
     Require(!ws::RetainTextureView(nullptr), "null source was retained");
@@ -179,6 +196,7 @@ void CheckInvalidInputs(ID3D11Device& device)
     Require(!ws::RetainTextureView(flat.Get(), D3D11_SRV_DIMENSION_TEXTURECUBE),
             "2D surface accepted as an environment map");
 }
+// Compare independent views by their underlying resource and exposed pixels.
 void CheckTextureIdentity(ID3D11Device& device)
 {
     auto original = MakeView(device, false);
@@ -211,14 +229,115 @@ void CheckTextureIdentity(ID3D11Device& device)
     changed.Texture2D.MipLevels = 1;
     checkChangedView(changed);
 }
+// Repeated captures and changing visible draws must reuse existing resources without pinning the cache.
+void CheckCanonicalViewReuse(ID3D11Device& device)
+{
+    ws::RetainedTextureCache cache;
+    auto original = MakeView(device, false);
+    HostView host(original.Get());
+    auto first = cache.Acquire(&host);
+    auto alias = ws::RetainTextureView(original.Get());
+    Require(first && first->view.Get() != original.Get() && cache.Acquire(alias.Get()) == first,
+            "equivalent source views did not reuse one independent retained view");
+    for (unsigned refresh = 0; refresh < 128; ++refresh)
+    {
+        std::vector<ws::TextureLease> visible(128);
+        for (auto& draw : visible)
+        {
+            draw = cache.Acquire(&host);
+            Require(draw == first, "head-turn visibility changes recreated an unchanged texture view");
+        }
+        cache.PruneExpired();
+    }
+    Require(cache.Size() == 1 && host.retainedCalls == 0,
+            "view reuse retained a host-managed view or multiplied cache entries");
+    std::weak_ptr<const ws::RetainedTexture> weak = first;
+    original.Reset();
+    alias.Reset();
+    host.Retire();
+    Require(first->view && !weak.expired(), "host unload invalidated a retained draw's view");
+    first.reset();
+    Require(weak.expired(), "the cache kept an unused retained view alive");
+    cache.PruneExpired();
+    Require(cache.Size() == 0 && host.lateCalls == 0,
+            "retirement kept stale metadata or called the retired host view");
+}
+// Streaming changes and descriptor changes must not reuse views of different pixels.
+void CheckCanonicalViewInvalidation(ID3D11Device& device)
+{
+    ws::RetainedTextureCache cache;
+    Require(!cache.Acquire(nullptr), "null source entered the view cache");
+    for (bool cube : {false, true})
+    {
+        const auto dimension = cube ? D3D11_SRV_DIMENSION_TEXTURECUBE : D3D11_SRV_DIMENSION_TEXTURE2D;
+        auto source = MakeView(device, cube);
+        auto first = cache.Acquire(source.Get(), dimension);
+        Require(first && cache.Acquire(source.Get(), dimension) == first, "cube or 2D view was not reused");
+        Require(!cache.Acquire(source.Get(),
+                               cube ? D3D11_SRV_DIMENSION_TEXTURE2D : D3D11_SRV_DIMENSION_TEXTURECUBE),
+                "a view was retained with the wrong dimension");
+        ComPtr<ID3D11Resource> resource;
+        source->GetResource(&resource);
+        D3D11_SHADER_RESOURCE_VIEW_DESC descriptor{};
+        source->GetDesc(&descriptor);
+        for (unsigned change = 0; change < 3; ++change)
+        {
+            auto changed = descriptor;
+            if (change == 0)
+            {
+                changed.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+            if (change == 1)
+            {
+                changed.Texture2D.MostDetailedMip = 2;
+            }
+            if (change == 2)
+            {
+                changed.Texture2D.MipLevels = 1;
+            }
+            ComPtr<ID3D11ShaderResourceView> replacement;
+            RequireD3D(device.CreateShaderResourceView(resource.Get(), &changed, &replacement));
+            auto retained = cache.Acquire(replacement.Get(), dimension);
+            Require(retained && retained != first && cache.Acquire(replacement.Get(), dimension) == retained,
+                    "changed texture format or streaming mip range reused a stale retained view");
+        }
+        auto streamed = MakeView(device, cube);
+        Require(cache.Acquire(streamed.Get(), dimension) != first,
+                "a replacement GPU resource reused its predecessor's retained view");
+    }
+    // Metadata cleanup must be bounded and must leave live draw leases usable.
+    std::vector<ws::TextureLease> leases;
+    for (unsigned index = 0; index < 96; ++index)
+    {
+        auto source = MakeView(device, false);
+        leases.push_back(cache.Acquire(source.Get()));
+    }
+    auto live = leases.front();
+    leases.clear();
+    const auto before = cache.Size();
+    cache.PruneExpired(3);
+    Require(cache.Size() >= before - 3, "one cleanup step swept the entire weak cache");
+    for (unsigned sweep = 0; sweep < before; ++sweep)
+    {
+        cache.PruneExpired(3);
+    }
+    Require(cache.Size() == 1 && live->view, "incremental cleanup discarded live texture state");
+    live.reset();
+    cache.PruneExpired();
+    Require(cache.Size() == 0, "expired view metadata survived a complete cleanup sweep");
+}
 } // namespace
 
+// Run texture lifetime and cache regression checks on the software D3D device.
 int main()
 {
     ComPtr<ID3D11Device> device;
     RequireD3D(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                  &device, nullptr, nullptr));
     return test::Run({
+        {"canonical texture view reuse across captures", [&] { CheckCanonicalViewReuse(*device.Get()); }},
+        {"canonical view invalidation and bounded cleanup",
+         [&] { CheckCanonicalViewInvalidation(*device.Get()); }},
         {"old host-view retirement failure", [&] { CheckRetirementFailure(*device.Get()); }},
         {"retained environment map", [&] { CheckRetainedView(*device.Get(), true); }},
         {"retained surface texture", [&] { CheckRetainedView(*device.Get(), false); }},

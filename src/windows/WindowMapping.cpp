@@ -6,6 +6,8 @@
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementRules.h"
 #include <sstream>
+#include "core/AsyncFileWriter.h"
+#include "core/ProcessLifetime.h"
 
 namespace ws
 {
@@ -15,16 +17,15 @@ namespace
 bool SameMesh(const Draw& a, const Draw& b)
 {
     return a.vertices == b.vertices && a.indices == b.indices && a.owner == b.owner && a.stride == b.stride &&
-           a.windowCandidate == b.windowCandidate && a.aperture == b.aperture && a.autoAperture == b.autoAperture &&
-           a.hasUV == b.hasUV && a.uvOffset == b.uvOffset && a.clampMode == b.clampMode &&
-           std::memcmp(&a.uvTransform, &b.uvTransform, sizeof(Float4)) == 0 &&
-           (!a.autoAperture || (a.diffuseSRGB == b.diffuseSRGB && SameTexture2DView(a.diffuse.Get(), b.diffuse.Get()) &&
-                                SameTexture2DView(a.normal.Get(), b.normal.Get()) &&
-                                SameTexture2DView(a.apertureEnvironmentMask.Get(),
-                                                  b.apertureEnvironmentMask.Get()) &&
-                                SameTexture2DView(a.apertureGlow.Get(), b.apertureGlow.Get()) &&
-                                SameTexture2DView(a.apertureMaterialMask.Get(),
-                                                  b.apertureMaterialMask.Get()))) &&
+           a.windowCandidate == b.windowCandidate && a.aperture == b.aperture &&
+           a.autoAperture == b.autoAperture && a.hasUV == b.hasUV && a.uvOffset == b.uvOffset &&
+           a.clampMode == b.clampMode && std::memcmp(&a.uvTransform, &b.uvTransform, sizeof(Float4)) == 0 &&
+           (!a.autoAperture ||
+            (a.diffuseSRGB == b.diffuseSRGB && SameTexture2DView(a.diffuse.Get(), b.diffuse.Get()) &&
+             SameTexture2DView(a.normal.Get(), b.normal.Get()) &&
+             SameTexture2DView(a.apertureEnvironmentMask.Get(), b.apertureEnvironmentMask.Get()) &&
+             SameTexture2DView(a.apertureGlow.Get(), b.apertureGlow.Get()) &&
+             SameTexture2DView(a.apertureMaterialMask.Get(), b.apertureMaterialMask.Get()))) &&
            std::memcmp(&a.world, &b.world, sizeof(Mat4)) == 0 && a.ranges.size() == b.ranges.size() &&
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
@@ -156,6 +157,9 @@ void WindowMapping::Reset()
     facadeVolume = {};
     entrance.reset();
     mappingDigest.reset();
+    diagnosticWrite = {};
+    diagnosticsDirty = true;
+    diagnosticSnapshotCount = 0;
     loggedCounts = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
@@ -224,11 +228,12 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
         {
             materialReadbacks.erase(materialReadbacks.begin());
         }
-        materialReadbacks.push_back(
-            {draw.diffuse, draw.normal, draw.apertureEnvironmentMask, draw.apertureGlow, draw.apertureMaterialMask,
-             job.mask, draw.diffuseSRGB});
+        materialReadbacks.push_back({draw.diffuse, draw.normal, draw.apertureEnvironmentMask,
+                                     draw.apertureGlow, draw.apertureMaterialMask, job.mask,
+                                     draw.diffuseSRGB});
     }
-    if ((!valid && !(isInterior && draw.autoAperture)) || !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
+    if ((!valid && !(isInterior && draw.autoAperture)) ||
+        !CopyBuffer(draw.vertices.Get(), job.vertices, gpu) ||
         !CopyBuffer(draw.indices.Get(), job.indices, gpu))
     {
         meshes[index].ready = true;
@@ -390,6 +395,19 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         cell = frame.cell;
         host = frame.host;
     }
+    if (diagnosticWrite.valid() &&
+        diagnosticWrite.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        if (diagnosticWrite.get())
+        {
+            mappingDigest = pendingMappingDigest;
+        }
+        else
+        {
+            spdlog::warn("Could not write window mapping snapshot for {:08X}", cell);
+            dirty = diagnosticsDirty = true;
+        }
+    }
     // Bound CPU analysis as well as staging memory; one large mesh may exceed this slice.
     const auto analysisDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
     std::erase_if(pending, [&](Readback& job)
@@ -400,7 +418,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                                         [&](const auto& item) { return SameMesh(item.draw, draw); });
         if (found != meshes.end())
         {
-            // Discovery publishes fresh independent SRVs every second. Reuse
+            // Texture streaming can replace independent SRVs. Reuse
             // the numeric geometry analysis while binding the current views.
             if (found->draw.diffuse != draw.diffuse || found->draw.normal != draw.normal)
             {
@@ -443,23 +461,24 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     std::vector<size_t> nextDetails;
     if (!nextExterior.empty() && std::all_of(nextExterior.begin(), nextExterior.end(),
-                                            [&](size_t index) { return meshes[index].ready; }))
+                                             [&](size_t index) { return meshes[index].ready; }))
     {
         for (const auto& draw : frame.exterior->geometry)
         {
-            if (!draw.facadeDetail || draw.radius > 256 || !draw.fullPrecision ||
-                draw.owner == frame.host ||
-                std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner) != frame.hostOwners.end())
+            if (!draw.facadeDetail || draw.radius > 256 || !draw.fullPrecision || draw.owner == frame.host ||
+                std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner) !=
+                    frame.hostOwners.end())
             {
                 continue;
             }
-            const bool nearOpening = std::any_of(nextExterior.begin(), nextExterior.end(),
-                [&](size_t index)
-                {
-                    const auto& surfaces = meshes[index].surfaces;
-                    return std::any_of(surfaces.begin(), surfaces.end(),
-                                       [&](const auto& pane) { return IsNearExteriorOpening(draw, pane); });
-                });
+            const bool nearOpening =
+                std::any_of(nextExterior.begin(), nextExterior.end(),
+                            [&](size_t index)
+                            {
+                                const auto& surfaces = meshes[index].surfaces;
+                                return std::any_of(surfaces.begin(), surfaces.end(), [&](const auto& pane)
+                                                   { return IsNearExteriorOpening(draw, pane); });
+                            });
             if (nearOpening)
             {
                 nextDetails.push_back(obtain(draw));
@@ -467,8 +486,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         }
     }
     if (nextInterior != interior || nextExterior != exterior || nextFacades != facades ||
-        nextDetails != facadeDetails ||
-        std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
+        nextDetails != facadeDetails || std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
         facadeVolume.valid != frame.hostVolume.valid ||
         std::memcmp(&facadeVolume.worldToBox, &frame.hostVolume.worldToBox, sizeof(Mat4)) ||
         entrance.has_value() != frame.exteriorEntrance.has_value() ||
@@ -523,9 +541,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     constexpr size_t maxReadbacks = 32;
     constexpr std::uint64_t maxStagingBytes = 64 * 1024 * 1024;
     const auto submissionDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
-    auto stagingBytes = std::accumulate(pending.begin(), pending.end(), std::uint64_t{},
-                                        [](std::uint64_t total, const Readback& job)
-                                        { return total + job.stagingBytes; });
+    auto stagingBytes =
+        std::accumulate(pending.begin(), pending.end(), std::uint64_t{},
+                        [](std::uint64_t total, const Readback& job) { return total + job.stagingBytes; });
     bool waiting = false;
     for (const auto* list : {&exterior, &interior, &facades, &facadeDetails})
     {
@@ -534,7 +552,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             if (!meshes[index].ready)
             {
                 const bool queued = std::any_of(pending.begin(), pending.end(),
-                                                 [&](const Readback& job) { return job.mesh == index; });
+                                                [&](const Readback& job) { return job.mesh == index; });
                 const bool facadeOnly = list == &facades || list == &facadeDetails;
                 const auto bytes = StagingBytes(meshes[index].draw, facadeOnly);
                 if (!queued && pending.size() < maxReadbacks && bytes <= maxStagingBytes - stagingBytes &&
@@ -593,7 +611,8 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (mappingDirty)
     {
         matchReport = {};
-        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls, doorwayWalls, details;
+        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls, doorwayWalls,
+            details;
         // If a view misses the wall entirely, prefer pieces that actually carry
         // the building's glazing. Connected shells can include nearby city walls.
         for (const auto* list : {&facades, &exterior})
@@ -608,14 +627,15 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                     {
                         doorwayWalls.emplace_back(mesh.walls);
                     }
-                    if (owner != frame.host &&
-                        std::find(frame.hostOwners.begin(), frame.hostOwners.end(), owner) == frame.hostOwners.end())
+                    if (owner != frame.host && std::find(frame.hostOwners.begin(), frame.hostOwners.end(),
+                                                         owner) == frame.hostOwners.end())
                     {
                         continue;
                     }
                     walls.emplace_back(mesh.walls);
                     if (std::any_of(outsideSources.begin(), outsideSources.end(),
-                                    [&](const MappingSource& source) { return source.owner == mesh.draw.owner; }))
+                                    [&](const MappingSource& source)
+                                    { return source.owner == mesh.draw.owner; }))
                     {
                         glazingWalls.emplace_back(mesh.walls);
                     }
@@ -633,16 +653,18 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 details.emplace_back(meshes[index].walls);
             }
         }
-        const WindowPlacementInput input{doorPortal, frame.hostVolume, frame.exteriorEntrance,
-                                         inside, outside, insideSources, outsideSources, framedCircles,
-                                         frame.entranceVolume, frame.host};
-        placements = PlaceWindows(input, matchReport, walls, glazingWalls.empty() ? entranceWalls : glazingWalls,
-                                  details, doorwayWalls);
+        const WindowPlacementInput input{
+            doorPortal,     frame.hostVolume, frame.exteriorEntrance, inside,    outside, insideSources,
+            outsideSources, framedCircles,    frame.entranceVolume,   frame.host};
+        placements = PlaceWindows(input, matchReport, walls,
+                                  glazingWalls.empty() ? entranceWalls : glazingWalls, details, doorwayWalls);
         mappingDirty = false;
+        diagnosticsDirty = true;
     }
     const auto& report = matchReport;
-    if (settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
+    if (diagnosticsDirty && settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
     {
+        ++diagnosticSnapshotCount;
         std::vector<MappingShell> shells;
         std::vector<MappingEntrance> entrances;
         for (const auto& shell : frame.exterior->shells)
@@ -664,27 +686,19 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         WriteMappingSnapshot(data, cell, host, doorPortal, frame.hostVolume, frame.exteriorEntrance, inside,
                              outside, insideSources, outsideSources, placements, report, frame.hostOwners,
                              shells, entrances);
-        const auto content = data.str();
+        auto content = data.str();
         const auto digest = std::hash<std::string>{}(content);
-        if (mappingDigest != digest)
+        diagnosticsDirty = false;
+        if (mappingDigest != digest || diagnosticWrite.valid())
         {
             const auto path =
                 settings.mappingLogDirectory / fmt::format("Windowsill-mapping-{:08X}.json", cell);
-            std::ofstream file(path, std::ios::binary | std::ios::trunc);
-            file.write(content.data(), static_cast<std::streamsize>(content.size()));
-            file.flush();
-            if (file)
-            {
-                mappingDigest = digest;
-                spdlog::info(
-                    "Window mapping snapshot: {} ({} interior levels/{} rows, {} exterior levels/{} rows)",
-                    path.string(), report.interiorLevels.size(), report.interiorRows.size(),
-                    report.exteriorLevels.size(), report.exteriorRows.size());
-            }
-            else
-            {
-                spdlog::warn("Could not write window mapping snapshot {}", path.string());
-            }
+            pendingMappingDigest = digest;
+            diagnosticWrite = ProcessLifetime<AsyncFileWriter>().Submit(path, std::move(content));
+            spdlog::info(
+                "Queued window mapping snapshot: {} ({} interior levels/{} rows, {} exterior levels/{} rows)",
+                path.string(), report.interiorLevels.size(), report.interiorRows.size(),
+                report.exteriorLevels.size(), report.exteriorRows.size());
         }
     }
     size_t paired = 0, estimated = 0, unsupportedFacades = 0;
@@ -730,24 +744,24 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             {
                 const auto target = Transform(inverse, inside[i].center);
                 const float scale = std::sqrt(Distance2(TransformDirection(portal, {1, 0, 0}), {}));
-                spdlog::info("Window placement {}: paired={}, exterior={}, inside=({:.1f},{:.1f},{:.1f}), "
-                             "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, clearance={:.2f}, model={}, shape={}",
-                             i, placements[i].matched, placements[i].exterior, inside[i].center.x,
-                             inside[i].center.y, inside[i].center.z, target.x, target.y, target.z,
-                             scale, windows.back().exteriorClearance, windows.back().pane.model,
-                             windows.back().pane.shape);
+                spdlog::info(
+                    "Window placement {}: paired={}, exterior={}, inside=({:.1f},{:.1f},{:.1f}), "
+                    "outside=({:.1f},{:.1f},{:.1f}), scale={:.3f}, clearance={:.2f}, model={}, shape={}",
+                    i, placements[i].matched, placements[i].exterior, inside[i].center.x, inside[i].center.y,
+                    inside[i].center.z, target.x, target.y, target.z, scale, windows.back().exteriorClearance,
+                    windows.back().pane.model, windows.back().pane.shape);
             }
         }
     }
-    const std::array counts{paired, estimated, inside.size(), outside.size(), frame.hostOwners.size(),
-                            unsupportedFacades};
+    const std::array counts{
+        paired, estimated, inside.size(), outside.size(), frame.hostOwners.size(), unsupportedFacades};
     if (counts != loggedCounts || settings.diagnostics)
     {
-        spdlog::info(
-            "Window alignment {:08X}: {} paired, {} facade estimates of {} interior surfaces; "
-            "{} exterior surfaces on {} connected shells (entrance shell {:08X}); {} views without facade support",
-            cell, paired, estimated, inside.size(), outside.size(),
-            std::max(size_t{1}, frame.hostOwners.size()), host, unsupportedFacades);
+        spdlog::info("Window alignment {:08X}: {} paired, {} facade estimates of {} interior surfaces; "
+                     "{} exterior surfaces on {} connected shells (entrance shell {:08X}); {} views without "
+                     "facade support",
+                     cell, paired, estimated, inside.size(), outside.size(),
+                     std::max(size_t{1}, frame.hostOwners.size()), host, unsupportedFacades);
     }
     loggedCounts = counts;
     return windows;

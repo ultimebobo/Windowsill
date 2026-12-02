@@ -43,14 +43,14 @@ Starting directly indoors provides no exterior snapshot until you go outside and
 
 ## Configuration
 
-`SKSE/Plugins/Windowsill.ini` supplies startup values. Changing `Enabled` requires restarting Skyrim. The [shipped configuration](config/Windowsill.ini) documents all settings.
+`SKSE/Plugins/Windowsill.ini` supplies startup values. The [shipped configuration](config/Windowsill.ini) documents all settings.
 
 For existing installations, set **MaxPanes** to `0` in the Rendering page to keep all in-view glass surfaces transparent, then save settings. Older INIs retain their explicit pane limit when upgraded.
 
 | Settings | Purpose |
 | --- | --- |
-| `Enabled` | Enable or disable the plugin |
-| `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets |
+| `Enabled` | Turn capture and rendering on or off during play |
+| `CaptureRadius`, `CaptureSeconds`, `MaxDraws`, `MaxRetainedMiB` | Control exterior capture and resource budgets; `CaptureSeconds` is the delay after a completed capture |
 | `DoorRadius` | Controls entrance discovery |
 | `PaneRange`, `MaxPanes` | Limit rendering distance and optionally surface count; `MaxPanes=0` (default) draws all in-view surfaces; placement uses all eligible captured panes |
 | `GlassOpacity`, `StainedGlassOpacity`, `GlassTransmission`, `GlassTint`, `GlassReflection`, `GlassRoughness` | Adjust the appearance of glass; stained artwork has its own opacity |
@@ -71,6 +71,8 @@ For existing installations, set **MaxPanes** to `0` in the Rendering page to kee
 With a compatible framework loaded, open its Mod Control Panel and select **Windowsill**. The **Glass**, **Rendering**, **Capture**, **Discovery**, and **Diagnostics** pages apply edits during play. Close the panel to see the result, or use **Options → Resume Game** if your framework version offers it. Capture limits and exterior discovery take effect on the next outdoor capture. Press Enter to apply a comma-separated texture filter. [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352)
 
 Hover over a control for details. Sliders show units where applicable, and numeric mode options appear directly above their sliders.
+
+For performance comparisons, toggle **Enabled** at the top of **Rendering**, then close the panel and compare the same view. Turning it off stops exterior capture, pane discovery, and window rendering. The completed exterior snapshot stays in memory so you can turn it back on indoors without restarting. If you enabled Windowsill before any exterior capture, go outdoors and return first. The menu and runtime hooks stay loaded while disabled; this compares active work rather than a fully unloaded DLL. Leave the change unsaved for a temporary test, or use **Save settings** to keep it after restarting.
 
 Select **Save settings** on any Windowsill page to save all pending edits. Skyrim reads `SKSE/Plugins/Windowsill.user.ini` over `Windowsill.ini` on startup. To change an overridden value outside the game, edit or remove its entry in `Windowsill.user.ini` before launching Skyrim.
 
@@ -93,6 +95,20 @@ Run `setgs iWindowsillGlassCompare 1` to see the saved glass values and `setgs i
 
 Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays unchanged, check the `Window alignment` matched/interior/exterior counts and shell ID, texture discovery filters, aperture diagnostics, missing exterior capture or weather data, and shader initialization errors. `DebugView` selects normal rendering (`0`), aperture coverage (`1`), transformed UVs (`2`), or the exterior before glass shading (`3`).
 
+The startup log includes a source build fingerprint and the loaded module path. Normal packages default to `PerformanceProfiling=0`. The separate `Windowsill-1.0.0-profiling.zip` enables `PerformanceProfiling=1` in its packaged INI and includes `Docs/Windowsill/profiling-build.json` with that source fingerprint and the exact DLL SHA-256. Profiling changes observations only; it preserves the current capture policy.
+
+To reproduce an outdoor spike:
+
+1. Install the profiling archive through the same mod-manager entry used for the current plugin, preserving your customized INI and user overrides. If you keep an existing INI, add `PerformanceProfiling=1` under `[Windowsill]`. Then restart Skyrim. Check the build fingerprint and the profiling output path in `Windowsill.log`.
+2. Load an exterior save and stand still for two minutes. Then repeat the problematic outdoor route for three minutes, crossing the same exterior cell boundaries. Keep the same graphics settings and frame cap for comparisons. Record cold entry separately from the warmed-up route.
+3. Open a pause menu and wait at least two seconds for the background exporter to flush before exiting. Keep the newest `Windowsill-profile-*.jsonl` beside `Windowsill.log` and the package's `profiling-build.json`.
+4. From the project folder run `node tools/profile-capture-report.mjs "<trace.jsonl>" --manifest "<profiling-build.json>"`. Use `--json` for detailed slow spans and `--from` / `--to` to select elapsed session seconds. The source fingerprint must match the installed profiling archive.
+
+The recorder uses a fixed queue, aggregates fast calls, and exports detailed operations taking at least 0.25 ms. Producer contention drops observations and reports the loss instead of waiting for disk I/O. Output is capped at 128 MiB per process. Recording pauses during menus/loading and resumes in a new segment; ordinary outdoor grid transitions remain observable. The report measures complete plugin callbacks and world-to-post-processing callback intervals. These intervals are **not DXGI Present timings or GPU execution measurements**. Inclusive phase times overlap and must not be added together. The report exposes dropped records, capped output, and interrupted final lines. A paused exporter status is the recommended stopping point.
+
+Profiler fixtures verify elapsed API and destruction costs, zero producer allocations, bounded concurrent publication, paused/disabled paths, and writer failure/limits. Their microbenchmark measures the recorder itself; it does not establish in-game overhead or prove that a frame spike is fixed. For system-wide blocking or unexplained world-frame gaps, correlate the trace with CPU call-stack/frame-presentation capture before changing behavior. Set `PerformanceProfiling=0` and restart to disable timing collection.
+
+
 Window correspondence groups nearby coplanar glass pieces into physical openings and clusters sill heights into levels relative to the entrance. It combines signed wall geometry, building position and evidence from fuller storeys to match facades with Hungarian assignment. Candidate rows must have the same level and compatible facing. Ordered sequence alignment uses spans shared across storeys and enclosing transverse walls, allowing missing windows without stretching a partial room row across another wing. Courtyard walls are retained; facing comes from authored interior room-facing and exterior outdoor-facing winding. Each paired view maps to the actual exterior opening at a uniform scale that fits its aperture.
 
 Nearby openings that may share a room are checked together across rows, corners, and heights. When initial placements separate those windows or reverse their order, nearby measured openings can support a shared horizontal and vertical fit. This preserves lateral order and relative heights, and gives missing counterparts estimates that follow the rest of the group. Two faces of a thin opening share one exterior anchor. Curved facades use an ordered angular fit, including partial arcs and measured exterior glazing. Mapping snapshots record which method produced each placement.
@@ -103,7 +119,7 @@ Entrance-adjacent views use a local fit supported by actual opening pairs, retai
 
 Building discovery includes substantially overlapping connected shell pieces, such as Dragonsreach's entrance and main hall, and combines their oriented bounds. Mere box contact does not join neighboring buildings. Windows without counterparts receive distinct fitted facade views; shell-box faces cover walls without exterior glass. The legacy `WindowMatchDistance` and `WindowAnchorDistance` INI keys are ignored.
 
-Exterior window discovery includes camera/occlusion-culled surfaces and shares the existing retention budget. Aperture coverage excludes opaque trim, and disconnected or differently oriented parts of a combined mesh are analyzed separately. Geometry and optional generated masks are read back asynchronously, one mesh at a time; windows stay original while the initial assignment is pending. Logs distinguish paired surfaces, facade estimates and missing facade data, and report connected shell counts. `MappingDiagnostics=1` is the default: `Windowsill-mapping-<cell>.json` beside `Windowsill.log` records raw positions/normals, models/shapes/owners, entrance/host transforms, sill levels, rows, costs and placements. Identical data is not rewritten. `Diagnostics=1` additionally logs individual placements. No cell/reference edits are required.
+Exterior window discovery includes camera/occlusion-culled surfaces and shares the existing retention budget. Aperture coverage excludes opaque trim, and disconnected or differently oriented parts of a combined mesh are analyzed separately. Geometry and optional generated masks are read back asynchronously, one mesh at a time; windows stay original while the initial assignment is pending. Logs distinguish paired surfaces, facade estimates and missing facade data, and report connected shell counts. `MappingDiagnostics=1` is the default: `Windowsill-mapping-<cell>.json` beside `Windowsill.log` records raw positions/normals, models/shapes/owners, entrance/host transforms, sill levels, rows, costs and placements. Mapping JSON is rebuilt only when placement changes or diagnostics are requested, and file writes run in the background. Identical data is not rewritten. `Diagnostics=1` additionally logs individual placements. No cell/reference edits are required.
 
 Matching is an inference from loaded geometry, not an authored link in Skyrim's records. Repeated symmetric wall rows, different storey structures, partial discovery, unusual/reversed mesh winding, disconnected building pieces, inaccurate host selection and multiple painted windows on one surface can remain ambiguous. Shell-box fallback approximates walls from the building envelope, including its record-bound margin; it does not reconstruct concave or stepped architecture. Only upright, approximately vertical window surfaces are supported by this alignment pass. Windows without a compatible exterior opening use an estimated view. If no facade anchor is available, the view uses the entrance transform. The renderer applies PaneRange and MaxPanes after estimating the views. Each visible aligned surface adds a scenery pass; scissor rectangles and window-frustum culling bound the work, and completed shadow maps are shared. Live performance remains unmeasured.
 
@@ -198,6 +214,8 @@ ctest --test-dir build -C Release --output-on-failure
 The DLL and release debug symbols are written to `build/bin/Release`. Keep the matching PDB when investigating a crash. Tests cover plugin resource lifetime, environment interpolation, aperture parsing and rasterization, geometry selection, scheduling, portal mapping, and software-rendered Direct3D shader behavior.
 
 The build compiles and embeds all runtime shaders in the DLL. Entering an interior loads this optimized bytecode directly, avoiding first-use HLSL compilation stalls. Shader source changes automatically rebuild the bytecode; no extra shader files or runtime cache need to be installed.
+
+Exterior capture and interior pane discovery run in cooperative 2 ms CPU slices on the game thread, preserving the previous complete data during refresh. Unchanged panes reuse their captured draws and texture views. Replaced scenery and cancelled capture collections share a 0.5 ms cleanup budget, releasing retained owners one entry at a time on the game thread. Cleanup continues while capture is disabled, paused, or loading, without resuming cancelled scene reads. Interrupted captures cannot publish after a cell or settings change. An individual engine operation or mesh conversion can exceed a slice; live frame-time acceptance still requires an in-game trace.
 
 Interior geometry analysis submits up to 32 independent readbacks at once, within a 64 MiB staging reservation, and polls them without waiting for the GPU. This removes the former one-mesh-per-frame delay before windows become transparent. Window placement still uses the complete room and facade inputs. The component regression measures simulated world frames for an interior with 130 supported meshes; total in-game entry time also depends on scene discovery, material analysis and GPU completion.
 

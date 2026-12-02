@@ -1,6 +1,9 @@
 // Exercise retained resources, material bindings, and asynchronous window mapping.
 #include "TestSupport.h"
 #include "geometry/GeometryPolicy.h"
+#include "geometry/PaneCaptureCache.h"
+#include "core/AsyncFileWriter.h"
+#include "core/ProcessLifetime.h"
 #include "scene/CaptureBudget.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/ShadowPass.h"
@@ -140,12 +143,19 @@ void CheckRetention(ID3D11Device& device)
     RequireD3D(device.CreateTexture2D(&normalDesc, nullptr, &normal));
     RequireD3D(device.CreateShaderResourceView(normal.Get(), nullptr, draw.normal.ReleaseAndGetAddressOf()));
     draw.distant = false;
+    RetainedTextureCache normalCache;
+    draw.normalLease = normalCache.Acquire(draw.normal.Get());
+    std::weak_ptr<const RetainedTexture> omittedNormal = draw.normalLease;
     Snapshot crowded;
     crowded.geometry = {draw, MakeDraw(device)};
+    draw.normalLease.reset();
     RetainWithinBudget(crowded, settings);
     Require(crowded.geometry.size() == 2 && crowded.omittedNormalMaps == 1 &&
                 !crowded.geometry.front().normal && crowded.geometry.front().diffuse,
             "normal-map memory displaced diffuse scenery");
+
+    Require(omittedNormal.expired() && !crowded.geometry.front().normalLease,
+            "the omitted normal map remained pinned through its canonical view lease");
 
     draw.windowCandidate = true;
     Snapshot glass;
@@ -205,9 +215,167 @@ void CheckRetention(ID3D11Device& device)
     completeSkin.geometry = {skinPart, skinPart};
     RetainWithinBudget(completeSkin, settings);
     Require(completeSkin.geometry.size() == 2 &&
-                completeSkin.retainedBytes == 72 + 6 + 64 * 64 * 4 + 2 * (sizeof(ObjectMotion) + sizeof(MotionNode)) +
-                                                  sizeof(TransformTrack) + track->samples.capacity() * sizeof(TransformSample),
+                completeSkin.retainedBytes ==
+                    72 + 6 + 64 * 64 * 4 + 2 * (sizeof(ObjectMotion) + sizeof(MotionNode)) +
+                        sizeof(TransformTrack) + track->samples.capacity() * sizeof(TransformSample),
             "a retained skin group failed to share its sampled animation track");
+}
+// Check the production budgeting coroutine yields before processing a large candidate set.
+void CheckIncrementalRetention(ID3D11Device& device)
+{
+    Config settings;
+    settings.maxDraws = 12;
+    settings.maxRetainedMiB = 1;
+    Snapshot completed, incremental;
+    auto draw = MakeDraw(device);
+    for (unsigned index = 0; index < 256; ++index)
+    {
+        draw.owner = index + 1;
+        draw.distant = index < 32;
+        draw.structure = index >= 32 && index < 64;
+        draw.windowCandidate = index >= 64 && index < 80;
+        completed.geometry.push_back(draw);
+    }
+    incremental.geometry = completed.geometry;
+    RetainWithinBudget(completed, settings);
+    DeferredReleaseQueue retirement;
+    auto task = RetainWithinBudgetIncrementally(incremental, settings, &retirement);
+    unsigned slices = 0;
+    while (task)
+    {
+        task.RunSlice([] { return std::chrono::steady_clock::time_point{}; }, std::chrono::seconds(1), 7);
+        ++slices;
+        Require(slices < 2000, "incremental retention never completed");
+    }
+    Require(slices > 10 && completed.retainedBytes == incremental.retainedBytes &&
+                completed.geometry.size() == incremental.geometry.size(),
+            "retention ignored update slices or changed resource accounting");
+    for (std::size_t index = 0; index < completed.geometry.size(); ++index)
+    {
+        Require(completed.geometry[index].owner == incremental.geometry[index].owner,
+                "incremental retention changed scenery priority");
+    }
+    // Cancellation must leave every live candidate owned by the partial snapshot.
+    Snapshot interrupted;
+    interrupted.geometry = incremental.geometry;
+    auto cancelled = RetainWithinBudgetIncrementally(interrupted, settings, &retirement);
+    for (unsigned step = 0; step < 20; ++step)
+    {
+        cancelled.Resume();
+    }
+    cancelled = {};
+    for (const auto& candidate : interrupted.geometry)
+    {
+        Require(candidate.vertices && candidate.diffuse, "cancelled retention stranded a captured resource");
+    }
+    Require(!retirement.Empty(), "retention destroyed its accounting collections inline");
+    while (retirement.ReleaseOne())
+    {
+    }
+    Require(interrupted.geometry.size() == incremental.geometry.size() &&
+                interrupted.geometry.front().diffuse == incremental.geometry.front().diffuse,
+            "accounting retirement mutated the captured geometry");
+}
+// Exercise actual pane-cache reuse, invalidation, scan eviction, and retained source-view lifetime.
+void CheckPaneCaptureReuse(ID3D11Device& device)
+{
+    auto draw = MakeDraw(device);
+    draw.owner = 17;
+    draw.model = "architecture/example/interior.nif";
+    std::string observed = "geometry,transform,material,texture-view";
+    PaneCaptureCache cache(
+        [&](RE::BSGeometry*, RE::FormID owner, const std::string& model)
+        {
+            Require(owner == draw.owner && model == draw.model,
+                    "pane input adapter lost its capture identity");
+            PaneCaptureInputs input;
+            input.fingerprint = observed;
+            input.sourceViews.push_back(draw.diffuse);
+            return input;
+        });
+    cache.BeginScan();
+    cache.Store(nullptr, draw);
+    for (unsigned scan = 0; scan < 4; ++scan)
+    {
+        cache.BeginScan();
+        const auto* reused = cache.Find(nullptr, draw.owner, draw.model);
+        Require(reused && reused->diffuse == draw.diffuse && reused->vertices == draw.vertices,
+                "unchanged discovery recreated a pane's retained resources");
+        auto prune = cache.EndScan();
+        while (prune.Resume())
+        {
+        }
+    }
+    for (const auto* changed : {"new geometry", "new transform", "new material", "streamed texture view"})
+    {
+        observed = changed;
+        Require(cache.Find(nullptr, draw.owner, draw.model) == nullptr,
+                "changed capture inputs reused a stale pane");
+        cache.Store(nullptr, draw);
+        Require(cache.Find(nullptr, draw.owner, draw.model) != nullptr,
+                "replacement pane capture was not reusable");
+    }
+    cache.BeginScan();
+    auto prune = cache.EndScan();
+    while (prune.Resume())
+    {
+    }
+    Require(!cache.Find(nullptr, draw.owner, draw.model), "removed pane retained an obsolete capture");
+    cache.Store(nullptr, draw);
+    cache.Clear();
+    Require(!cache.Find(nullptr, draw.owner, draw.model),
+            "settings invalidation retained an old pane capture");
+}
+// Clear the production pane cache and partial output without releasing a whole cancelled scan inline.
+void CheckCancelledPaneRetirement(ID3D11Device& device)
+{
+    DeferredReleaseQueue retirement;
+    PaneCaptureCache cache(
+        [](RE::BSGeometry*, RE::FormID, const std::string&)
+        {
+            PaneCaptureInputs inputs;
+            inputs.fingerprint = "stable pane input";
+            return inputs;
+        },
+        &retirement);
+    std::vector<Draw> partialPanes;
+    std::vector<std::weak_ptr<const RetainedTexture>> leases;
+    std::array<unsigned, 256> identities{};
+    for (auto& identity : identities)
+    {
+        auto draw = MakeDraw(device);
+        auto lease = std::make_shared<const RetainedTexture>(RetainedTexture{draw.diffuse});
+        leases.push_back(lease);
+        draw.textureLeases.push_back(std::move(lease));
+        cache.Store(reinterpret_cast<RE::BSGeometry*>(&identity), draw);
+        partialPanes.push_back(std::move(draw));
+    }
+    // Cancel any suspended cache scan before invalidating its input collection.
+    auto scan = cache.EndScan();
+    Require(scan.Resume(), "pane-cache scan did not suspend");
+    scan = {};
+    retirement.Retire(partialPanes);
+    cache.Clear();
+    Require(partialPanes.empty() &&
+                cache.Find(reinterpret_cast<RE::BSGeometry*>(&identities.front()), 0, "") == nullptr,
+            "cancelled pane inputs remained available to the next scene");
+    Require(std::none_of(leases.begin(), leases.end(), [](const auto& lease) { return lease.expired(); }),
+            "pane cancellation synchronously destroyed cached GPU leases");
+    unsigned updates = 0;
+    const auto now = [] { return std::chrono::steady_clock::time_point{}; };
+    while (!retirement.Empty())
+    {
+        const auto before = std::count_if(leases.begin(), leases.end(),
+                                          [](const auto& lease) { return lease.expired(); });
+        retirement.ReleaseUntil(now, now() + std::chrono::seconds(1), 7);
+        const auto after = std::count_if(leases.begin(), leases.end(),
+                                         [](const auto& lease) { return lease.expired(); });
+        Require(after - before <= 7, "one pane-retirement step released several cache entries");
+        Require(++updates < 512, "cancelled pane resources failed to drain");
+    }
+    Require(updates > 1 &&
+                std::all_of(leases.begin(), leases.end(), [](const auto& lease) { return lease.expired(); }),
+            "pane cache retirement leaked GPU leases or ignored its slice limit");
 }
 // Verify material binding, generated masks, and cache lifetime.
 void CheckBindings(RenderDevice& gpu, const Config& settings)
@@ -233,6 +401,10 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(uploaded.surface.z == 0.25f && uploaded.uvTransform.w == 5,
             "animation time or authored UVs were lost at the component boundary");
     Require(uploaded.viewport.w == 1 && uploaded.quality.y == 1, "vertex attribute flags were not uploaded");
+    draw.animation.front().phase = -.25f;
+    Require(bindings.PrepareDraw(draw, model, params, .5) && ReadConstants(gpu).surface.z == .25f,
+            "a later capture slice advanced effect animation from the snapshot start");
+    draw.animation.front().phase = 0;
     draw.sourceBlend = 15;
     Require(!bindings.BlendSurface(draw), "unsupported source blend must be rejected");
     draw.sourceBlend = 6;
@@ -256,7 +428,7 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(!bindings.PrepareDraw(second, model, params, 0), "more than one mask was generated per frame");
     bindings.PrepareApertures({draw, second});
     Require(bindings.PrepareDraw(second, model, params, 0), "second frame did not generate the next mask");
-    // Discovery retains a fresh SRV for every shape on every one-second scan.
+    // A changed pane can retain a fresh SRV during a fallback discovery scan.
     // Shared pixels must keep their masks through all of those view changes.
     for (unsigned scan = 0; scan < 3; ++scan)
     {
@@ -284,16 +456,19 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
             "the same glow texture through a different view lost its cached mask");
     auto withMaterialMask = second;
     withMaterialMask.apertureMaterialMask = MakeDraw(*gpu.device.Get()).diffuse;
-    Require(!bindings.FindAutomaticAperture(withMaterialMask), "different material evidence reused the cached mask");
+    Require(!bindings.FindAutomaticAperture(withMaterialMask),
+            "different material evidence reused the cached mask");
     bindings.PrepareApertures({second, withMaterialMask});
     Require(bindings.FindAutomaticAperture(withMaterialMask).value_or(nullptr),
             "the draw path did not prepare a mask for changed material evidence");
     auto estimated = second;
     estimated.autoAperture = false;
-    Require(bindings.PrepareDraw(estimated, model, params, 0), "Estimated coverage could not use the loaded material");
+    Require(bindings.PrepareDraw(estimated, model, params, 0),
+            "Estimated coverage could not use the loaded material");
     ComPtr<ID3D11ShaderResourceView> estimatedMaterial;
     gpu.context->PSGetShaderResources(19, 1, &estimatedMaterial);
-    Require(estimatedMaterial != nullptr, "Geometry fallback lost the source material's glass classification");
+    Require(estimatedMaterial != nullptr,
+            "Geometry fallback lost the source material's glass classification");
     bindings.ClearApertures();
     Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
     // Manual and estimated openings also receive classification without automatic aperture generation.
@@ -345,8 +520,8 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
         float x, y, z;
         std::uint16_t u, v;
     };
-    const Vertex vertices[]{{-1, -1, .5f, 0, 0x3c00}, {-1, 1, .5f, 0, 0},
-                            {1, 1, .5f, 0x3c00, 0}, {1, -1, .5f, 0x3c00, 0x3c00}};
+    const Vertex vertices[]{
+        {-1, -1, .5f, 0, 0x3c00}, {-1, 1, .5f, 0, 0}, {1, 1, .5f, 0x3c00, 0}, {1, -1, .5f, 0x3c00, 0x3c00}};
     const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
     auto draw = MakeDraw(*gpu.device.Get());
     draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
@@ -425,6 +600,11 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
         return ReadExteriorColor(gpu, 16, 32);
     };
     const auto deep = render(0, 0);
+    waterDraw.captureDelay = 3;
+    const auto delayedWater = render(0, 3);
+    Require(delayedWater.x == deep.x && delayedWater.y == deep.y && delayedWater.z == deep.z,
+            "water sampled in a later capture slice used the wrong ripple phase");
+    waterDraw.captureDelay = 0;
     const auto shore = render(.495f, 0);
     const auto moving = render(0, 1);
     const auto blocked = render(.6f, 0);
@@ -440,8 +620,7 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     water->material.shallow.w = 192;
     water->material.lighting.z = 0;
     const auto noSun = render(0, 0);
-    Require(std::max(deep.x, moving.x) > noSun.x + .01f,
-            "Water ignored its sun specular strength");
+    Require(std::max(deep.x, moving.x) > noSun.x + .01f, "Water ignored its sun specular strength");
     water->material.lighting.z = 1;
     // Replay the capture fallback through the production bindings and shader at its reduced rate.
     const auto fallbackVelocity = WaterFallbackVelocity(0);
@@ -509,7 +688,8 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
         }
         gpu.context->UpdateSubresource(draw.vertices.Get(), 0, nullptr, slopeVertices.data(), 0, 0);
         const auto sample = render(0, .25);
-        Require(sample.w == 1 && std::isfinite(sample.x) && std::isfinite(sample.y) && std::isfinite(sample.z),
+        Require(sample.w == 1 && std::isfinite(sample.x) && std::isfinite(sample.y) &&
+                    std::isfinite(sample.z),
                 "Mirrored or collapsed water UVs produced invalid slope lighting");
     }
     gpu.context->ClearState();
@@ -617,8 +797,10 @@ void CheckWindOpacity(RenderDevice& gpu, const Config& settings)
         std::uint32_t color;
     };
     constexpr std::uint32_t windColor = 0x20ffffff;
-    const Vertex vertices[]{{-1, -1, .5f, 0, 0x3c00, windColor}, {-1, 1, .5f, 0, 0, windColor},
-                            {1, 1, .5f, 0x3c00, 0, windColor}, {1, -1, .5f, 0x3c00, 0x3c00, windColor}};
+    const Vertex vertices[]{{-1, -1, .5f, 0, 0x3c00, windColor},
+                            {-1, 1, .5f, 0, 0, windColor},
+                            {1, 1, .5f, 0x3c00, 0, windColor},
+                            {1, -1, .5f, 0x3c00, 0x3c00, windColor}};
     const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
     auto draw = MakeDraw(*gpu.device.Get());
     draw.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
@@ -685,9 +867,8 @@ void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
         std::uint32_t color;
     };
     constexpr std::uint32_t frontColor = 0xff0000ff, backColor = 0xff00ff00;
-    const Vertex vertices[]{{-1, -1, 0, frontColor}, {-1, 1, 0, frontColor},
-                            {1, 1, 0, frontColor}, {1, -1, 0, frontColor},
-                            {-1, -1, .01f, backColor}, {-1, 1, .01f, backColor},
+    const Vertex vertices[]{{-1, -1, 0, frontColor},  {-1, 1, 0, frontColor},    {1, 1, 0, frontColor},
+                            {1, -1, 0, frontColor},   {-1, -1, .01f, backColor}, {-1, 1, .01f, backColor},
                             {1, 1, -.01f, backColor}, {1, -1, -.01f, backColor}};
     const std::uint16_t indices[]{0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6};
     auto draw = MakeDraw(*gpu.device.Get());
@@ -737,7 +918,8 @@ void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
         return std::pair{ReadExteriorColor(gpu, 16, 32), ReadExteriorColor(gpu, 48, 32)};
     };
     const auto [oldLeft, oldRight] = render(false, false, false, 1, 0);
-    Require(oldLeft.x > .4f && oldRight.y > .4f, "the opposite layer did not cut across the reference fabric");
+    Require(oldLeft.x > .4f && oldRight.y > .4f,
+            "the opposite layer did not cut across the reference fabric");
     for (const bool wind : {true, false})
     {
         for (const float shift : {-16.f, 0.f, 16.f})
@@ -785,8 +967,7 @@ void CheckSkinnedRendering(RenderDevice& gpu, const Config& settings)
     wing->samples = {{{0, 0, 0}}, {{1.5f, 0, 0}}};
     ObjectMotion motion;
     motion.nodes = {{Mat4::Identity()}, {Mat4::Identity(), wing, 0}};
-    motion.bones = {{Mat4::Identity(), 0, {-.8f, 0, .5f}, .3f},
-                    {Mat4::Identity(), 1, {-.2f, 0, .5f}, .1f}};
+    motion.bones = {{Mat4::Identity(), 0, {-.8f, 0, .5f}, .3f}, {Mat4::Identity(), 1, {-.2f, 0, .5f}, .1f}};
     const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
     const D3D11_RECT scissor{0, 0, 64, 64};
     gpu.context->RSSetViewports(1, &viewport);
@@ -815,7 +996,8 @@ void CheckSkinnedRendering(RenderDevice& gpu, const Config& settings)
         const float clear[4]{};
         gpu.context->ClearRenderTargetView(target, clear);
         gpu.context->OMSetRenderTargets(1, &target, nullptr);
-        Require(bindings.PrepareDraw(draw, Mat4::Identity(), params, elapsed, palette), "skin binding failed");
+        Require(bindings.PrepareDraw(draw, Mat4::Identity(), params, elapsed, palette),
+                "skin binding failed");
         bindings.DrawRanges(draw);
         gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
         return ReadExteriorColor(gpu, 42, 32);
@@ -868,7 +1050,8 @@ void CheckLiveRenderResources(RenderDevice& gpu, const Config& settings)
         sampler->GetDesc(&desc);
         Require(desc.MaxAnisotropy == 4, "a material sampler did not receive the filtering change");
     }
-    Require(previousApertureSampler == gpu.apertureSamplers.front(), "material filtering changed aperture sampling");
+    Require(previousApertureSampler == gpu.apertureSamplers.front(),
+            "material filtering changed aperture sampling");
     Require(gpu.SetAnisotropy(settings.anisotropy), "could not restore material filtering");
 }
 
@@ -897,7 +1080,8 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
     calibrated->portal.m[0][3] = 500;
     calibrated->interiorScale = 2;
     const auto beforeCalibration = params.shadowView;
-    Require(shadows.Render(calibrated, gpu, bindings, params, viewport, 0), "portal edit shadow update failed");
+    Require(shadows.Render(calibrated, gpu, bindings, params, viewport, 0),
+            "portal edit shadow update failed");
     Require(params.shadow.x == 1 && params.shadowTransition.x == 1 &&
                 std::memcmp(&beforeCalibration, &params.shadowView, sizeof(Mat4)) != 0,
             "a live portal edit reused shadows from the old transform");
@@ -987,6 +1171,64 @@ void CheckAttachedFacadeReadback(RenderDevice& gpu)
             "the cut must remove attached trim and let the scene beyond it render");
 }
 
+// Ensure view-only refreshes skip JSON serialization while changed placement inputs still update it.
+void CheckMappingDiagnosticReuse(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    settings.mappingDiagnostics = true;
+    const auto directory = std::filesystem::current_path() /
+                           ("mapping-diagnostics-" +
+                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directory(directory);
+    settings.mappingLogDirectory = directory;
+    ApertureProfile profile;
+    profile.texture = "textures/test/window.dds";
+    profile.glassOnly = true;
+    settings.apertures.push_back(profile);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {1000, 100, 200}, 10, true)};
+    frame.panes = {MakeWindow(*gpu.device.Get(), {800, 120, 220}, 20)};
+    for (auto* draw : {&frame.panes.front(), &snapshot->geometry.front()})
+    {
+        draw->texture = profile.texture;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        gpu.context->Flush();
+        std::this_thread::yield();
+    }
+    Require(mapping.DiagnosticSnapshotCount() == 1,
+            "initial placement did not serialize exactly one diagnostic snapshot");
+    for (unsigned scan = 0; scan < 5; ++scan)
+    {
+        frame.panes.front().diffuse = RetainTextureView(frame.panes.front().diffuse.Get());
+        Require(mapping.Update(frame, gpu, bindings).size() == 1,
+                "pane resource refresh lost the completed mapping");
+    }
+    Require(mapping.DiagnosticSnapshotCount() == 1, "view-only rediscovery serialized mapping JSON again");
+    mapping.RequestDiagnostics();
+    mapping.Update(frame, gpu, bindings);
+    Require(mapping.DiagnosticSnapshotCount() == 2,
+            "explicit diagnostic request did not refresh its snapshot");
+    frame.portal.m[0][3] += 1;
+    mapping.Update(frame, gpu, bindings);
+    Require(mapping.DiagnosticSnapshotCount() == 3, "changed placement inputs kept obsolete diagnostics");
+    const auto output = directory / "Windowsill-mapping-00000001.json";
+    // Drain queued writes through the same worker before removing this fixture's files.
+    auto drain = ProcessLifetime<AsyncFileWriter>().Submit(output, "fixture complete");
+    Require(drain.wait_for(std::chrono::seconds(5)) == std::future_status::ready && drain.get(),
+            "mapping diagnostic worker failed to drain");
+    std::filesystem::remove(output);
+    std::filesystem::remove(directory);
+}
 // Exercise asynchronous geometry readback and correspondence refresh.
 void CheckWindowMapping(RenderDevice& gpu)
 {
@@ -1353,8 +1595,8 @@ void CheckFramedDrumReadback(RenderDevice& gpu)
                                                    (window.pane.center.y - insideCenter.y) * .5f, 0};
         Require(Distance2(target, expected) < .1f,
                 "readback sent a drum pane to a box face or another opening");
-        const auto radial = WindowUnit(window.pane.center - Vec3{insideCenter.x, insideCenter.y,
-                                                                 window.pane.center.z});
+        const auto radial =
+            WindowUnit(window.pane.center - Vec3{insideCenter.x, insideCenter.y, window.pane.center.z});
         Require(WindowDot(window.roomNormal, radial) < -.99f,
                 "rotated drum window lost the outward view direction");
     }
@@ -1446,8 +1688,10 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
                                 {{50, 0, -100}, {0x3a00, 0x3400}},
                                 {{50, 0, 100}, {0x3a00, 0x3a00}},
                                 {{-50, 0, 100}, {0x3400, 0x3a00}},
-                                {{50, 0, -100}, {}}, {{50, 20, -100}, {}},
-                                {{50, 20, 100}, {}}, {{50, 0, 100}, {}}};
+                                {{50, 0, -100}, {}},
+                                {{50, 20, -100}, {}},
+                                {{50, 20, 100}, {}},
+                                {{50, 0, 100}, {}}};
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth = sizeof(Vertex) * (hasReturn ? 8 : 4);
         desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -1523,14 +1767,15 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     Require(mapping.Update(frame, gpu, bindings).empty(),
             "Same-name replacement kept the previous texture's window mapping");
     const auto fallbackDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < fallbackDeadline)
+    while (mapping.Update(frame, gpu, bindings).empty() &&
+           std::chrono::steady_clock::now() < fallbackDeadline)
     {
         gpu.context->Flush();
         std::this_thread::yield();
     }
     const auto& fallback = mapping.Update(frame, gpu, bindings);
-    Require(fallback.size() == 1 && !fallback[0].pane.autoAperture &&
-                fallback[0].apertureRight.w == 37.5f && fallback[0].apertureCenter.w == 75.f,
+    Require(fallback.size() == 1 && !fallback[0].pane.autoAperture && fallback[0].apertureRight.w == 37.5f &&
+                fallback[0].apertureCenter.w == 75.f,
             "window with an empty automatic mask did not receive an inset geometry aperture");
 
     auto wall = MakeWindow(*gpu.device.Get(), {100000, 100, 200}, 10, true);
@@ -1574,8 +1819,7 @@ void CheckLargeWindowMapping(RenderDevice& gpu)
     {
         const Vec3 center = i == openingCount - 1 ? destination : Vec3{150.f * i, 100, 560};
         const auto first = static_cast<std::uint16_t>(vertices.size());
-        for (const Vec3 corner : {Vec3{-50, 0, -100}, Vec3{50, 0, -100}, Vec3{50, 0, 100},
-                                  Vec3{-50, 0, 100}})
+        for (const Vec3 corner : {Vec3{-50, 0, -100}, Vec3{50, 0, -100}, Vec3{50, 0, 100}, Vec3{-50, 0, 100}})
         {
             vertices.push_back(center + corner);
         }
@@ -1703,6 +1947,9 @@ int main()
         RequireD3D(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                      &device, nullptr, nullptr));
         CheckRetention(*device.Get());
+        CheckIncrementalRetention(*device.Get());
+        CheckPaneCaptureReuse(*device.Get());
+        CheckCancelledPaneRetirement(*device.Get());
         ws::Config settings;
         ws::RenderDevice gpu;
         Require(gpu.Initialize(device.Get(), settings), "production GPU initialization failed");
@@ -1716,6 +1963,7 @@ int main()
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"mapping diagnostics skip resource-only refresh", [&] { CheckMappingDiagnosticReuse(gpu); }},
             {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},
             {"large facade keeps the last exterior match", [&] { CheckLargeWindowMapping(gpu); }},

@@ -26,13 +26,71 @@ void Scene::ClearFrame()
         previous = std::move(frame);
     }
 }
+// Stop suspended scene reads and transfer their retained collections into gradual cleanup.
+void Scene::CancelCapture(profiling::CancelReason reason)
+{
+    profiling::CaptureContext context(exteriorJob ? exteriorJob->profilingId : 0,
+                                      exteriorJob ? exteriorJob->result.profilingStage
+                                                  : profiling::CaptureStage::None);
+    profiling::Scope cancellation(profiling::Phase::Cancellation, 0, exteriorJob || paneJob);
+    if (exteriorJob)
+    {
+        profiling::Observe(profiling::Phase::CaptureCancelled, static_cast<std::uint64_t>(reason),
+                           exteriorJob->result.snapshot ? exteriorJob->result.snapshot->geometry.size() : 0,
+                           true);
+    }
+    if (exteriorJob && exteriorJob->result.snapshot)
+    {
+        retiredSnapshots.push_back(std::move(exteriorJob->result.snapshot));
+    }
+    if (paneJob)
+    {
+        retiredResources.Retire(paneJob->result.panes);
+    }
+    exteriorJob.reset();
+    paneJob.reset();
+}
+// Release cancelled collections and unused snapshots under one game-thread cleanup deadline.
+void Scene::RetireSnapshots()
+{
+    profiling::Scope retirement(profiling::Phase::Retirement, retiredSnapshots.size());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+    retiredResources.ReleaseUntil([] { return std::chrono::steady_clock::now(); }, deadline);
+    for (auto current = retiredSnapshots.begin(); current != retiredSnapshots.end();)
+    {
+        if (current->use_count() != 1)
+        {
+            ++current;
+            continue;
+        }
+        auto snapshot = std::const_pointer_cast<Snapshot>(*current);
+        while (!snapshot->geometry.empty())
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                return;
+            }
+            profiling::Scope release(profiling::Phase::RetireDraw);
+            snapshot->geometry.pop_back();
+        }
+        current = retiredSnapshots.erase(current);
+    }
+}
 // Drop scene state when the game or save changes.
 void Scene::Reset()
 {
     std::scoped_lock updateLock(updateMutex);
     transitioning = true;
+    CancelCapture(profiling::CancelReason::SaveReset);
+    paneCache.Clear();
     ClearFrame();
-    snapshot.reset();
+    if (snapshot)
+    {
+        retiredSnapshots.push_back(std::move(snapshot));
+    }
+    workFrame.Reset();
+    lastEnvironmentSample = {};
+    lastInteriorAttempt = {};
     panes.clear();
     currentCell = 0;
     anchorDoor = 0;
@@ -69,6 +127,16 @@ void Scene::ApplySettings()
     {
         return;
     }
+    if (!latest->enabled)
+    {
+        CancelCapture(profiling::CancelReason::Disabled);
+        ClearFrame();
+        Status("disabled");
+    }
+    else if (CaptureInputsChanged(settings, *latest) || DiscoveryInputsChanged(settings, *latest))
+    {
+        CancelCapture(profiling::CancelReason::SettingsChanged);
+    }
     if (CaptureInputsChanged(settings, *latest))
     {
         lastCapture = {};
@@ -76,6 +144,7 @@ void Scene::ApplySettings()
     if (DiscoveryInputsChanged(settings, *latest))
     {
         lastPanes = {};
+        paneCache.Clear();
     }
     static_cast<LiveSettings&>(settings) = *latest;
     appliedSettings = std::move(latest);
@@ -84,38 +153,74 @@ void Scene::ApplySettings()
 // Advance scene capture for the player's current cell.
 void Scene::Tick()
 {
-    std::scoped_lock updateLock(updateMutex);
+    profiling::Scope tick(profiling::Phase::SceneTick);
+    std::unique_lock updateLock(updateMutex, std::defer_lock);
+    {
+        profiling::Scope waiting(profiling::Phase::UpdateLock);
+        updateLock.lock();
+    }
     // Do not release or acquire graphics resources once engine shutdown starts.
     if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
     {
         return;
     }
+    // Apply the master switch even while paused and skip scene work while it is off.
+    ApplySettings();
+    if (auto* graphics = RE::BSGraphics::State::GetSingleton())
+    {
+        if (!workFrame.Enter(graphics->GetFrameCount()))
+        {
+            return;
+        }
+    }
+    // Cleanup only releases retained owners, so it can progress while capture is disabled or loading.
+    RetireSnapshots();
+    if (!settings.enabled)
+    {
+        profiling::SetGameplay(false);
+        return;
+    }
     auto* player = RE::PlayerCharacter::GetSingleton();
     auto* ui = RE::UI::GetSingleton();
     const bool loading = !player || player->GetPlayerFlags().isLoading || !ui ||
-                         ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+                         ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) ||
+                         ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
     auto* cell = loading ? nullptr : player->GetParentCell();
     auto* tes = RE::TES::GetSingleton();
     // The loading menu can disappear while the player's parent and TES still
     // describe different sides of a door transition. Never walk that scene.
-    const bool available = CellAvailable(loading, cell && cell->IsAttached(),
-                                        cell && tes && tes->interiorCell == (cell->IsInteriorCell() ? cell : nullptr));
+    const bool available =
+        CellAvailable(loading, cell && cell->IsAttached(),
+                      cell && tes && tes->interiorCell == (cell->IsInteriorCell() ? cell : nullptr));
+    if (available && !(ui && ui->GameIsPaused()) && settings.enabled)
+    {
+        profiling::SetGameplay(true);
+    }
     if (ui && ui->GameIsPaused() && available)
     {
         AnimationTime();
+        profiling::SetGameplay(false);
         return;
     }
     const auto state = transition.Observe(cell ? cell->GetFormID() : 0, available);
     if (state == SceneTransition::State::Waiting)
     {
         transitioning = true;
+        CancelCapture(profiling::CancelReason::UnstableScene);
         AnimationTime(true);
         Status(loading ? "paused or loading" : "waiting for stable attached destination cell");
+        if (loading)
+        {
+            profiling::SetGameplay(false);
+        }
         return;
     }
     const auto now = std::chrono::steady_clock::now();
     if (state == SceneTransition::State::Arrived)
     {
+        CancelCapture(profiling::CancelReason::CellChanged);
+        paneCache.Clear();
+        lastPanes = {};
         ClearFrame();
         if (currentCell)
         {
@@ -124,28 +229,29 @@ void Scene::Tick()
             // Keep the previous complete outdoor capture available for a quick return.
             const auto* world = cell->IsExteriorCell() ? player->GetWorldspace() : nullptr;
             if (world && snapshot && snapshot->worldspace == world->GetFormID() &&
-                Distance2(snapshot->origin, ToVector(player->GetPosition())) <= settings.doorRadius * settings.doorRadius)
+                Distance2(snapshot->origin, ToVector(player->GetPosition())) <=
+                    settings.doorRadius * settings.doorRadius)
             {
                 lastCapture = now;
             }
         }
         transitioning = false;
     }
-    ApplySettings();
+    textureCache.PruneExpired();
     AnimationTime();
-    if (!settings.enabled)
-    {
-        Status("disabled");
-        ClearFrame();
-        return;
-    }
     if (cell->IsExteriorCell())
     {
+        const auto* world = player->GetWorldspace();
+        if (snapshot && world && snapshot->worldspace != world->GetFormID())
+        {
+            retiredSnapshots.push_back(std::move(snapshot));
+            lastCapture = {};
+        }
         ClearFrame();
         currentCell = 0;
         anchorDoor = 0;
         panes.clear();
-        if (std::chrono::duration<float>(now - lastCapture).count() < settings.captureSeconds)
+        if (!exteriorJob && std::chrono::duration<float>(now - lastCapture).count() < settings.captureSeconds)
         {
             return;
         }
@@ -159,9 +265,39 @@ void Scene::Tick()
 void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESObjectCELL& cell,
                             std::chrono::steady_clock::time_point now)
 {
-    lastCapture = now;
-    auto captured = CaptureExteriorSnapshot(player, tes, settings, weatherTransition);
+    profiling::Scope coordinator(profiling::Phase::CaptureCoordinator);
+    if (!exteriorJob)
+    {
+        profiling::Scope construction(profiling::Phase::CaptureConstruction);
+        exteriorJob = std::make_unique<ExteriorJob>(settings, player, tes, weatherTransition, textureCache,
+                                                   retiredResources);
+    }
+    profiling::CaptureContext context(exteriorJob->profilingId, exteriorJob->result.profilingStage);
+    try
+    {
+        profiling::Scope slice(profiling::Phase::CaptureSlice);
+        exteriorJob->task.RunSlice([] { return std::chrono::steady_clock::now(); },
+                                   std::chrono::milliseconds(2));
+    }
+    catch (...)
+    {
+        CancelCapture(profiling::CancelReason::Failure);
+        lastCapture = now;
+        throw;
+    }
+    if (exteriorJob->task)
+    {
+        return;
+    }
+    profiling::Scope publication(profiling::Phase::CapturePublication);
+    auto completed = std::move(exteriorJob);
+    auto& captured = completed->result;
     auto fresh = std::move(captured.snapshot);
+    lastCapture = std::chrono::steady_clock::now();
+    if (fresh)
+    {
+        profiling::Observe(profiling::Phase::CaptureFinished, fresh->geometry.size(), fresh->retainedBytes);
+    }
     if (!fresh)
     {
         Status("exterior worldspace unavailable");
@@ -186,13 +322,14 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
     const auto& selection = captured.selection;
     if (!snapshot || snapshot->worldspace != fresh->worldspace || settings.diagnostics)
     {
-        spdlog::info("Exterior snapshot: {} of {} supported draws ({} distant LOD), {} entrances, {:.1f}/{} "
-                     "MiB retained; {} draws dropped by resource/draw budgets; {} draws use geometric normals",
-                     fresh->geometry.size(), candidates,
-                     std::count_if(fresh->geometry.begin(), fresh->geometry.end(),
-                                   [](const Draw& d) { return d.distant; }),
-                     fresh->doors.size(), fresh->retainedBytes / (1024.0 * 1024.0), settings.maxRetainedMiB,
-                     candidates - fresh->geometry.size(), fresh->omittedNormalMaps);
+        spdlog::info(
+            "Exterior snapshot: {} of {} supported draws ({} distant LOD), {} entrances, {:.1f}/{} "
+            "MiB retained; {} draws dropped by resource/draw budgets; {} draws use geometric normals",
+            fresh->geometry.size(), candidates,
+            std::count_if(fresh->geometry.begin(), fresh->geometry.end(),
+                          [](const Draw& d) { return d.distant; }),
+            fresh->doors.size(), fresh->retainedBytes / (1024.0 * 1024.0), settings.maxRetainedMiB,
+            candidates - fresh->geometry.size(), fresh->omittedNormalMaps);
         spdlog::info(
             "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
             selection.segmented, selection.meshLOD, selection.hiddenTriangles);
@@ -202,6 +339,10 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
     }
 
     Status(fmt::format("exterior {:08X}: snapshot ready", cell.GetFormID()));
+    if (snapshot)
+    {
+        retiredSnapshots.push_back(std::move(snapshot));
+    }
     snapshot = std::move(fresh);
     spdlog::debug("Captured {} outdoor draws and {} entrances", snapshot->geometry.size(),
                   snapshot->doors.size());
@@ -211,6 +352,11 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
 void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
                            std::chrono::steady_clock::time_point now)
 {
+    if (!paneJob && now - lastInteriorAttempt < std::chrono::milliseconds(100))
+    {
+        return;
+    }
+    lastInteriorAttempt = now;
     if (!snapshot)
     {
         Status(
@@ -227,10 +373,21 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
         return;
     }
     anchorDoor = link->exterior;
-    if (currentCell != cell.GetFormID() || std::chrono::duration<float>(now - lastPanes).count() > 1.0f)
+    if (paneJob || currentCell != cell.GetFormID() || lastPanes == std::chrono::steady_clock::time_point{} ||
+        std::chrono::duration<float>(now - lastPanes).count() > 1.0f)
     {
         RefreshPanes(cell, *link, now);
     }
+    if (currentCell != cell.GetFormID())
+    {
+        return;
+    }
+    if (now - lastEnvironmentSample < std::chrono::milliseconds(100))
+    {
+        return;
+    }
+    lastEnvironmentSample = now;
+    profiling::Scope publication(profiling::Phase::FramePublication);
     const auto facade = BindBuildingFacade(*link, snapshot->shells, snapshot->buildingEntrances,
                                            snapshot->doors, settings.interiorScale);
     interiorHeight = facade.interiorHeight;
@@ -251,14 +408,33 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
 }
 
 // Refresh the cell's pane inputs and report discovery coverage.
-void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
-                         std::chrono::steady_clock::time_point now)
+void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link, std::chrono::steady_clock::time_point now)
 {
-    const bool changed = currentCell != cell.GetFormID();
+    if (!paneJob)
+    {
+        paneJob = std::make_unique<PaneJob>(settings, cell, currentCell != cell.GetFormID(), paneCache,
+                                            textureCache, retiredResources);
+    }
+    try
+    {
+        profiling::Scope discovery(profiling::Phase::PaneDiscovery);
+        paneJob->task.RunSlice([] { return std::chrono::steady_clock::now(); }, std::chrono::milliseconds(2));
+    }
+    catch (...)
+    {
+        CancelCapture(profiling::CancelReason::Failure);
+        throw;
+    }
+    if (paneJob->task)
+    {
+        return;
+    }
+    auto completed = std::move(paneJob);
+    const bool changed = completed->changed;
+    auto& discovered = completed->result;
     currentCell = cell.GetFormID();
-    lastPanes = now;
-    panes.clear();
-    auto discovered = DiscoverPanes(cell, settings, changed);
+    lastPanes = std::chrono::steady_clock::now();
+    lastEnvironmentSample = {};
     panes = std::move(discovered.panes);
     if (changed)
     {
@@ -267,7 +443,8 @@ void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
         spdlog::info("Exterior coverage for {:08X}: {} of {} draws, {} of {} supported structures retained "
                      "({} enabled structure references with loaded roots)",
                      currentCell, snapshot->geometry.size(), snapshot->candidateDraws,
-                     snapshot->retainedStructures, snapshot->supportedStructures, snapshot->structureReferences);
+                     snapshot->retainedStructures, snapshot->supportedStructures,
+                     snapshot->structureReferences);
         for (const auto& structure : snapshot->missingStructures)
         {
             auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(structure.owner);
@@ -313,6 +490,7 @@ const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCEL
         {
             auto updated = std::make_shared<Snapshot>(*snapshot);
             updated->doors.push_back(*recovered);
+            retiredSnapshots.push_back(std::move(snapshot));
             snapshot = std::move(updated);
             link = &snapshot->doors.back();
             spdlog::info("Recovered entrance from loaded interior door {:08X}", link->interior);

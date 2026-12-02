@@ -14,6 +14,7 @@ using TextureTerms = std::vector<std::string>;
 
 struct LiveSettings
 {
+    bool enabled{true};
     float captureRadius{30000}, doorRadius{2500}, captureSeconds{2}, paneRange{5000};
     unsigned maxDraws{12000}, maxPanes{}, maxRetainedMiB{1536};
     float brightness{1.0f}, leadCutoff{0.18f}, depthTolerance{0.00015f};
@@ -95,6 +96,10 @@ inline constexpr std::array integerSettings{
                            "0 Normal   1 Coverage   2 Transformed UVs   3 Exterior"}, 0, 3},
 };
 inline constexpr std::array booleanSettings{
+    LiveSetting<bool>{SettingsPage::Rendering, "Enabled", &LiveSettings::enabled,
+                      {"Turn Windowsill capture and rendering on or off immediately for performance comparisons.\n"
+                       "The completed exterior snapshot is kept so you can switch back on indoors.\n"
+                       "If no snapshot has been captured, go outdoors and return after enabling."}},
     LiveSetting<bool>{SettingsPage::Rendering, "LinearSceneColor", &LiveSettings::linearSceneColor,
                       {"Enable if your lighting setup stores linear RGB in Skyrim's main scene buffer."}},
     LiveSetting<bool>{SettingsPage::Discovery, "LegacyTextureMask", &LiveSettings::legacyTextureMask,

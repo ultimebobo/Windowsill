@@ -1,6 +1,7 @@
 // Chain Skyrim's world-to-post-processing call without touching DXGI or image-space hooks.
 #include "rendering/SceneRenderHook.h"
 #include "rendering/Renderer.h"
+#include "core/PerformanceProfiler.h"
 
 namespace ws
 {
@@ -14,8 +15,7 @@ std::uintptr_t FindPostProcessCall(std::uintptr_t draw, std::uintptr_t postProce
 {
     DWORD64 imageBase{};
     const auto* function = RtlLookupFunctionEntry(draw, &imageBase, nullptr);
-    if (!function || imageBase != REL::Module::get().base() ||
-        imageBase + function->BeginAddress != draw)
+    if (!function || imageBase != REL::Module::get().base() || imageBase + function->BeginAddress != draw)
     {
         return 0;
     }
@@ -46,13 +46,20 @@ std::uintptr_t FindPostProcessCall(std::uintptr_t draw, std::uintptr_t postProce
 // Composite the scene, then forward the engine call with its original argument.
 void BeforePostProcess(std::uint32_t output)
 {
-    try
+    auto* graphics = profiling::ActiveRecorder() ? RE::BSGraphics::State::GetSingleton() : nullptr;
+    const auto frame = graphics ? graphics->GetFrameCount() : 0;
+    profiling::WorldFrame(frame);
+    // End the plugin callback timer before invoking the engine post-processing call.
     {
-        Renderer::Get().Render();
-    }
-    catch (const std::exception& error)
-    {
-        spdlog::error("Windowsill scene render failed: {}", error.what());
+        profiling::Callback callback(profiling::Phase::RenderCallback, frame);
+        try
+        {
+            Renderer::Get().Render();
+        }
+        catch (const std::exception& error)
+        {
+            spdlog::error("Windowsill scene render failed: {}", error.what());
+        }
     }
     nextPostProcess(output);
 }

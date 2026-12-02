@@ -4,6 +4,10 @@
 #include "scene/FrameSource.h"
 #include "scene/SceneTransition.h"
 #include "core/ProcessLifetime.h"
+#include "scene/ExteriorCapture.h"
+#include "scene/SceneDiscovery.h"
+#include "core/FrameUpdateGate.h"
+#include "core/DeferredReleaseQueue.h"
 
 namespace ws
 {
@@ -24,6 +28,48 @@ class Scene final : public FrameSource
     FramePublication GetFrame() override;
 
   private:
+    struct ExteriorJob
+    {
+        std::uint64_t profilingId{profiling::NextCapture()};
+        Config settings;
+        ExteriorCapture result;
+        IncrementalTask task;
+        // Own immutable settings and output for the full lifetime of a suspended capture.
+        ExteriorJob(const Config& source, RE::PlayerCharacter& player, RE::TES& tes,
+                    WeatherTransition& weather, RetainedTextureCache& textures,
+                    DeferredReleaseQueue& retirement)
+            : settings(source),
+              task(CaptureExteriorSnapshot(result, player, tes, settings, weather, textures, retirement))
+        {
+        }
+    };
+    struct PaneJob
+    {
+        Config settings;
+        PaneDiscovery result;
+        bool changed;
+        IncrementalTask task;
+        // Keep the previous published panes until a complete discovery pass is ready.
+        PaneJob(const Config& source, RE::TESObjectCELL& cell, bool changed, PaneCaptureCache& cache,
+                RetainedTextureCache& textures, DeferredReleaseQueue& retirement)
+            : settings(source), changed(changed),
+              task(DiscoverPanes(result, cell, settings, changed, cache, retirement, &textures))
+        {
+        }
+    };
+    // Cancel suspended engine reads before loading, changing settings, or disabling the plugin.
+    void CancelCapture(profiling::CancelReason reason = profiling::CancelReason::Unspecified);
+    // Share a cleanup budget between cancelled capture collections and unreferenced exterior draws.
+    void RetireSnapshots();
+    DeferredReleaseQueue retiredResources;
+    RetainedTextureCache textureCache;
+    std::unique_ptr<ExteriorJob> exteriorJob;
+    std::unique_ptr<PaneJob> paneJob;
+    PaneCaptureCache paneCache{ReadPaneCaptureInputs, &retiredResources};
+    std::vector<std::shared_ptr<const Snapshot>> retiredSnapshots;
+    FrameUpdateGate workFrame;
+    std::chrono::steady_clock::time_point lastEnvironmentSample{};
+    std::chrono::steady_clock::time_point lastInteriorAttempt{};
     Config settings;
     const SettingsStore& live;
     std::shared_ptr<const LiveSettings> appliedSettings;
@@ -44,8 +90,7 @@ class Scene final : public FrameSource
     void UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
                         std::chrono::steady_clock::time_point now);
     // Collect the panes used to match the current room.
-    void RefreshPanes(RE::TESObjectCELL& cell, const Door& link,
-                      std::chrono::steady_clock::time_point now);
+    void RefreshPanes(RE::TESObjectCELL& cell, const Door& link, std::chrono::steady_clock::time_point now);
     std::mutex updateMutex; // Serialize save/load reset with an in-flight game task.
     // Log a changed scene status.
     void Status(std::string message);

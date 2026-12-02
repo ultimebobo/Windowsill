@@ -2,6 +2,7 @@
 #pragma once
 #include "rendering/RenderDevice.h"
 #include "windows/WindowFacadeClamp.h"
+#include <future>
 
 namespace ws
 {
@@ -49,8 +50,16 @@ class WindowMapping
     explicit WindowMapping(const Config& settings) : settings(settings) {}
     // Release mapped windows and pending staging resources.
     void Reset();
+    // Report full diagnostic serializations for profiling repeated resource-only refreshes.
+    std::size_t DiagnosticSnapshotCount() const
+    {
+        return diagnosticSnapshotCount;
+    }
     // Refresh diagnostic output for a room whose placement is already available.
-    void RequestDiagnostics() { dirty = true; }
+    void RequestDiagnostics()
+    {
+        dirty = diagnosticsDirty = true;
+    }
     // Advance asynchronous analysis and return the available mapped windows.
     const std::vector<MappedWindow>& Update(const Frame& frame, RenderDevice& gpu, DrawBindings& bindings);
 
@@ -95,9 +104,12 @@ class WindowMapping
     HostVolume facadeVolume;
     std::optional<Vec3> entrance;
     std::optional<size_t> mappingDigest;
+    std::future<bool> diagnosticWrite;
+    size_t pendingMappingDigest{};
+    std::size_t diagnosticSnapshotCount{};
     std::vector<WindowPlacement> placements;
     WindowMatchReport matchReport;
-    bool dirty{}, mappingDirty{true};
+    bool dirty{}, mappingDirty{true}, diagnosticsDirty{true};
     const Config& settings;
     std::array<size_t, 6> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 };

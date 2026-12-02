@@ -9,17 +9,28 @@
 
 namespace ws
 {
-// Capture one exterior visit's loaded world geometry and matching doorway data.
-ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& tes, const Config& settings,
-                                        WeatherTransition& transition)
+namespace
 {
-    ExteriorCapture result;
+// Label resumed work without measuring wall time while its coroutine is suspended.
+void SetCaptureStage(ExteriorCapture& capture, profiling::CaptureStage stage)
+{
+    capture.profilingStage = stage;
+    profiling::SetStage(stage);
+}
+} // namespace
+
+// Capture one exterior visit's loaded world geometry and matching doorway data.
+IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerCharacter& player, RE::TES& tes,
+                                        const Config& settings, WeatherTransition& transition,
+                                        RetainedTextureCache& textures, DeferredReleaseQueue& retirement)
+{
     auto* world = player.GetWorldspace();
     if (!world)
     {
-        return result;
+        co_return;
     }
     auto fresh = std::make_shared<Snapshot>();
+    result.snapshot = fresh;
     fresh->worldspace = world->GetFormID();
     fresh->origin = ToVector(player.GetPosition());
     fresh->captureRadius = settings.captureRadius;
@@ -29,72 +40,114 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         fresh->hour = calendar->GetHour();
     }
     fresh->environment = SampleEnvironment(nullptr, fresh->hour, &transition);
-    const auto nearby = CollectSceneReferences([&](auto visit)
-    { tes.ForEachReferenceInRange(&player, settings.doorRadius, visit); });
-    for (const auto& reference : nearby)
+    SetCaptureStage(result, profiling::CaptureStage::References);
+    DeferredContainer<std::vector<RE::NiPointer<RE::TESObjectREFR>>> retainedReferences(&retirement);
+    auto& references = retainedReferences.Get();
+    co_await CollectExteriorReferences(tes, *world, player.GetPosition(),
+                                       std::max(settings.captureRadius, settings.doorRadius + 4096),
+                                       references);
+    SetCaptureStage(result, profiling::CaptureStage::Doors);
+    for (const auto& reference : references)
     {
+        co_await IncrementalTask::Pause{};
+        if (Distance2(ToVector(reference->GetPosition()), fresh->origin) >
+            settings.doorRadius * settings.doorRadius)
+        {
+            continue;
+        }
         if (auto door = DoorLink(reference.get()))
         {
             fresh->doors.push_back(*door);
         }
     }
-    std::unordered_set<RE::BSGeometry*> seen;
-    std::unordered_set<RE::FormID> structureRefs;
-    MotionCapture motion;
+    DeferredContainer<std::unordered_map<RE::BSGeometry*, RE::NiPointer<RE::BSGeometry>>>
+        retainedGeometry(&retirement);
+    auto& seen = retainedGeometry.Get();
+    DeferredContainer<std::unordered_set<RE::FormID>> retainedStructures(&retirement);
+    auto& structureRefs = retainedStructures.Get();
+    MotionCapture motion(fresh->animationTime, &retirement);
     unsigned skinGroup = 0;
     auto& selection = result.selection;
     auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure,
-                       bool staticDetail = false, const RE::TESWaterForm* waterType = nullptr)
+                       bool staticDetail = false,
+                       const RE::TESWaterForm* waterType = nullptr) -> IncrementalTask
     {
         if (fresh->geometry.size() >= settings.maxDraws * 4 || seen.contains(geometry))
         {
-            return;
+            co_return;
         }
         const float range = settings.captureRadius + geometry->worldBound.radius;
         if (!distant && Distance2(ToVector(geometry->worldBound.center), fresh->origin) > range * range)
         {
-            return;
+            co_return;
         }
-        seen.insert(geometry);
+        seen.emplace(geometry, RE::NiPointer<RE::BSGeometry>{geometry});
+        auto property = geometry->GetGeometryRuntimeData().shaderProperty;
+        if (!property || !property->material)
+        {
+            co_return;
+        }
+        if (property->GetMaterialType() != RE::BSShaderMaterial::Type::kWater)
+        {
+            co_await motion.Prepare(*geometry);
+        }
+        std::vector<EffectCurve> animation;
+        if (property->GetMaterialType() == RE::BSShaderMaterial::Type::kEffect)
+        {
+            co_await CaptureEffectAnimationIncrementally(animation, property, fresh->animationTime);
+        }
+        if (property != geometry->GetGeometryRuntimeData().shaderProperty)
+        {
+            co_return;
+        }
         if (geometry->GetGeometryRuntimeData().skinInstance)
         {
-            auto parts = CaptureSkinnedGeometry(*geometry, owner, motion, &selection);
+            auto parts = CaptureSkinnedGeometry(*geometry, owner, motion, &selection, &animation, &textures);
             if (parts.size() <= settings.maxDraws * 4 - fresh->geometry.size())
             {
                 ++skinGroup;
                 for (auto& part : parts)
                 {
+                    co_await IncrementalTask::Pause{};
+                    part.captureDelay = AnimationTime() - fresh->animationTime;
                     part.distant |= distant;
                     part.skinGroup = skinGroup;
                     fresh->geometry.push_back(std::move(part));
                 }
             }
         }
-        else if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, &selection, &motion, waterType))
+        else if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, &selection, &motion,
+                                             waterType, &animation, &textures))
         {
+            draw->captureDelay = AnimationTime() - fresh->animationTime;
             draw->distant |= distant;
             const bool stationarySurface = !draw->water && !draw->motion && draw->billboards.empty();
-            draw->structure = structure && stationarySurface && !draw->distant && !draw->alphaBlend && !draw->decal &&
-                              !draw->objectLODProxy && draw->effect.x == 0 && draw->radius >= 48;
+            draw->structure = structure && stationarySurface && !draw->distant && !draw->alphaBlend &&
+                              !draw->decal && !draw->objectLODProxy && draw->effect.x == 0 &&
+                              draw->radius >= 48;
             draw->facadeDetail = staticDetail && stationarySurface && !draw->distant && !draw->decal &&
                                  !draw->objectLODProxy && draw->effect.x == 0;
             fresh->geometry.push_back(std::move(*draw));
         }
     };
+    SetCaptureStage(result, profiling::CaptureStage::Skyline);
     // Loaded landscape LOD forms the mountain skyline. Collect it before local
     // clutter can exhaust either the candidate limit or the retention budget.
     const auto collectLOD = [&](RE::BSGeometry* geometry, RE::FormID owner)
-    { collect(geometry, owner, true, false); };
-    VisitGeometry(tes.lodLandRoot, 0, collectLOD);
+    { return collect(geometry, owner, true, false); };
+    co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{tes.lodLandRoot}, 0, collectLOD,
+                                        GeometryVisibility::RespectCulling);
     const auto collectWater = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant,
-                                  const RE::TESWaterForm* type)
+                                  const RE::TESWaterForm* type) -> IncrementalTask
     {
         auto* property = geometry->GetGeometryRuntimeData().shaderProperty.get();
         if (property && property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
         {
-            collect(geometry, owner, distant, false, false, type);
+            return collect(geometry, owner, distant, false, false, type);
         }
+        return {};
     };
+    SetCaptureStage(result, profiling::CaptureStage::Water);
     // Copy loaded water surfaces even when the exterior camera does not face them.
     if (auto* water = RE::TESWaterSystem::GetSingleton())
     {
@@ -104,7 +157,9 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
             const RE::TESWaterForm* type;
             RE::FormID owner;
         };
-        std::vector<WaterGeometry> surfaces;
+        DeferredContainer<std::vector<WaterGeometry>> retainedWater(&retirement);
+        auto& surfaces = retainedWater.Get();
+        RE::NiPointer<RE::NiAVObject> waterRoot;
         {
             const RE::BSSpinLockGuard guard(water->lock);
             if (water->worldSpace == world)
@@ -113,25 +168,28 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
                 {
                     if (object && object->shape)
                     {
-                        surfaces.push_back({RE::NiPointer<RE::BSGeometry>{object->shape.get()}, object->waterType, 0});
+                        surfaces.push_back(
+                            {RE::NiPointer<RE::BSGeometry>{object->shape.get()}, object->waterType, 0});
                     }
                 }
-                VisitGeometry(water->waterRoot.get(), 0,
-                              [&](RE::BSGeometry* geometry, RE::FormID owner)
-                              { surfaces.push_back({RE::NiPointer<RE::BSGeometry>{geometry}, nullptr, owner}); },
-                              GeometryVisibility::IncludeCulled);
+                waterRoot = water->waterRoot;
             }
         }
         for (const auto& [shape, type, owner] : surfaces)
         {
-            collectWater(shape.get(), owner, false, type);
+            co_await IncrementalTask::Pause{};
+            co_await collectWater(shape.get(), owner, false, type);
         }
+        co_await VisitGeometryIncrementally(
+            waterRoot, 0, [&](RE::BSGeometry* geometry, RE::FormID owner)
+            { return collectWater(geometry, owner, false, nullptr); }, GeometryVisibility::IncludeCulled);
     }
-    VisitGeometry(tes.objLODWaterRoot, 0,
-                  [&](RE::BSGeometry* geometry, RE::FormID owner)
-                  { collectWater(geometry, owner, true, world->lodWater); },
-                  GeometryVisibility::IncludeStructureBounds);
-    VisitGeometry(tes.objLODWaterRoot, 0, collectLOD);
+    co_await VisitGeometryIncrementally(
+        RE::NiPointer<RE::NiAVObject>{tes.objLODWaterRoot}, 0, [&](RE::BSGeometry* geometry, RE::FormID owner)
+        { return collectWater(geometry, owner, true, world->lodWater); },
+        GeometryVisibility::IncludeStructureBounds);
+    co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{tes.objLODWaterRoot}, 0, collectLOD,
+                                        GeometryVisibility::RespectCulling);
     // Visit known references first. Root-only walks can retain static geometry
     // without a reference owner, making the host-shell exclusion ineffective.
     struct ExteriorDetail
@@ -140,11 +198,17 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         RE::FormID owner;
         bool staticDetail;
     };
-    std::vector<ExteriorDetail> detailRefs;
-    const auto references = CollectSceneReferences([&](auto visit)
-    { tes.ForEachReferenceInRange(&player, settings.captureRadius, visit); });
+    SetCaptureStage(result, profiling::CaptureStage::Structures);
+    DeferredContainer<std::vector<ExteriorDetail>> retainedDetails(&retirement);
+    auto& detailRefs = retainedDetails.Get();
     for (const auto& ref : references)
     {
+        co_await IncrementalTask::Pause{};
+        if (Distance2(ToVector(ref->GetPosition()), fresh->origin) >
+            settings.captureRadius * settings.captureRadius)
+        {
+            continue;
+        }
         auto* root = ref->Get3D();
         auto* base = ref->GetBaseObject();
         if (!root || !base || IsEditorMarker(base) || ref->IsDisabled() || ref->IsDeleted())
@@ -158,8 +222,10 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         {
             if (structureRefs.insert(owner).second)
             {
-                VisitGeometry(root, owner, [&](RE::BSGeometry* geometry, RE::FormID id)
-                              { collect(geometry, id, false, true); }, GeometryVisibility::IncludeStructureBounds);
+                co_await VisitGeometryIncrementally(
+                    RE::NiPointer<RE::NiAVObject>{root}, owner, [&](RE::BSGeometry* geometry, RE::FormID id)
+                    { return collect(geometry, id, false, true); },
+                    GeometryVisibility::IncludeStructureBounds);
             }
         }
         else
@@ -167,21 +233,31 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
             detailRefs.push_back({RE::NiPointer<RE::NiAVObject>{root}, owner, staticDetail});
         }
     }
+    SetCaptureStage(result, profiling::CaptureStage::Details);
     const auto collectDetail = [&](RE::BSGeometry* geometry, RE::FormID owner)
-    { collect(geometry, owner, false, false); };
+    { return collect(geometry, owner, false, false); };
     for (const auto& [root, owner, staticDetail] : detailRefs)
     {
+        co_await IncrementalTask::Pause{};
         const bool recoverAnimatedRoot = staticDetail && root->GetAppCulled() && root->HasAnimation();
-        VisitGeometry(root.get(), owner, [&](RE::BSGeometry* geometry, RE::FormID id)
-                      { collect(geometry, id, false, false, staticDetail); },
-                      ExteriorDetailVisibility(staticDetail, recoverAnimatedRoot));
+        co_await VisitGeometryIncrementally(
+            root, owner, [&](RE::BSGeometry* geometry, RE::FormID id)
+            { return collect(geometry, id, false, false, staticDetail); },
+            ExteriorDetailVisibility(staticDetail, recoverAnimatedRoot));
     }
+    SetCaptureStage(result, profiling::CaptureStage::Roots);
     // Add terrain and other unreferenced scene geometry without duplicating it.
-    VisitGeometry(tes.objRoot, 0, collectDetail);
-    VisitGeometry(tes.lodLandRoot, 0, collectDetail);
-    DiscoverShells(*fresh, player, tes, settings);
+    co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{tes.objRoot}, 0, collectDetail,
+                                        GeometryVisibility::RespectCulling);
+    co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{tes.lodLandRoot}, 0, collectDetail,
+                                        GeometryVisibility::RespectCulling);
+    SetCaptureStage(result, profiling::CaptureStage::Shells);
+    co_await DiscoverShells(*fresh, references, settings, retirement, &textures);
+    SetCaptureStage(result, profiling::CaptureStage::AnimationCleanup);
+    co_await motion.ReleaseInputs();
     for (auto& draw : fresh->geometry)
     {
+        co_await IncrementalTask::Pause{};
         // A window mesh alone does not represent the building's silhouette.
         draw.structure &= !draw.windowCandidate;
     }
@@ -190,47 +266,70 @@ ExteriorCapture CaptureExteriorSnapshot(RE::PlayerCharacter& player, RE::TES& te
         const float radius = SafeFloat(draw.radius, 0, 0, 1e6f);
         return radius * radius / std::max(1.f, Distance2(draw.center, fresh->origin));
     };
-    std::sort(fresh->geometry.begin(), fresh->geometry.end(),
-              [&](const Draw& a, const Draw& buffer)
-              {
-                  if (!a.distant && !buffer.distant)
-                  {
-                      if (a.windowCandidate != buffer.windowCandidate)
-                      {
-                          return a.windowCandidate;
-                      }
-                      if (a.landscape != buffer.landscape)
-                      {
-                          return a.landscape;
-                      }
-                      if (a.structure != buffer.structure)
-                      {
-                          return a.structure;
-                      }
-                      if (a.structure)
-                      {
-                          return footprint(a) > footprint(buffer);
-                      }
-                  }
-                  return CaptureBefore(a.distant, Distance2(a.center, fresh->origin), buffer.distant,
-                                       Distance2(buffer.center, fresh->origin));
-              });
+    SetCaptureStage(result, profiling::CaptureStage::Sorting);
+    co_await SortIncrementally(fresh->geometry,
+                               [&](const Draw& a, const Draw& buffer)
+                               {
+                                   if (!a.distant && !buffer.distant)
+                                   {
+                                       if (a.windowCandidate != buffer.windowCandidate)
+                                       {
+                                           return a.windowCandidate;
+                                       }
+                                       if (a.landscape != buffer.landscape)
+                                       {
+                                           return a.landscape;
+                                       }
+                                       if (a.structure != buffer.structure)
+                                       {
+                                           return a.structure;
+                                       }
+                                       if (a.structure)
+                                       {
+                                           return footprint(a) > footprint(buffer);
+                                       }
+                                   }
+                                   return CaptureBefore(a.distant, Distance2(a.center, fresh->origin),
+                                                        buffer.distant,
+                                                        Distance2(buffer.center, fresh->origin));
+                               });
 
     fresh->candidateDraws = fresh->geometry.size();
     fresh->structureReferences = structureRefs.size();
+    profiling::Observe(profiling::Phase::CaptureCounts, fresh->candidateDraws, fresh->structureReferences);
     if (settings.diagnostics)
     {
         fresh->missingStructures.reserve(structureRefs.size());
         for (auto owner : structureRefs)
         {
+            co_await IncrementalTask::Pause{};
             fresh->missingStructures.push_back({owner});
         }
-        std::sort(fresh->missingStructures.begin(), fresh->missingStructures.end(),
-                  [](const auto& a, const auto& b) { return a.owner < b.owner; });
+        co_await SortIncrementally(fresh->missingStructures,
+                                   [](const auto& a, const auto& b) { return a.owner < b.owner; });
     }
-    RetainWithinBudget(*fresh, settings);
+    SetCaptureStage(result, profiling::CaptureStage::Budget);
+    co_await RetainWithinBudgetIncrementally(*fresh, settings, &retirement);
+    SetCaptureStage(result, profiling::CaptureStage::ReferenceCleanup);
+    // Release retained engine references between steps rather than in one destructor burst.
+    while (!references.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        references.pop_back();
+    }
+    while (!detailRefs.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        detailRefs.pop_back();
+    }
+    while (!seen.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        seen.erase(seen.begin());
+    }
+    SetCaptureStage(result, profiling::CaptureStage::Complete);
     result.snapshot = std::move(fresh);
-    return result;
+    co_return;
 }
 // Summarize the retained resources that expose an actual diffuse texture.
 void LogTextureDiagnostics(const Snapshot& snapshot)

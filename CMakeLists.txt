@@ -84,6 +84,28 @@ compile_hlsl(src/windows/TextureAperture.hlsl TextureApertureBytecode.h aperture
 compile_hlsl(src/windows/ApertureMaterialModel.hlsl ApertureMaterialModelBytecode.h material_bytecode
   ClassifyMaterial cs_5_0)
 
+# Fingerprint runtime inputs so logs distinguish dirty working-tree builds.
+file(GLOB_RECURSE build_identity_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*")
+list(APPEND build_identity_inputs "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" "${CMAKE_CURRENT_SOURCE_DIR}/tools/ShaderCompiler.cpp")
+list(SORT build_identity_inputs)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${build_identity_inputs})
+set(build_identity_content "")
+foreach(build_input IN LISTS build_identity_inputs)
+  file(SHA256 "${build_input}" build_input_hash)
+  file(RELATIVE_PATH build_input_name "${CMAKE_CURRENT_SOURCE_DIR}" "${build_input}")
+  string(APPEND build_identity_content "${build_input_name}:${build_input_hash}\n")
+endforeach()
+string(SHA256 windowsill_source_hash "${build_identity_content}")
+file(CONFIGURE OUTPUT "${generated_include_dir}/BuildIdentity.h" CONTENT [=[
+// Identify the maintained runtime source used to compile this plugin.
+#pragma once
+namespace ws { inline constexpr char buildIdentifier[] = "windowsill-source:@windowsill_source_hash@"; }
+]=] @ONLY)
+
+add_library(WindowsillProfiling STATIC src/core/PerformanceProfiler.cpp src/core/PerformanceProfiler.h)
+target_include_directories(WindowsillProfiling PUBLIC src)
+target_compile_definitions(WindowsillProfiling PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
 add_library(WindowsillFacadeRefinement STATIC
   src/windows/WindowFacadePlacement.h
   src/windows/WindowFacadeRefinement.cpp
@@ -97,6 +119,7 @@ target_include_directories(WindowsillFacadeRefinement PRIVATE src)
 
 add_library(Windowsill SHARED
   src/config/Aperture.h
+  src/config/ApertureProfiles.h
   src/config/Config.cpp
   src/config/Config.h
   src/config/GlassSettings.h
@@ -106,6 +129,11 @@ add_library(Windowsill SHARED
   src/config/SettingsStore.h
   src/core/AssetPath.h
   src/core/GameTaskPump.h
+  src/core/IncrementalTask.h
+  src/core/DeferredReleaseQueue.h
+  src/core/IncrementalHash.h
+  src/core/FrameUpdateGate.h
+  src/core/AsyncFileWriter.h
   src/core/PCH.h
   src/core/PortalMath.h
   src/core/ProcessLifetime.h
@@ -134,6 +162,8 @@ add_library(Windowsill SHARED
   src/geometry/HostGeometry.h
   src/geometry/MotionCapture.cpp
   src/geometry/MotionCapture.h
+  src/geometry/PaneCaptureCache.h
+  src/geometry/PaneCaptureCache.cpp
   src/geometry/ObjectMotion.h
   src/geometry/SurfacePolicy.h
   src/geometry/WaterMaterial.h
@@ -158,6 +188,7 @@ add_library(Windowsill SHARED
   src/rendering/Renderer.cpp
   src/rendering/Renderer.h
   src/rendering/RetainedTexture.h
+  src/rendering/RetainedTextureCache.h
   src/rendering/Windowsill.hlsl
   src/rendering/ShadowPass.cpp
   src/rendering/ShadowPass.h
@@ -194,7 +225,7 @@ add_library(Windowsill SHARED
 get_target_property(windowsill_sources Windowsill SOURCES)
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" PREFIX "Source Files" FILES ${windowsill_sources})
 target_include_directories(Windowsill PRIVATE src "${DEPENDENCIES_ROOT}/include")
-target_link_libraries(Windowsill PRIVATE WindowsillFacadeRefinement)
+target_link_libraries(Windowsill PRIVATE WindowsillFacadeRefinement WindowsillProfiling)
 target_compile_definitions(Windowsill PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _UNICODE UNICODE)
 target_compile_options(Windowsill PRIVATE /Zc:preprocessor /permissive- /EHsc /W3 /wd4005 /wd4200 /wd4201 /wd4265 /wd4996)
 # Preserve optimized-release symbols for diagnosing future in-game crash dumps.
@@ -258,7 +289,7 @@ if(BUILD_TESTING)
   add_executable(WindowsillTextureLifetimeTests tests/RetainedTextureTests.cpp)
   target_include_directories(WindowsillTextureLifetimeTests PRIVATE src)
   target_compile_definitions(WindowsillTextureLifetimeTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-  target_link_libraries(WindowsillTextureLifetimeTests PRIVATE d3d11)
+  target_link_libraries(WindowsillTextureLifetimeTests PRIVATE WindowsillProfiling d3d11)
   add_test(NAME retained_texture_lifetime COMMAND WindowsillTextureLifetimeTests)
   add_executable(WindowsillEnvironmentTests tests/EnvironmentPolicyTests.cpp src/environment/EnvironmentPolicy.cpp)
   target_include_directories(WindowsillEnvironmentTests PRIVATE src)
@@ -290,13 +321,13 @@ if(BUILD_TESTING)
     target_link_libraries(WindowsillWeatherLayersTests PRIVATE CommonLibSSE::CommonLibSSE d3d11)
     add_test(NAME weather_layer_sampling COMMAND WindowsillWeatherLayersTests)
     add_executable(WindowsillComponentTests
-      tests/ComponentTests.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
+      tests/ComponentTests.cpp src/geometry/PaneCaptureCache.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
     target_include_directories(WindowsillComponentTests PRIVATE src)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
     target_precompile_headers(WindowsillComponentTests PRIVATE src/core/PCH.h)
     target_link_libraries(WindowsillComponentTests PRIVATE
-      WindowsillFacadeRefinement WindowsillShaderSources CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
+      WindowsillFacadeRefinement WindowsillShaderSources WindowsillProfiling CommonLibSSE::CommonLibSSE d3d11 d3dcompiler)
     add_test(NAME capture_and_render_components COMMAND WindowsillComponentTests)
     add_executable(WindowsillGeometryTests tests/GeometryTests.cpp)
     target_include_directories(WindowsillGeometryTests PRIVATE src)
@@ -304,6 +335,16 @@ if(BUILD_TESTING)
     target_link_libraries(WindowsillGeometryTests PRIVATE CommonLibSSE::CommonLibSSE)
     add_test(NAME static_geometry_discriminator COMMAND WindowsillGeometryTests)
   endif()
+  add_test(NAME performance_trace_reporting COMMAND "${NODE_EXECUTABLE}" --test
+    "${CMAKE_SOURCE_DIR}/tests/performance-report.test.mjs")
+  add_executable(WindowsillProfilingTests tests/PerformanceProfilerTests.cpp)
+  target_link_libraries(WindowsillProfilingTests PRIVATE WindowsillProfiling)
+  add_test(NAME bounded_performance_profiling COMMAND WindowsillProfilingTests "${CMAKE_BINARY_DIR}")
+  add_executable(WindowsillIncrementalCaptureTests tests/IncrementalCaptureTests.cpp)
+  target_include_directories(WindowsillIncrementalCaptureTests PRIVATE src)
+  target_compile_definitions(WindowsillIncrementalCaptureTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(WindowsillIncrementalCaptureTests PRIVATE WindowsillProfiling bcrypt)
+  add_test(NAME incremental_scene_capture COMMAND WindowsillIncrementalCaptureTests "${CMAKE_BINARY_DIR}")
   add_executable(WindowsillTaskPumpTests tests/TaskPumpTests.cpp)
   target_include_directories(WindowsillTaskPumpTests PRIVATE src)
   add_test(NAME independent_scene_scheduler COMMAND WindowsillTaskPumpTests)

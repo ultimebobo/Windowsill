@@ -1,6 +1,8 @@
+// Retain independent texture views while preserving source descriptors and profiling creation costs.
 #pragma once
 #include <d3d11.h>
 #include <wrl/client.h>
+#include "core/PerformanceProfiler.h"
 
 namespace ws
 {
@@ -58,10 +60,12 @@ RetainTextureView(ID3D11ShaderResourceView* source,
     ComPtr<ID3D11Device> device;
     resource->GetDevice(&device);
     ComPtr<ID3D11ShaderResourceView> view;
+    profiling::Scope creation(profiling::Phase::TextureViewCreation);
     if (!device || FAILED(device->CreateShaderResourceView(resource.Get(), &descriptor, &view)))
     {
         return {};
     }
+    profiling::Count(profiling::Phase::TextureViewsCreated);
     return view;
 }
 } // namespace ws

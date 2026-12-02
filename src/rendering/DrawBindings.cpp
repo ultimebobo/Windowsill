@@ -136,15 +136,23 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
     std::erase_if(textureMasks,
                   [&](const auto& item)
                   {
-                      return std::none_of(panes.begin(), panes.end(), [&](const Draw& pane)
-                                          { return pane.hasUV && item.Matches(pane); });
+                      return std::none_of(panes.begin(), panes.end(),
+                                          [&](const Draw& pane) { return pane.hasUV && item.Matches(pane); });
                   });
     for (const auto& pane : panes)
     {
         if (pane.hasUV && !FindAutomaticAperture(pane))
         {
-            TextureMask item{pane.diffuse, pane.normal, pane.apertureEnvironmentMask, pane.apertureGlow,
-                             pane.apertureMaterialMask, {}, {}, pane.diffuseSRGB, pane.autoAperture, pane.aperture};
+            TextureMask item{pane.diffuse,
+                             pane.normal,
+                             pane.apertureEnvironmentMask,
+                             pane.apertureGlow,
+                             pane.apertureMaterialMask,
+                             {},
+                             {},
+                             pane.diffuseSRGB,
+                             pane.autoAperture,
+                             pane.aperture};
             HRESULT hr = S_FALSE;
             if (pane.autoAperture)
             {
@@ -160,11 +168,11 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
             }
             else if (pane.autoAperture && settings.diagnostics)
             {
-                spdlog::info("Generated texture aperture: {} (environment mask {}, glow {}, material mask {})",
-                             pane.texture,
-                             pane.apertureEnvironmentMask ? "available" : "absent",
-                             pane.apertureGlow ? "available" : "absent",
-                             pane.apertureMaterialMask ? "available" : "absent");
+                spdlog::info(
+                    "Generated texture aperture: {} (environment mask {}, glow {}, material mask {})",
+                    pane.texture, pane.apertureEnvironmentMask ? "available" : "absent",
+                    pane.apertureGlow ? "available" : "absent",
+                    pane.apertureMaterialMask ? "available" : "absent");
             }
             auto* classificationMask = item.mask.Get();
             if (!pane.autoAperture && pane.aperture < settings.apertures.size() &&
@@ -172,9 +180,9 @@ bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
             {
                 classificationMask = ProfileAperture(pane.aperture);
             }
-            const auto classified =
-                MakeStainedGlassMaterial(gpu.device.Get(), gpu.context.Get(), gpu.stainedGlassCS.Get(),
-                                         pane.diffuse.Get(), pane.diffuseSRGB, classificationMask, &item.stainedGlass);
+            const auto classified = MakeStainedGlassMaterial(
+                gpu.device.Get(), gpu.context.Get(), gpu.stainedGlassCS.Get(), pane.diffuse.Get(),
+                pane.diffuseSRGB, classificationMask, &item.stainedGlass);
             if (FAILED(classified))
             {
                 spdlog::warn("Stained-glass classification failed: {} ({:08X})", pane.texture,
@@ -259,7 +267,7 @@ bool DrawBindings::PrepareWater(const Draw& draw, const Mat4& model, RenderParam
     params.waterLighting = water.lighting;
     params.waterLighting.w *= draw.hasColor ? 1.f : 0.f;
     params.waterDeep.w = water.useVertexUV && draw.hasUV ? 1.f : 0.f;
-    params.waterLayers = WaterLayersAt(water, elapsed);
+    params.waterLayers = WaterLayersAt(water, elapsed - draw.captureDelay);
     for (unsigned i = 0; i < params.waterLayers.size(); ++i)
     {
         if (!draw.water->normals[i])

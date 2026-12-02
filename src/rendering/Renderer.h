@@ -20,6 +20,7 @@ class Renderer final
     void Render();
 
   private:
+    const SettingsStore& live;
     FrameSource& frames;
     std::unique_ptr<RenderPipeline> pipeline;
 };

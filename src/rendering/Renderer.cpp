@@ -9,7 +9,7 @@ namespace ws
 {
 // Bind the engine-facing renderer to its configuration and captured frames.
 Renderer::Renderer(const Config& settings, const SettingsStore& live, FrameSource& frames)
-    : frames(frames), pipeline(std::make_unique<RenderPipeline>(settings, live))
+    : live(live), frames(frames), pipeline(std::make_unique<RenderPipeline>(settings, live))
 {
 }
 // Release the owned pipeline where normal destruction is safe.
@@ -25,6 +25,11 @@ Renderer& Renderer::Get()
 // Validate the current scene and pass active render targets to the pipeline.
 void Renderer::Render()
 {
+    // Read the live switch before accessing scene frames or graphics resources.
+    if (!live.Read().current->enabled)
+    {
+        return;
+    }
     if (auto* main = RE::Main::GetSingleton(); main && main->GetRuntimeData().quitGame)
     {
         return;

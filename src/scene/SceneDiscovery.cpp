@@ -81,21 +81,35 @@ std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
 }
 
 // Identify exterior building shells and collect their window geometry.
-void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& tes, const Config& settings)
+IncrementalTask DiscoverShells(Snapshot& snapshot,
+                               const std::vector<RE::NiPointer<RE::TESObjectREFR>>& references,
+                               const Config& settings, DeferredReleaseQueue& retirement,
+                               RetainedTextureCache* textures)
 {
     // Prefer shells with glass. Keep bounded architecture as a fallback for
     // buildings whose exterior has no recognized window material at all.
     std::vector<Snapshot::Shell> fallbackShells;
-    const auto references = CollectSceneReferences(
-        [&](auto visit) { tes.ForEachReferenceInRange(&player, settings.doorRadius + 4096, visit); });
+    DeferredContainer<std::unordered_multimap<ID3D11Buffer*, std::size_t>> retainedIndex(&retirement);
+    auto& geometryByBuffer = retainedIndex.Get();
+    for (std::size_t index = 0; index < snapshot.geometry.size(); ++index)
+    {
+        co_await IncrementalTask::Pause{};
+        geometryByBuffer.emplace(snapshot.geometry[index].vertices.Get(), index);
+    }
     for (const auto& reference : references)
     {
+        co_await IncrementalTask::Pause{};
         auto* ref = reference.get();
+        const float radius = settings.doorRadius + 4096;
+        if (Distance2(ToVector(ref->GetPosition()), snapshot.origin) > radius * radius)
+        {
+            continue;
+        }
         if (auto door = DoorLink(ref))
         {
             snapshot.buildingEntrances.push_back(*door);
         }
-        auto* root = ref->Get3D();
+        RE::NiPointer<RE::NiAVObject> root{ref->Get3D()};
         auto* base = ref->GetBaseObject();
         if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base) ||
             root->worldBound.radius < 250)
@@ -104,15 +118,23 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
         }
         const auto model = ModelName(base);
         bool glass = false;
-        VisitGeometry(
-            root, ref->GetFormID(),
-            [&](RE::BSGeometry* geometry, RE::FormID)
+        co_await VisitGeometryIncrementally(
+            RE::NiPointer<RE::NiAVObject>{root}, ref->GetFormID(),
+            [&](RE::BSGeometry* geometry, RE::FormID) -> IncrementalTask
             {
-                const auto* diffuse = WindowDiffuse(geometry);
-                const auto digest = IdentifyDiffuseTexture(diffuse, settings.apertures);
+                RE::NiPointer<RE::NiSourceTexture> diffuse{WindowDiffuse(geometry)};
+                const auto property = geometry->GetGeometryRuntimeData().shaderProperty;
+                const auto textureName = TextureName(geometry);
+                std::optional<TextureDigest> digest;
+                co_await IdentifyDiffuseTexture(digest, diffuse, settings.apertures);
+                if (diffuse.get() != WindowDiffuse(geometry) || textureName != TextureName(geometry) ||
+                    property != geometry->GetGeometryRuntimeData().shaderProperty)
+                {
+                    co_return;
+                }
                 const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
-                const auto selected = SelectWindow(settings.apertures, TextureName(geometry), digest, model,
-                                                   shape, settings.include, settings.exclude);
+                const auto selected = SelectWindow(settings.apertures, textureName, digest, model, shape,
+                                                   settings.include, settings.exclude);
                 if (selected.candidate)
                 {
                     glass = true;
@@ -125,17 +147,25 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                                            diffuse->rendererTexture->resourceView)
                                      : nullptr;
                     const auto world = ToMatrix(geometry->world);
-                    const auto found = std::find_if(
-                        snapshot.geometry.begin(), snapshot.geometry.end(),
-                        [&](const Draw& draw)
+                    auto found = snapshot.geometry.end();
+                    if (data)
+                    {
+                        const auto [begin, end] =
+                            geometryByBuffer.equal_range(reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer));
+                        for (auto item = begin; item != end; ++item)
                         {
-                            return data && draw.owner == ref->GetFormID() && draw.shape == shape &&
-                                   draw.vertices.Get() ==
-                                       reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer) &&
-                                   draw.indices.Get() == reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
-                                   std::memcmp(&draw.world, &world, sizeof(Mat4)) == 0 &&
-                                   SameTexture2DView(draw.diffuse.Get(), view);
-                        });
+                            auto candidate = snapshot.geometry.begin() + item->second;
+                            if (candidate->owner == ref->GetFormID() && candidate->shape == shape &&
+                                candidate->indices.Get() ==
+                                    reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
+                                std::memcmp(&candidate->world, &world, sizeof(Mat4)) == 0 &&
+                                SameTexture2DView(candidate->diffuse.Get(), view))
+                            {
+                                found = candidate;
+                                break;
+                            }
+                        }
+                    }
                     if (found != snapshot.geometry.end())
                     {
                         ApplyWindowSelection(*found, selected, settings);
@@ -143,10 +173,12 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
                     }
                     else if (snapshot.geometry.size() < settings.maxDraws * 4)
                     {
-                        if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior))
+                        if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior,
+                                                        nullptr, nullptr, nullptr, nullptr, textures))
                         {
                             ApplyWindowSelection(*draw, selected, settings);
                             draw->model = model;
+                            geometryByBuffer.emplace(draw->vertices.Get(), snapshot.geometry.size());
                             snapshot.geometry.push_back(std::move(*draw));
                         }
                     }
@@ -180,26 +212,33 @@ void DiscoverShells(Snapshot& snapshot, RE::PlayerCharacter& player, RE::TES& te
     }
     for (auto& door : snapshot.doors)
     {
+        co_await IncrementalTask::Pause{};
         door.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), door.outside);
     }
     for (auto& door : snapshot.doors)
     {
+        co_await IncrementalTask::Pause{};
         if (!door.host)
         {
+            co_await IncrementalTask::Pause{};
             door.host = FindHost(std::span<const Snapshot::Shell>(fallbackShells), door.outside);
         }
     }
     for (auto& door : snapshot.buildingEntrances)
     {
+        co_await IncrementalTask::Pause{};
         door.host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells), door.outside);
+        co_await IncrementalTask::Pause{};
         if (!door.host)
         {
+            co_await IncrementalTask::Pause{};
             door.host = FindHost(std::span<const Snapshot::Shell>(fallbackShells), door.outside);
         }
     }
     // Retain only selected fallback shells, for frame bounds and recovered doors.
     for (const auto& shell : fallbackShells)
     {
+        co_await IncrementalTask::Pause{};
         if (std::any_of(snapshot.doors.begin(), snapshot.doors.end(),
                         [&](const auto& door) { return door.host == shell.owner; }))
         {
@@ -258,16 +297,21 @@ std::optional<Door> RecoverEntrance(const Snapshot& snapshot, RE::TESObjectCELL&
 }
 
 // Capture all eligible panes in the cell so placement sees the full layout.
-PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, bool changed)
+IncrementalTask DiscoverPanes(PaneDiscovery& result, RE::TESObjectCELL& cell, const Config& settings,
+                              bool changed, PaneCaptureCache& cache, DeferredReleaseQueue& retirement,
+                              RetainedTextureCache* textures)
 {
-    PaneDiscovery result;
+    cache.BeginScan();
     auto& panes = result.panes;
     auto& windowTextures = result.windowTextures;
     auto& unsupported = result.unsupported;
     auto& unprofiled = result.unprofiled;
-    const auto references = CollectSceneReferences([&](auto visit) { cell.ForEachReference(visit); });
+    DeferredContainer<std::vector<RE::NiPointer<RE::TESObjectREFR>>> retainedReferences(&retirement);
+    auto& references = retainedReferences.Get();
+    references = CollectSceneReferences([&](auto visit) { cell.ForEachReference(visit); });
     for (const auto& reference : references)
     {
+        co_await IncrementalTask::Pause{};
         auto* ref = reference.get();
         auto* base = ref->GetBaseObject();
         if (!base || !base->Is(RE::FormType::Static, RE::FormType::MovableStatic) || IsEditorMarker(base))
@@ -275,19 +319,34 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
             continue;
         }
         const auto model = ModelName(base);
-        VisitGeometry(
-            ref->Get3D(), ref->GetFormID(),
-            [&](RE::BSGeometry* geometry, RE::FormID owner)
+        co_await VisitGeometryIncrementally(
+            RE::NiPointer<RE::NiAVObject>{ref->Get3D()}, ref->GetFormID(),
+            [&](RE::BSGeometry* geometry, RE::FormID owner) -> IncrementalTask
             {
+                if (const auto* retained = cache.Find(geometry, owner, model))
+                {
+                    ++windowTextures;
+                    panes.push_back(*retained);
+                    co_return;
+                }
                 const auto name = TextureName(geometry);
-                const auto digest = IdentifyDiffuseTexture(WindowDiffuse(geometry), settings.apertures);
+                RE::NiPointer<RE::NiSourceTexture> diffuse{WindowDiffuse(geometry)};
+                const auto property = geometry->GetGeometryRuntimeData().shaderProperty;
+                std::optional<TextureDigest> digest;
+                co_await IdentifyDiffuseTexture(digest, diffuse, settings.apertures);
+                if (diffuse.get() != WindowDiffuse(geometry) || name != TextureName(geometry) ||
+                    property != geometry->GetGeometryRuntimeData().shaderProperty)
+                {
+                    co_return;
+                }
                 const auto selected = SelectWindow(settings.apertures, name, digest, model,
                                                    geometry->name.empty() ? "" : geometry->name.c_str(),
                                                    settings.include, settings.exclude);
                 if (selected.candidate)
                 {
                     ++windowTextures;
-                    if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass))
+                    if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::InteriorGlass, nullptr,
+                                                    nullptr, nullptr, nullptr, textures))
                     {
                         draw->model = model;
                         ApplyWindowSelection(*draw, selected, settings);
@@ -304,7 +363,7 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                                              "shape={}, texture={}",
                                              draw->model, draw->shape, name);
                             }
-                            return;
+                            co_return;
                         }
                         if (changed && settings.diagnostics)
                         {
@@ -326,6 +385,7 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
                                          draw->uvOffset, draw->uvTransform.x, draw->uvTransform.y,
                                          draw->uvTransform.z, draw->uvTransform.w);
                         }
+                        cache.Store(geometry, *draw);
                         panes.push_back(std::move(*draw));
                     }
                     else
@@ -337,6 +397,11 @@ PaneDiscovery DiscoverPanes(RE::TESObjectCELL& cell, const Config& settings, boo
             GeometryVisibility::IncludeCulled); // Camera/occlusion culling is transient; test pane
                                                 // visibility at render time.
     }
-    return result;
+    co_await cache.EndScan();
+    while (!references.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        references.pop_back();
+    }
 }
 } // namespace ws

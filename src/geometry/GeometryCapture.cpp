@@ -1,5 +1,7 @@
 // Retain supported exterior and glass geometry, materials, and controller data.
 #include "geometry/GeometryCapture.h"
+#include "geometry/PaneCaptureCache.h"
+#include "environment/EnvironmentSampling.h"
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/SurfacePolicy.h"
@@ -15,26 +17,45 @@ namespace ws
 {
 namespace
 {
-// Retain a two-dimensional texture or cube through its existing shader view.
-ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture,
-                                             D3D11_SRV_DIMENSION dimension = D3D11_SRV_DIMENSION_TEXTURE2D)
+// Borrow a host view only while reading the live material on the game thread.
+ID3D11ShaderResourceView* SourceTextureView(RE::NiSourceTexture* texture)
 {
-    if (texture && texture->rendererTexture && texture->rendererTexture->resourceView)
-    {
-        return RetainTextureView(
-            reinterpret_cast<ID3D11ShaderResourceView*>(texture->rendererTexture->resourceView), dimension);
-    }
-    return {};
+    return texture && texture->rendererTexture
+               ? reinterpret_cast<ID3D11ShaderResourceView*>(texture->rendererTexture->resourceView)
+               : nullptr;
 }
-// Retain both the shader view and its texture owner for the snapshot lifetime.
-ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture, Draw& draw,
+// Retain a canonical independent view and give its consumer ownership of the cache lease.
+ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture, TextureLease& lease,
+                                             RetainedTextureCache* textures,
                                              D3D11_SRV_DIMENSION dimension = D3D11_SRV_DIMENSION_TEXTURE2D)
 {
-    auto view = TextureView(texture, dimension);
-    if (view && std::none_of(draw.textureOwners.begin(), draw.textureOwners.end(),
-                             [texture](const auto& owner) { return owner.get() == texture; }))
+    auto* source = SourceTextureView(texture);
+    if (textures)
     {
-        draw.textureOwners.emplace_back(texture);
+        lease = textures->Acquire(source, dimension);
+        return lease ? lease->view : ComPtr<ID3D11ShaderResourceView>{};
+    }
+    return RetainTextureView(source, dimension);
+}
+// Keep the source owner and shared lease until the last retained draw releases the texture.
+ComPtr<ID3D11ShaderResourceView> TextureView(RE::NiSourceTexture* texture, Draw& draw,
+                                             RetainedTextureCache* textures,
+                                             D3D11_SRV_DIMENSION dimension = D3D11_SRV_DIMENSION_TEXTURE2D)
+{
+    TextureLease lease;
+    auto view = TextureView(texture, lease, textures, dimension);
+    if (view)
+    {
+        if (lease && std::find(draw.textureLeases.begin(), draw.textureLeases.end(), lease) ==
+                         draw.textureLeases.end())
+        {
+            draw.textureLeases.push_back(std::move(lease));
+        }
+        if (std::none_of(draw.textureOwners.begin(), draw.textureOwners.end(),
+                         [texture](const auto& owner) { return owner.get() == texture; }))
+        {
+            draw.textureOwners.emplace_back(texture);
+        }
     }
     return view;
 }
@@ -90,20 +111,27 @@ void CaptureBillboards(RE::BSGeometry* geometry, Draw& draw)
     draw.radius = radius;
 }
 // Sample active float interpolators without changing their live state.
-std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
+IncrementalTask SampleEffectAnimation(std::vector<EffectCurve>& curves,
+                                      RE::NiPointer<RE::BSShaderProperty> property,
+                                      std::optional<double> origin)
 {
-    std::vector<EffectCurve> curves;
-    unsigned visited = 0;
-    for (auto* controller = property->GetControllers(); controller && visited++ < 32;
-         controller = controller->GetNext())
+    if (!property)
     {
+        co_return;
+    }
+    unsigned visited = 0;
+    for (RE::NiPointer<RE::NiTimeController> controller{property->GetControllers()};
+         controller && visited++ < 32;
+         controller = RE::NiPointer<RE::NiTimeController>{controller->GetNext()})
+    {
+        co_await IncrementalTask::Pause{};
         if (!controller->flags.any(RE::NiTimeController::Flag::kActive) ||
             controller->flags.any(RE::NiTimeController::Flag::kManagerControlled) ||
             std::strcmp(controller->GetRTTI()->GetName(), "BSEffectShaderPropertyFloatController") != 0)
         {
             continue;
         }
-        auto* interpController = netimmerse_cast<RE::NiInterpController*>(controller);
+        auto* interpController = netimmerse_cast<RE::NiInterpController*>(controller.get());
         if (!interpController)
         {
             continue;
@@ -132,7 +160,9 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
         {
             continue;
         }
+        profiling::Scope cloning(profiling::Phase::EffectClone);
         RE::NiPointer<RE::NiObject> copy{source->Clone()};
+        cloning.Finish();
         auto* sampler = netimmerse_cast<RE::NiFloatInterpolator*>(copy.get());
         if (!sampler || sampler == source)
         {
@@ -164,11 +194,20 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
                 curve.phase = curve.end + (curve.end - curve.phase);
             }
         }
+        if (origin)
+        {
+            curve.phase -= static_cast<float>((AnimationTime() - *origin) * curve.frequency);
+        }
         for (unsigned i = 0; i <= 256; ++i)
         {
+            co_await IncrementalTask::Pause{};
             float value{};
-            if (!sampler->Update5(std::lerp(curve.begin, curve.end, i / 256.f), nullptr, value) ||
-                !std::isfinite(value))
+            bool sampled = false;
+            {
+                profiling::Scope sampling(profiling::Phase::EffectSample);
+                sampled = sampler->Update5(std::lerp(curve.begin, curve.end, i / 256.f), nullptr, value);
+            }
+            if (!sampled || !std::isfinite(value))
             {
                 curve.samples.clear();
                 break;
@@ -180,11 +219,23 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
             curves.push_back(std::move(curve));
         }
     }
+    co_return;
+}
+
+// Complete effect capture synchronously for callers that do not supply a staged animation.
+std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
+{
+    std::vector<EffectCurve> curves;
+    auto task = SampleEffectAnimation(curves, RE::NiPointer<RE::BSShaderProperty>{property}, {});
+    while (task.Resume())
+    {
+    }
     return curves;
 }
 
 // Copy stable inputs from the outdoor water shader, including authored ripple textures.
-bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWaterForm* type)
+bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWaterForm* type,
+                  RetainedTextureCache* textures)
 {
     using Flag = RE::BSWaterShaderProperty::WaterFlag;
     const auto& flags = static_cast<RE::BSWaterShaderProperty&>(property).waterFlags;
@@ -215,7 +266,7 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
                                    source.normalTexture3.get()};
     for (unsigned i = 0; i < material.layers.size(); ++i)
     {
-        water->normals[i] = TextureView(normals[i], draw);
+        water->normals[i] = TextureView(normals[i], draw, textures);
         const float wavelength = SafeFloat(source.uvScaleA[i], 256, 1, 32768);
         const float strength = SafeFloat(source.amplitudeA[i], .2f, 0, 2);
         auto velocity = WaterFallbackVelocity(i);
@@ -232,8 +283,8 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
     }
     if (flags.any(Flag::kUseCubemapReflections))
     {
-        draw.environment =
-            TextureView(source.staticReflectionTexture.get(), draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
+        draw.environment = TextureView(source.staticReflectionTexture.get(), draw, textures,
+                                       D3D11_SRV_DIMENSION_TEXTURECUBE);
     }
     draw.distant = flags.any(Flag::kLODWater);
     draw.water = std::move(water);
@@ -242,8 +293,11 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
 
 // Select the typed material adapter and copy textures and render state.
 bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, SelectionStats* selection,
-                     const RE::TESWaterForm* waterType = nullptr)
+                     const RE::TESWaterForm* waterType = nullptr,
+                     const std::vector<EffectCurve>* animation = nullptr,
+                     RetainedTextureCache* textures = nullptr)
 {
+    profiling::Scope materialTiming(profiling::Phase::MaterialCapture);
     auto& data = geometry->GetGeometryRuntimeData();
     auto* property = data.shaderProperty.get();
     if (!property || !property->material)
@@ -254,7 +308,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         return use == GeometryUse::Exterior &&
                property->material->GetType() == RE::BSShaderMaterial::Type::kWater &&
-               CaptureWater(*property, draw, waterType);
+               CaptureWater(*property, draw, waterType, textures);
     }
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
     if (UnsupportedRefraction(property->flags.any(Flag::kRefraction),
@@ -297,7 +351,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
             auto* land = static_cast<RE::BSLightingShaderMaterialLandscape*>(lightingMaterial);
             for (const auto& texture : land->landscapeDiffuseTexture)
             {
-                if (TextureView(texture.get()))
+                if (SourceTextureView(texture.get()))
                 {
                     diffuse = texture.get();
                     break;
@@ -314,14 +368,14 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         return {};
     }
-    draw.diffuse = TextureView(diffuse, draw);
+    draw.diffuse = TextureView(diffuse, draw, textures);
     if (!draw.diffuse)
     {
         return {};
     }
     if (lightingMaterial)
     {
-        draw.normal = TextureView(lightingMaterial->normalTexture.get());
+        draw.normal = TextureView(lightingMaterial->normalTexture.get(), draw.normalLease, textures);
         if (draw.normal)
         {
             draw.normalOwner = lightingMaterial->normalTexture;
@@ -331,20 +385,21 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         if (feature == MaterialFeature::kGlowMap)
         {
             draw.apertureGlow = TextureView(
-                static_cast<RE::BSLightingShaderMaterialGlowmap*>(lightingMaterial)->glowTexture.get(), draw);
+                static_cast<RE::BSLightingShaderMaterialGlowmap*>(lightingMaterial)->glowTexture.get(), draw,
+                textures);
         }
         else if (feature == MaterialFeature::kEnvironmentMap)
         {
             draw.apertureEnvironmentMask = TextureView(
                 static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envMaskTexture.get(),
-                draw);
+                draw, textures);
         }
         else if (feature == MaterialFeature::kMultilayerParallax)
         {
             draw.apertureEnvironmentMask =
                 TextureView(static_cast<RE::BSLightingShaderMaterialMultiLayerParallax*>(lightingMaterial)
                                 ->envMaskTexture.get(),
-                            draw);
+                            draw, textures);
         }
     }
     if (use == GeometryUse::InteriorGlass && lightingMaterial &&
@@ -352,7 +407,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         draw.environment =
             TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(),
-                        draw, D3D11_SRV_DIMENSION_TEXTURECUBE);
+                        draw, textures, D3D11_SRV_DIMENSION_TEXTURECUBE);
     }
     draw.uvTransform = {material->texCoordScale[0].x, material->texCoordScale[0].y,
                         material->texCoordOffset[0].x, material->texCoordOffset[0].y};
@@ -369,7 +424,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         if (property->flags.any(Flag::kGrayscaleToPaletteColor, Flag::kGrayscaleToPaletteAlpha))
         {
-            draw.palette = TextureView(effect->greyscaleTexture.get(), draw);
+            draw.palette = TextureView(effect->greyscaleTexture.get(), draw, textures);
         }
         draw.effect = {1, property->flags.any(Flag::kGrayscaleToPaletteColor) && draw.palette ? 1.f : 0.f,
                        property->flags.any(Flag::kGrayscaleToPaletteAlpha) && draw.palette ? 1.f : 0.f,
@@ -377,7 +432,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         draw.tint = {SafeFloat(effect->baseColor.red, 1, 0, 100),
                      SafeFloat(effect->baseColor.green, 1, 0, 100),
                      SafeFloat(effect->baseColor.blue, 1, 0, 100), 1};
-        draw.animation = CaptureEffectAnimation(property);
+        draw.animation = animation ? *animation : CaptureEffectAnimation(property);
         if (selection)
         {
             ++selection->effects;
@@ -410,7 +465,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         draw.terrainNoise =
             TextureView(static_cast<RE::BSLightingShaderMaterialLODLandscape*>(lightingMaterial)
                             ->landscapeNoiseTexture.get(),
-                        draw);
+                        draw, textures);
         draw.detail.z = draw.terrainNoise ? 1.f : 0.f;
     }
     const bool objectLOD = property->flags.any(Flag::kLODObjects, Flag::kHDLODObjects) ||
@@ -419,9 +474,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     draw.objectLODProxy = IsObjectLODProxy(objectLOD, draw.landscape, draw.texture);
     const bool wind = property->flags.any(Flag::kTreeAnim) || feature == MaterialFeature::kTreeAnim;
     draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD) ? 1.f : 0.f;
-    draw.cullExteriorBackFaces =
-        CullThinSurfaceBackFaces(lighting != nullptr, wind, draw.surface.x >= 0,
-                                 property->flags.any(Flag::kTwoSided));
+    draw.cullExteriorBackFaces = CullThinSurfaceBackFaces(lighting != nullptr, wind, draw.surface.x >= 0,
+                                                          property->flags.any(Flag::kTwoSided));
     D3D11_SHADER_RESOURCE_VIEW_DESC textureView{};
     draw.diffuse->GetDesc(&textureView);
     draw.diffuseSRGB = textureView.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||
@@ -527,13 +581,141 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
     }
     return true;
 }
+// Build an exact comparison key from the inputs consumed by rigid pane capture.
+std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const std::string& model,
+                            std::vector<ComPtr<ID3D11ShaderResourceView>>& sourceViews)
+{
+    auto* triangles = geometry.AsTriShape();
+    const auto& data = geometry.GetGeometryRuntimeData();
+    auto* buffers = data.rendererData;
+    auto* property = geometry.lightingShaderProp_cast();
+    if (!triangles || !buffers || !buffers->vertexBuffer || !buffers->indexBuffer || data.skinInstance ||
+        !property || !property->material || geometry.HasAnimation())
+    {
+        return {};
+    }
+    // Animated ancestors and shader controllers are recaptured rather than cached.
+    unsigned depth = 0;
+    for (auto* parent = geometry.parent; parent; parent = parent->parent)
+    {
+        if (++depth > 80 || parent->HasAnimation())
+        {
+            return {};
+        }
+    }
+    if (property->GetControllers())
+    {
+        return {};
+    }
+    std::string key;
+    const auto append = [&](const auto& value)
+    { key.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    Draw layout;
+    layout.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
+    layout.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
+    const auto& info = triangles->GetTrishapeRuntimeData();
+    if (!CaptureVertexLayout(info.vertexCount, info.triangleCount * 3, buffers->vertexDesc, layout) ||
+        !CaptureIndexRanges(&geometry, triangles, layout, nullptr))
+    {
+        return {};
+    }
+    append(owner);
+    append(geometry.GetType().get());
+    append(buffers->vertexBuffer);
+    append(buffers->indexBuffer);
+    append(layout.descriptor);
+    append(layout.count);
+    append(layout.ranges.size());
+    for (const auto& range : layout.ranges)
+    {
+        append(range.first);
+        append(range.count);
+    }
+    const auto world = ToMatrix(geometry.world);
+    append(world);
+    append(geometry.worldBound.center);
+    append(geometry.worldBound.radius);
+    append(property->flags.underlying());
+    const auto& material = *static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+    const auto feature = material.GetFeature();
+    append(feature);
+    append(material.texCoordScale[0]);
+    append(material.texCoordOffset[0]);
+    append(material.textureClampMode);
+    append(material.materialAlpha);
+    append(data.alphaProperty ? data.alphaProperty->alphaFlags : 0);
+    append(data.alphaProperty ? data.alphaProperty->alphaThreshold : 0);
+    const auto texture = [&](RE::NiSourceTexture* source)
+    {
+        auto* view = source && source->rendererTexture
+                         ? reinterpret_cast<ID3D11ShaderResourceView*>(source->rendererTexture->resourceView)
+                         : nullptr;
+        append(view);
+        if (source && !source->name.empty())
+        {
+            key.append(source->name.c_str());
+        }
+        key.push_back('\0');
+        if (view)
+        {
+            sourceViews.emplace_back(view);
+        }
+    };
+    texture(material.diffuseTexture.get());
+    texture(material.normalTexture.get());
+    using Feature = RE::BSShaderMaterial::Feature;
+    if (feature == Feature::kGlowMap)
+    {
+        texture(static_cast<const RE::BSLightingShaderMaterialGlowmap&>(material).glowTexture.get());
+    }
+    if (feature == Feature::kEnvironmentMap)
+    {
+        const auto& environment = static_cast<const RE::BSLightingShaderMaterialEnvmap&>(material);
+        texture(environment.envMaskTexture.get());
+        texture(environment.envTexture.get());
+    }
+    if (feature == Feature::kMultilayerParallax)
+    {
+        texture(static_cast<const RE::BSLightingShaderMaterialMultiLayerParallax&>(material)
+                    .envMaskTexture.get());
+    }
+    key.append(model);
+    key.push_back('\0');
+    key.append(TextureName(&geometry));
+    key.push_back('\0');
+    key.append(geometry.name.empty() ? "" : geometry.name.c_str());
+    return key;
+}
 } // namespace
 
+// Share the staged effect sampler with exterior capture without retaining any live target in a draw.
+IncrementalTask CaptureEffectAnimationIncrementally(std::vector<EffectCurve>& curves,
+                                                    RE::NiPointer<RE::BSShaderProperty> property,
+                                                    double animationOrigin)
+{
+    return SampleEffectAnimation(curves, std::move(property), animationOrigin);
+}
+// Adapt live engine geometry to the exact input identity consumed by the pane cache.
+PaneCaptureInputs ReadPaneCaptureInputs(RE::BSGeometry* geometry, RE::FormID owner, const std::string& model)
+{
+    PaneCaptureInputs result;
+    if (geometry)
+    {
+        result.fingerprint = PaneFingerprint(*geometry, owner, model, result.sourceViews);
+        if (!result.fingerprint.empty())
+        {
+            result.geometry = RE::NiPointer<RE::BSGeometry>{geometry};
+        }
+    }
+    return result;
+}
 // Capture a rigid triangle draw with optional exterior transform playback.
 std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, GeometryUse use,
                                     SelectionStats* selection, MotionCapture* motion,
-                                    const RE::TESWaterForm* waterType)
+                                    const RE::TESWaterForm* waterType,
+                                    const std::vector<EffectCurve>* animation, RetainedTextureCache* textures)
 {
+    profiling::Scope geometryTiming(profiling::Phase::GeometryCapture);
     using VertexAttribute = RE::BSGraphics::Vertex;
     auto& data = geometry->GetGeometryRuntimeData();
     auto* triangles = geometry->AsTriShape();
@@ -558,7 +740,7 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     draw.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
     const auto& info = triangles->GetTrishapeRuntimeData();
     if (!CaptureVertexLayout(info.vertexCount, info.triangleCount * 3, descriptor, draw) ||
-        !CaptureMaterial(geometry, draw, use, selection, waterType) ||
+        !CaptureMaterial(geometry, draw, use, selection, waterType, animation, textures) ||
         !CaptureIndexRanges(geometry, triangles, draw, selection))
     {
         return {};
@@ -571,13 +753,16 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     {
         CaptureBillboards(geometry, draw);
     }
+    profiling::Count(profiling::Phase::GeometryDrawsCaptured);
     return draw;
 }
 
 // Capture all supported skin partitions as a unit so missing data cannot remove individual limbs.
 std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID owner, MotionCapture& motion,
-                                         SelectionStats* selection)
+                                         SelectionStats* selection, const std::vector<EffectCurve>* animation,
+                                         RetainedTextureCache* textures)
 {
+    profiling::Scope skinTiming(profiling::Phase::SkinnedGeometry);
     const auto& data = geometry.GetGeometryRuntimeData();
     auto* skin = data.skinInstance.get();
     auto* partitions = skin ? skin->skinPartition.get() : nullptr;
@@ -595,7 +780,9 @@ std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID ow
         return {};
     }
     Draw material;
-    if (!CaptureMaterial(&geometry, material, GeometryUse::Exterior, selection) || material.water)
+    if (!CaptureMaterial(&geometry, material, GeometryUse::Exterior, selection, nullptr, animation,
+                         textures) ||
+        material.water)
     {
         return {};
     }

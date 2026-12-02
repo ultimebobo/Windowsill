@@ -10,11 +10,8 @@ Config config;
 void Config::Load()
 {
     const auto path = std::filesystem::absolute(L"Data/SKSE/Plugins/Windowsill.ini");
-    wchar_t buffer[64]{};
-    GetPrivateProfileStringW(L"Windowsill", L"Enabled", L"1", buffer, 64, path.c_str());
-    wchar_t* end{};
-    const auto value = std::wcstof(buffer, &end);
-    enabled = end == buffer || !std::isfinite(value) || value > 0;
+    performanceProfiling =
+        GetPrivateProfileIntW(L"Windowsill", L"PerformanceProfiling", 0, path.c_str()) != 0;
 
     auto& store = GameSettings();
     store.Load(path);

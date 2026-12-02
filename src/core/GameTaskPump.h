@@ -1,3 +1,4 @@
+// Post bounded game-thread capture steps without accumulating work during loads.
 #pragma once
 #include <atomic>
 #include <chrono>
@@ -43,7 +44,7 @@ class GameTaskPump
                                 update();
                             });
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
             });
         return true;

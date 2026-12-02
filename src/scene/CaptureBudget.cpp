@@ -1,5 +1,6 @@
 // Retain unique scenery and aperture resources within the exterior capture budget.
 #include "scene/CaptureBudget.h"
+#include "core/PerformanceProfiler.h"
 
 namespace ws
 {
@@ -60,22 +61,28 @@ std::uint64_t TextureBytes(ID3D11Resource* resource)
 }
 struct Budget
 {
-    std::unordered_set<ID3D11Resource*> retained;
-    std::unordered_set<const TransformTrack*> tracks;
-    std::unordered_map<ID3D11Resource*, std::uint64_t> sizes;
+    DeferredContainer<std::unordered_set<ID3D11Resource*>> retained;
+    DeferredContainer<std::unordered_set<const TransformTrack*>> tracks;
+    DeferredContainer<std::unordered_map<ID3D11Resource*, std::uint64_t>> sizes;
     std::vector<ID3D11Resource*> addedResources;
     std::vector<const TransformTrack*> addedTracks;
+
+    // Keep large accounting indices out of synchronous coroutine destruction.
+    explicit Budget(DeferredReleaseQueue* retirement)
+        : retained(retirement), tracks(retirement), sizes(retirement)
+    {
+    }
 
     // Remove allocations tentatively charged to an incomplete skin group.
     void RollBackGroup()
     {
         for (auto* resource : addedResources)
         {
-            retained.erase(resource);
+            retained.Get().erase(resource);
         }
         for (auto* track : addedTracks)
         {
-            tracks.erase(track);
+            tracks.Get().erase(track);
         }
         addedResources.clear();
         addedTracks.clear();
@@ -84,11 +91,11 @@ struct Budget
     // Count each GPU allocation once across all retained draws.
     std::uint64_t Cost(ID3D11Resource* resource)
     {
-        if (!resource || retained.contains(resource))
+        if (!resource || retained.Get().contains(resource))
         {
             return 0;
         }
-        const auto [entry, inserted] = sizes.try_emplace(resource, 0);
+        const auto [entry, inserted] = sizes.Get().try_emplace(resource, 0);
         if (inserted)
         {
             D3D11_RESOURCE_DIMENSION type{};
@@ -122,6 +129,7 @@ ComPtr<ID3D11Resource> Resource(ID3D11ShaderResourceView* view)
 // Account for the draw's geometry, textures, and animation before retaining it.
 bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint64_t limit, bool grouped)
 {
+    profiling::Scope accounting(profiling::Phase::ResourceAccounting);
     const auto diffuse = Resource(draw.diffuse.Get());
     const auto environment = Resource(draw.environment.Get());
     const auto palette = Resource(draw.palette.Get());
@@ -133,12 +141,14 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     const auto waterFirst = Resource(draw.water ? draw.water->normals[0].Get() : nullptr);
     const auto waterSecond = Resource(draw.water ? draw.water->normals[1].Get() : nullptr);
     const auto waterThird = Resource(draw.water ? draw.water->normals[2].Get() : nullptr);
-    const std::array<ID3D11Resource*, 13> inputs{draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),
-                                               environment.Get(), palette.Get(), noise.Get(), normal.Get(),
-                                               environmentMask.Get(), glow.Get(), materialMask.Get(),
-                                               waterFirst.Get(), waterSecond.Get(), waterThird.Get()};
+    const std::array<ID3D11Resource*, 13> inputs{
+        draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),         environment.Get(), palette.Get(),
+        noise.Get(),         normal.Get(),       environmentMask.Get(), glow.Get(),        materialMask.Get(),
+        waterFirst.Get(),    waterSecond.Get(),  waterThird.Get()};
     std::uint64_t cost = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
-                         draw.animation.size() * sizeof(EffectCurve) + draw.billboards.size() * sizeof(BillboardStep);
+                         draw.textureLeases.capacity() * sizeof(TextureLease) +
+                         draw.animation.size() * sizeof(EffectCurve) +
+                         draw.billboards.size() * sizeof(BillboardStep);
     for (const auto& curve : draw.animation)
     {
         cost += curve.samples.size() * sizeof(float);
@@ -153,7 +163,7 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
                 draw.motion->bones.size() * sizeof(SkinBone);
         for (const auto& node : draw.motion->nodes)
         {
-            if (node.track && !budget.tracks.contains(node.track.get()))
+            if (node.track && !budget.tracks.Get().contains(node.track.get()))
             {
                 cost += sizeof(TransformTrack) + node.track->samples.capacity() * sizeof(TransformSample);
             }
@@ -175,7 +185,7 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     {
         for (const auto& node : draw.motion->nodes)
         {
-            if (node.track && budget.tracks.insert(node.track.get()).second && grouped)
+            if (node.track && budget.tracks.Get().insert(node.track.get()).second && grouped)
             {
                 budget.addedTracks.push_back(node.track.get());
             }
@@ -183,7 +193,7 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     }
     for (auto* input : inputs)
     {
-        if (input && budget.retained.insert(input).second && grouped)
+        if (input && budget.retained.Get().insert(input).second && grouped)
         {
             budget.addedResources.push_back(input);
         }
@@ -193,18 +203,23 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
 } // namespace
 
 // Choose which scenery to keep and account for any optional normal maps.
-void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
+IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config& settings,
+                                               DeferredReleaseQueue* retirement)
 {
-    std::vector<Draw> retained;
-    Budget budget;
+    std::vector<std::size_t> retained;
+    Budget budget(retirement);
     const auto limit = static_cast<std::uint64_t>(settings.maxRetainedMiB) * 1024 * 1024;
     const auto candidates = snapshot.geometry.size();
     retained.reserve(std::min<std::size_t>(candidates, settings.maxDraws));
     std::vector<bool> selected(candidates);
-    std::unordered_set<RE::FormID> supported, covered;
-    std::unordered_map<unsigned, std::vector<std::size_t>> skinGroups;
+    DeferredContainer<std::unordered_set<RE::FormID>> retainedSupported(retirement), retainedCovered(retirement);
+    auto& supported = retainedSupported.Get();
+    auto& covered = retainedCovered.Get();
+    DeferredContainer<std::unordered_map<unsigned, std::vector<std::size_t>>> retainedSkinGroups(retirement);
+    auto& skinGroups = retainedSkinGroups.Get();
     for (std::size_t index = 0; index < candidates; ++index)
     {
+        co_await IncrementalTask::Pause{};
         const auto& draw = snapshot.geometry[index];
         if (draw.structure)
         {
@@ -223,13 +238,14 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
         {
             covered.insert(draw.owner);
         }
-        retained.push_back(std::move(draw));
+        retained.push_back(index);
     };
     // Retain candidates in priority order until the current pass reaches its limit.
-    const auto retainPass = [&](auto matches, unsigned maxDraws, std::uint64_t maxBytes)
+    const auto retainPass = [&](auto matches, unsigned maxDraws, std::uint64_t maxBytes) -> IncrementalTask
     {
         for (size_t index = 0; index < candidates; ++index)
         {
+            co_await IncrementalTask::Pause{};
             if (retained.size() >= maxDraws)
             {
                 break;
@@ -253,7 +269,8 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
                 continue;
             }
             const auto before = snapshot.retainedBytes;
-            const bool fits = std::all_of(group.begin(), group.end(), [&](std::size_t part)
+            const bool fits = std::all_of(
+                group.begin(), group.end(), [&](std::size_t part)
                 { return RetainDraw(snapshot.geometry[part], budget, snapshot, maxBytes, true); });
             if (fits)
             {
@@ -272,27 +289,29 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
         }
     };
     const auto distant = [](const Draw& draw) { return draw.distant; };
-    retainPass([](const Draw& draw) { return draw.distant && draw.water; },
-               std::max(1u, settings.maxDraws / 16), limit / 16);
-    retainPass(distant, settings.maxDraws / 4, limit / 4);
-    retainPass([](const Draw& draw) { return !draw.distant && (draw.windowCandidate || draw.landscape || draw.water); },
-               settings.maxDraws, limit);
+    co_await retainPass([](const Draw& draw) { return draw.distant && draw.water; },
+                        std::max(1u, settings.maxDraws / 16), limit / 16);
+    co_await retainPass(distant, settings.maxDraws / 4, limit / 4);
+    co_await retainPass([](const Draw& draw)
+                        { return !draw.distant && (draw.windowCandidate || draw.landscape || draw.water); },
+                        settings.maxDraws, limit);
     // A building's first broad opaque surface gets a chance before other
     // references can spend the budget on all of their material groups.
-    retainPass([&](const Draw& draw) { return draw.structure && !covered.contains(draw.owner); },
-               settings.maxDraws, limit);
+    co_await retainPass([&](const Draw& draw) { return draw.structure && !covered.contains(draw.owner); },
+                        settings.maxDraws, limit);
     // Small moving features can still be prominent through a window. Give the
     // closest ones a bounded share of the space left after static essentials.
-    const auto motionDrawLimit = std::min<std::size_t>(settings.maxDraws,
-        retained.size() + settings.maxDraws / 32);
+    const auto motionDrawLimit =
+        std::min<std::size_t>(settings.maxDraws, retained.size() + settings.maxDraws / 32);
     const auto motionByteLimit = std::min(limit, snapshot.retainedBytes + limit / 32);
-    retainPass([](const Draw& draw) { return !draw.distant && draw.motion; },
-               static_cast<unsigned>(motionDrawLimit), motionByteLimit);
-    retainPass([](const Draw& draw) { return !draw.distant; }, settings.maxDraws, limit);
-    retainPass(distant, settings.maxDraws, limit);
+    co_await retainPass([](const Draw& draw) { return !draw.distant && draw.motion; },
+                        static_cast<unsigned>(motionDrawLimit), motionByteLimit);
+    co_await retainPass([](const Draw& draw) { return !draw.distant; }, settings.maxDraws, limit);
+    co_await retainPass(distant, settings.maxDraws, limit);
     snapshot.supportedStructures = supported.size();
     snapshot.retainedStructures = covered.size();
-    std::erase_if(snapshot.missingStructures, [&](const auto& entry) { return covered.contains(entry.owner); });
+    std::erase_if(snapshot.missingStructures,
+                  [&](const auto& entry) { return covered.contains(entry.owner); });
     for (auto& entry : snapshot.missingStructures)
     {
         entry.hadCandidate = supported.contains(entry.owner);
@@ -301,8 +320,10 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
     // already been charged above because aperture analysis uses them.
     for (bool isDistant : {false, true})
     {
-        for (auto& draw : retained)
+        for (const auto index : retained)
         {
+            auto& draw = snapshot.geometry[index];
+            co_await IncrementalTask::Pause{};
             if (draw.distant != isDistant || draw.windowCandidate || !draw.normal)
             {
                 continue;
@@ -312,14 +333,53 @@ void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
             if (snapshot.retainedBytes + cost <= limit)
             {
                 snapshot.retainedBytes += cost;
-                budget.retained.insert(normal.Get());
+                budget.retained.Get().insert(normal.Get());
                 continue;
             }
             draw.normal.Reset();
+            draw.normalLease.reset();
             draw.normalOwner.reset();
             ++snapshot.omittedNormalMaps;
         }
     }
-    snapshot.geometry = std::move(retained);
+    // Compact in place so cancellation never strands GPU owners in a coroutine local.
+    std::vector<std::size_t> destination(candidates);
+    std::size_t next = 0;
+    for (const auto index : retained)
+    {
+        co_await IncrementalTask::Pause{};
+        destination[index] = next++;
+    }
+    for (std::size_t index = 0; index < candidates; ++index)
+    {
+        co_await IncrementalTask::Pause{};
+        if (!selected[index])
+        {
+            destination[index] = next++;
+        }
+    }
+    for (std::size_t index = 0; index < candidates; ++index)
+    {
+        while (destination[index] != index)
+        {
+            co_await IncrementalTask::Pause{};
+            const auto target = destination[index];
+            std::swap(snapshot.geometry[index], snapshot.geometry[target]);
+            std::swap(destination[index], destination[target]);
+        }
+    }
+    while (snapshot.geometry.size() > retained.size())
+    {
+        co_await IncrementalTask::Pause{};
+        snapshot.geometry.pop_back();
+    }
+}
+// Run the production budgeting operation to completion for offline callers and component fixtures.
+void RetainWithinBudget(Snapshot& snapshot, const Config& settings)
+{
+    auto task = RetainWithinBudgetIncrementally(snapshot, settings);
+    while (task.Resume())
+    {
+    }
 }
 } // namespace ws

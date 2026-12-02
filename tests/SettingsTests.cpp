@@ -52,7 +52,9 @@ void CheckMenuCoverage(const std::filesystem::path& ini)
             shipped.insert(line.substr(0, equals));
         }
     }
-    Require(shipped.erase("Enabled") == 1, "the plugin's startup gate was missing");
+    Require(shipped.erase("PerformanceProfiling") == 1, "the startup-only profiling switch was missing");
+    Require(GetPrivateProfileIntW(L"Windowsill", L"PerformanceProfiling", 1, ini.c_str()) == 0,
+            "normal packages must leave timing collection disabled by default");
     const auto check = [&](const auto& settings)
     {
         for (const auto& setting : settings)
@@ -362,6 +364,62 @@ void CheckCaptureChanges()
             "a legacy mask toggle did not refresh the interior panes");
 }
 
+// Exercise the master switch through the same descriptors, snapshots, reset, and save path as the menu.
+void CheckEnabledToggle()
+{
+    Require(LiveSettings{}.enabled, "Windowsill no longer starts enabled by default");
+    const auto& toggle = booleanSettings.front();
+    Require(std::string_view(toggle.key) == "Enabled" && toggle.member == &LiveSettings::enabled &&
+                toggle.page == SettingsPage::Rendering,
+            "the master switch is missing from the start of the Rendering controls");
+
+    const SettingsFiles files("enabled-toggle");
+    {
+        std::ofstream ini(files.base);
+        ini << "[Windowsill]\nEnabled=0\nBrightness=1.5\n";
+    }
+    SettingsStore store;
+    store.Load(files.base);
+    const auto disabled = store.Read();
+    Require(!disabled.current->enabled, "Enabled=0 was not loaded into the live menu state");
+
+    auto enabled = *disabled.current;
+    enabled.*toggle.member = true;
+    store.Publish(enabled, true);
+    Require(store.Read().current->enabled && !disabled.current->enabled &&
+                !store.Read().saved->enabled && !std::filesystem::exists(files.user),
+            "a temporary toggle changed the saved baseline, an earlier snapshot, or disk");
+    Require(!CaptureInputsChanged(*disabled.current, enabled) &&
+                !DiscoveryInputsChanged(*disabled.current, enabled),
+            "enabling Windowsill invalidated the retained scenery or pane selection");
+    store.ResetPage(SettingsPage::Rendering);
+    Require(!store.Read().current->enabled, "Rendering reset did not restore the saved master switch");
+    store.Publish(enabled, true);
+    Require(store.Read().current->enabled && store.Read().compareGlass,
+            "saved-glass comparison interfered with the master switch");
+    Require(store.Save(), "could not save the enabled master switch");
+
+    SettingsStore restarted;
+    restarted.Load(files.base);
+    Require(restarted.Read().current->enabled && restarted.Read().current->brightness == 1.5f,
+            "the enabled override did not survive restart or changed another setting");
+    auto off = *restarted.Read().current;
+    off.*toggle.member = false;
+    restarted.Publish(off, false);
+    Require(!restarted.Read().current->enabled && restarted.Save(), "could not switch off and save");
+    store.Load(files.base);
+    Require(!store.Read().current->enabled, "the disabled master switch did not survive restart");
+
+    {
+        std::ofstream ini(files.base);
+        ini << "[Windowsill]\nEnabled=1\n";
+        std::ofstream user(files.user);
+        user << "[Windowsill]\nEnabled=0\n";
+    }
+    store.Load(files.base);
+    Require(!store.Read().current->enabled, "a saved disabled override did not win over the base INI");
+}
+
 // Keep the new opacity independent, bounded, persistent, and included in saved-value comparisons.
 void CheckStainedGlassOpacity()
 {
@@ -441,5 +499,6 @@ int main(int argc, char** argv)
                       {"unlimited and explicit pane limits", [&] { CheckPaneLimit(argv[1]); }},
                       {"save error and retry", CheckFailedSave},
                       {"live capture and discovery changes", CheckCaptureChanges},
+                      {"live master switch and restart persistence", CheckEnabledToggle},
                       {"independent stained-glass opacity", CheckStainedGlassOpacity}});
 }

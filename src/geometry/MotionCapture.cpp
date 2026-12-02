@@ -1,5 +1,6 @@
 // Sample live NIF transform and path interpolators into numeric playback tracks.
 #include "geometry/MotionCapture.h"
+#include "environment/EnvironmentSampling.h"
 #include "scene/SceneTraversal.h"
 #include <RE/N/NiAVObjectPalette.h>
 #include <RE/N/NiBillboardNode.h>
@@ -23,6 +24,22 @@ static_assert(offsetof(NiQuatTransform, rotate) == 0x0C && offsetof(NiQuatTransf
 
 namespace ws
 {
+// Release only capture-time caches; retained draws keep their numeric animation tracks.
+IncrementalTask MotionCapture::ReleaseInputs()
+{
+    auto& tracks = retainedTracks.Get();
+    auto& trackOwners = retainedOwners.Get();
+    while (!tracks.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        tracks.erase(tracks.begin());
+    }
+    while (!trackOwners.empty())
+    {
+        co_await IncrementalTask::Pause{};
+        trackOwners.pop_back();
+    }
+}
 namespace
 {
 constexpr unsigned missingNode = ~0u;
@@ -150,21 +167,25 @@ bool ValidComponent(float value)
 }
 
 // Sample a private interpolator clone, using the node's captured pose for absent channels.
-std::shared_ptr<const TransformTrack> SampleTrack(const SourceTrack& source, RE::NiAVObject& node)
+IncrementalTask SampleTrack(std::shared_ptr<const TransformTrack>& result, SourceTrack source,
+                            RE::NiPointer<RE::NiAVObject> node, double captureDelay)
 {
     if (!source.interpolator || source.cycle > 2 || !std::isfinite(source.begin) ||
         !std::isfinite(source.end) || source.end <= source.begin || source.end - source.begin > 3600 ||
         !std::isfinite(source.frequency))
     {
-        return {};
+        co_return;
     }
+    profiling::Scope cloning(profiling::Phase::AnimationClone);
     RE::NiPointer<RE::NiObject> copy{source.interpolator->Clone()};
+    cloning.Finish();
     auto* sampler = netimmerse_cast<RE::NiInterpolator*>(copy.get());
     if (!sampler || sampler == source.interpolator)
     {
-        return {};
+        co_return;
     }
     auto track = std::make_shared<TransformTrack>();
+    track->captureDelay = captureDelay;
     track->begin = source.begin;
     track->end = source.end;
     track->cycle = source.cycle;
@@ -177,47 +198,112 @@ std::shared_ptr<const TransformTrack> SampleTrack(const SourceTrack& source, RE:
     {
         track->phase = track->end + (track->end - track->phase);
     }
-    const RE::NiQuaternion capturedRotation(node.local.rotate);
+    const auto capturedLocal = node->local;
+    const RE::NiQuaternion capturedRotation(capturedLocal.rotate);
     const auto steps = static_cast<unsigned>(std::clamp(std::ceil(duration * 60), 16.f, 2048.f));
     track->samples.reserve(steps + 1);
     for (unsigned i = 0; i <= steps; ++i)
     {
+        co_await IncrementalTask::Pause{};
         constexpr float invalid = -std::numeric_limits<float>::max();
         RE::NiQuatTransform value{{invalid, invalid, invalid}, {invalid, invalid, invalid, invalid}, invalid};
-        if (!sampler->Update1(std::lerp(track->begin, track->end, static_cast<float>(i) / steps), nullptr,
-                              value))
+        bool sampled = false;
         {
-            return {};
+            profiling::Scope sampling(profiling::Phase::AnimationSample);
+            sampled = sampler->Update1(std::lerp(track->begin, track->end, static_cast<float>(i) / steps),
+                                       nullptr, value);
+        }
+        if (!sampled)
+        {
+            co_return;
         }
         const auto position = ValidComponent(value.translate.x) && ValidComponent(value.translate.y) &&
                                       ValidComponent(value.translate.z)
                                   ? value.translate
-                                  : node.local.translate;
+                                  : capturedLocal.translate;
         auto rotation = value.rotate;
         const float norm = rotation.Dot(rotation);
         if (!std::isfinite(norm) || norm < 1e-10f || norm > 4)
         {
             rotation = capturedRotation;
         }
-        const float scale = ValidComponent(value.scale) ? value.scale : node.local.scale;
+        const float scale = ValidComponent(value.scale) ? value.scale : capturedLocal.scale;
         track->samples.push_back(
             {ToVector(position), {rotation.w, rotation.x, rotation.y, rotation.z}, scale});
     }
-    return track;
+    result = std::move(track);
 }
 } // namespace
 
 // Reuse tracks where multiple shapes or bone partitions depend on the same node.
 std::shared_ptr<const TransformTrack> MotionCapture::TrackFor(RE::NiAVObject& node)
 {
+    auto& tracks = retainedTracks.Get();
+    auto& trackOwners = retainedOwners.Get();
     const auto [found, inserted] = tracks.try_emplace(&node);
     if (inserted)
     {
-        found->second = SampleTrack(FindSource(node), node);
+        trackOwners.emplace_back(&node);
+        auto sample = SampleTrack(found->second, FindSource(node), RE::NiPointer<RE::NiAVObject>{&node},
+                                  origin ? AnimationTime() - *origin : 0);
+        while (sample.Resume())
+        {
+        }
     }
     return found->second;
 }
 
+// Sample a node once per capture, retaining its ancestry while its private sampler yields.
+IncrementalTask MotionCapture::PrepareNode(RE::NiPointer<RE::NiAVObject> node, unsigned depth)
+{
+    auto& tracks = retainedTracks.Get();
+    auto& trackOwners = retainedOwners.Get();
+    if (!node || depth > maxNodeDepth || tracks.contains(node.get()))
+    {
+        co_return;
+    }
+    co_await IncrementalTask::Pause{};
+    if (node->parent)
+    {
+        co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{node->parent}, depth + 1);
+    }
+    const auto [found, inserted] = tracks.try_emplace(node.get());
+    if (inserted)
+    {
+        trackOwners.push_back(node);
+        co_await SampleTrack(found->second, FindSource(*node), node, origin ? AnimationTime() - *origin : 0);
+    }
+}
+// Prime only the bone palettes used by supported partitions, yielding between bones and samples.
+IncrementalTask MotionCapture::Prepare(RE::BSGeometry& geometry)
+{
+    co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{&geometry});
+    auto skin = geometry.GetGeometryRuntimeData().skinInstance;
+    auto partitions = skin ? skin->skinPartition : nullptr;
+    if (!skin || !skin->skinData || !skin->bones || !partitions || partitions->numPartitions > 64 ||
+        partitions->numPartitions > partitions->partitions.size())
+    {
+        co_return;
+    }
+    for (unsigned index = 0; index < partitions->numPartitions; ++index)
+    {
+        co_await IncrementalTask::Pause{};
+        const auto& partition = partitions->partitions[index];
+        if (!partition.bones || partition.numBones > maxSkinBones)
+        {
+            continue;
+        }
+        const std::vector<std::uint16_t> palette(partition.bones, partition.bones + partition.numBones);
+        for (auto bone : palette)
+        {
+            co_await IncrementalTask::Pause{};
+            if (bone < skin->skinData->GetBoneCount() && skin->bones[bone])
+            {
+                co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{skin->bones[bone]});
+            }
+        }
+    }
+}
 // Store a topologically ordered hierarchy and preserve supported billboard modes.
 unsigned MotionCapture::AddNode(RE::NiAVObject& node, ObjectMotion& motion,
                                 std::unordered_map<RE::NiAVObject*, unsigned>& indices, unsigned depth)

@@ -8,6 +8,7 @@
 #include "geometry/Billboard.h"
 #include "geometry/ObjectMotion.h"
 #include "geometry/WaterMaterial.h"
+#include "rendering/RetainedTextureCache.h"
 
 namespace ws
 {
@@ -23,6 +24,8 @@ struct Draw
     // Declared first so views are released before the last NiSourceTexture owner.
     std::vector<RE::NiPointer<RE::NiSourceTexture>> textureOwners;
     RE::NiPointer<RE::NiSourceTexture> normalOwner;
+    std::vector<TextureLease> textureLeases;
+    TextureLease normalLease;
     ComPtr<ID3D11Buffer> vertices, indices;
     ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise;
     ComPtr<ID3D11ShaderResourceView> apertureEnvironmentMask, apertureGlow, apertureMaterialMask;
@@ -41,6 +44,7 @@ struct Draw
     Float4 tint{1, 1, 1, 1};
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
     std::vector<EffectCurve> animation;
+    double captureDelay{};
     std::vector<BillboardStep> billboards;
     std::shared_ptr<const ObjectMotion> motion;
     std::shared_ptr<const WaterSurface> water;

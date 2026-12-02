@@ -22,13 +22,14 @@ struct TransformTrack
 {
     unsigned cycle{};
     float begin{}, end{}, phase{}, frequency{1};
+    double captureDelay{};
     std::vector<TransformSample> samples;
 
     // Interpolate position, scale, and the shortest arc between sampled rotations.
     Mat4 LocalAt(double elapsed) const
     {
         const auto [index, t] =
-            AnimationSamples(cycle, begin, end, phase, frequency, elapsed, samples.size());
+            AnimationSamples(cycle, begin, end, phase, frequency, elapsed - captureDelay, samples.size());
         const auto& a = samples[index];
         const auto& b = samples[index + 1];
         float dot = 0;

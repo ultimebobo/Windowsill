@@ -58,6 +58,11 @@ void CheckObjectMotion()
     const auto reversed = EvaluateRigid(motion, Mat4::Identity(), {}, 1);
     Require(Distance2(Transform(reversed, {}), {25002, 0, 0}) < .0001f,
             "A reversing path advanced in the wrong direction");
+    path->captureDelay = 3;
+    const auto delayed = EvaluateRigid(motion, Mat4::Identity(), {}, 4);
+    Require(Distance2(Transform(delayed, {}), Transform(reversed, {})) < .0001f,
+            "a track sampled in a later capture slice advanced from the wrong clock");
+    path->captureDelay = 0;
     path->cycle = 2;
     const auto final = EvaluateRigid(motion, Mat4::Identity(), {}, 100);
     Require(Distance2(Transform(final, {}), {25006, 0, 0}) < .0001f,
@@ -78,8 +83,7 @@ void CheckWaterMotion()
         const auto fallback = WaterFallbackVelocity(i);
         const float layerIndex = static_cast<float>(i);
         const std::array<float, 2> original{.08f + .025f * layerIndex, -.06f + .04f * layerIndex};
-        Require(fallback[0] != 0 && fallback[0] == original[0] * .25f &&
-                    fallback[1] == original[1] * .25f,
+        Require(fallback[0] != 0 && fallback[0] == original[0] * .25f && fallback[1] == original[1] * .25f,
                 "Unassociated water stopped moving or lost its slower fallback current");
         water.layers[i] = {1, .5f, fallback[0], fallback[1]};
     }
@@ -263,32 +267,33 @@ void CheckAperturePolicies()
     const std::string originalHash(64, 'A');
     const auto original = ReadTextureDigest(originalHash);
     const auto replacement = ReadTextureDigest(std::string(64, 'b'));
-    std::istringstream input(
-        "[textures/testwindow.dds]\nDiffuseSHA256=" + originalHash + "\nDiffuseBytes=128\n"
-        "Size=100\nModel=Architecture/Test.nif\nShape=glass\nPolygon=10,10 40,10 40,90 "
-        "10,90\nPolygon=60,10 90,10 90,90 60,90\n");
+    std::istringstream input("[textures/testwindow.dds]\nDiffuseSHA256=" + originalHash +
+                             "\nDiffuseBytes=128\n"
+                             "Size=100\nModel=Architecture/Test.nif\nShape=glass\nPolygon=10,10 40,10 40,90 "
+                             "10,90\nPolygon=60,10 90,10 90,90 60,90\n");
     const auto profiles = ReadApertures(input);
     const auto& p = profiles.at(0);
     Require(p.Contains(.2f, .5f) && !p.Contains(.5f, .5f) && !p.Contains(.01f, .5f),
             "Frame or leading selected as glass");
     Require(p.diffuseDigest == ReadTextureDigest(std::string(64, 'a')) && p.diffuseBytes == 128,
             "Texture fingerprint parsing failed");
-    Require(!p.Matches(original, "architecture/other.nif", "glass"),
-            "Profile ignored model restriction");
-    const auto explicitWindow =
-        SelectWindow(profiles, "Textures\\Renamed.dds", original, "architecture/test.nif", "GLASS", {"window"}, {});
+    Require(!p.Matches(original, "architecture/other.nif", "glass"), "Profile ignored model restriction");
+    const auto explicitWindow = SelectWindow(profiles, "Textures\\Renamed.dds", original,
+                                             "architecture/test.nif", "GLASS", {"window"}, {});
     Require(explicitWindow.candidate && explicitWindow.aperture == 0,
             "Renaming identical texture contents bypassed the authored aperture");
-    Require(!SelectWindow(profiles, "textures/renamed.dds", original, "architecture/other.nif", "glass", {"window"}, {})
+    Require(!SelectWindow(profiles, "textures/renamed.dds", original, "architecture/other.nif", "glass",
+                          {"window"}, {})
                  .candidate,
             "Window discovery ignored profile model restriction");
-    Require(!SelectWindow(profiles, "textures/renamed.dds", original, "architecture/test.nif", "frame", {"window"}, {})
+    Require(!SelectWindow(profiles, "textures/renamed.dds", original, "architecture/test.nif", "frame",
+                          {"window"}, {})
                  .candidate,
             "Window discovery ignored profile shape restriction");
-    Require(
-        !SelectWindow(profiles, "textures/testwindow.dds", original, "architecture/test.nif", "glass", {}, {"TEXTURES\\TEST"})
-             .candidate,
-        "Verified glass bypassed the normalized texture exclusion");
+    Require(!SelectWindow(profiles, "textures/testwindow.dds", original, "architecture/test.nif", "glass", {},
+                          {"TEXTURES\\TEST"})
+                 .candidate,
+            "Verified glass bypassed the normalized texture exclusion");
     for (const auto& digest : {std::optional{replacement}, std::optional<TextureDigest>{}})
     {
         const auto unverified = SelectWindow(profiles, "textures/testwindow.dds", digest,
@@ -299,8 +304,8 @@ void CheckAperturePolicies()
                 "Same-name replacement or missing hash used the original mask");
     }
     std::istringstream legacy("[textures/testwindow.dds]\nGlassOnly=1\n");
-    Require(SelectWindow(ReadApertures(legacy), "textures/testwindow.dds", original, "", "", {"window"}, {}).aperture ==
-                std::numeric_limits<unsigned>::max(),
+    Require(SelectWindow(ReadApertures(legacy), "textures/testwindow.dds", original, "", "", {"window"}, {})
+                    .aperture == std::numeric_limits<unsigned>::max(),
             "Legacy name-only profile received authored coverage");
     Require(!UseTextureAperture(profiles, 0, 2),
             "Automatic detection bypassed a model/shape-specific override");
@@ -313,17 +318,18 @@ void CheckAperturePolicies()
     overrides.push_back(p);
     overrides[1].model.clear();
     overrides[1].shape.clear();
-    Require(SelectWindow(overrides, "textures/testwindow.dds", original, "architecture/test.nif", "glass", {}, {}).aperture ==
-                    0 &&
-                SelectWindow(overrides, "textures/testwindow.dds", original, "architecture/other.nif", "glass", {}, {})
-                        .aperture == 1,
-            "Specific-first profile precedence changed");
+    Require(
+        SelectWindow(overrides, "textures/testwindow.dds", original, "architecture/test.nif", "glass", {}, {})
+                    .aperture == 0 &&
+            SelectWindow(overrides, "textures/testwindow.dds", original, "architecture/other.nif", "glass",
+                         {}, {})
+                    .aperture == 1,
+        "Specific-first profile precedence changed");
     const auto mask = p.Rasterize(32);
     Require(mask[16 * 32 + 6] == 255 && mask[16 * 32 + 16] == 0, "Raster mask does not preserve leading");
-    for (const auto text :
-         {"[x]\nPolygon=0,0 100,0\n", "[x]\nSize=0\n", "[x]\nPolygon=nan,0 0,1 1,1\n", "[x]\nGlassOnly=2\n",
-          "[x]\nPolygon=0,0 10,0 10,10 garbage\n", "[x]\nUnknown=1\n",
-          "[x]\nDiffuseSHA256=abc\nGlassOnly=1\n", "[x]\nDiffuseBytes=0\nGlassOnly=1\n"})
+    for (const auto text : {"[x]\nPolygon=0,0 100,0\n", "[x]\nSize=0\n", "[x]\nPolygon=nan,0 0,1 1,1\n",
+                            "[x]\nGlassOnly=2\n", "[x]\nPolygon=0,0 10,0 10,10 garbage\n", "[x]\nUnknown=1\n",
+                            "[x]\nDiffuseSHA256=abc\nGlassOnly=1\n", "[x]\nDiffuseBytes=0\nGlassOnly=1\n"})
     {
         bool rejected = false;
         try
@@ -373,9 +379,9 @@ void CheckShippedProfiles(const char* profilePath)
                          {"palace", "stained"})
                     .aperture == 3,
             "Blue Palace window not discovered through its shared atlas profile");
-    const auto runtime = SelectWindow(shipped, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds",
-                                      solitude.diffuseDigest,
-                                      "architecture/solitude/interiors/slgcdome01.nif", "frame", {"window"}, {});
+    const auto runtime =
+        SelectWindow(shipped, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds", solitude.diffuseDigest,
+                     "architecture/solitude/interiors/slgcdome01.nif", "frame", {"window"}, {});
     Require(runtime.aperture == 3 && !UseTextureAperture(shipped, runtime.aperture, 1) &&
                 UseTextureAperture(shipped, runtime.aperture, 2),
             "The runtime atlas spelling changed authored mask precedence");
@@ -415,8 +421,8 @@ void CheckShippedProfiles(const char* profilePath)
     const auto& windhelm = shipped.at(2);
     Require(windhelm.Contains(202.f / 2048, 125.f / 2048) && !windhelm.Contains(202.f / 2048, 200.f / 2048),
             "Windhelm diamond lattice intersection selected as glass");
-    Require(windhelm.Matches(windhelm.diffuseDigest,
-                             "architecture/windhelm/interiorkits/wood/whintinn01.nif", "Object01:4"),
+    Require(windhelm.Matches(windhelm.diffuseDigest, "architecture/windhelm/interiorkits/wood/whintinn01.nif",
+                             "Object01:4"),
             "Candlehearth shared atlas profile missing");
     for (const auto uv : {UVPoint{540, 175}, UVPoint{620, 175}, UVPoint{576, 310}, UVPoint{499, 375},
                           UVPoint{653, 375}, UVPoint{576, 440}})
@@ -463,8 +469,9 @@ void CheckShippedProfiles(const char* profilePath)
     for (const auto model : {"architecture/whiterun/wrinteriors/wrjorvaskr/wrintchstr01.nif",
                              "architecture/whiterun/wrbuildings/wrjorvaskr01.nif"})
     {
-        const auto selected = SelectWindow(shipped, "Textures\\Architecture\\Whiterun\\WRWindows01.dds",
-                                           whiterunDigest, model, "glass", {"window"}, {"banner", "decal", "fxwindow"});
+        const auto selected =
+            SelectWindow(shipped, "Textures\\Architecture\\Whiterun\\WRWindows01.dds", whiterunDigest, model,
+                         "glass", {"window"}, {"banner", "decal", "fxwindow"});
         Require(selected.candidate && selected.aperture < shipped.size() &&
                     !UseTextureAperture(shipped, selected.aperture, 1) &&
                     UseTextureAperture(shipped, selected.aperture, 2),
@@ -474,8 +481,8 @@ void CheckShippedProfiles(const char* profilePath)
                 "Jorrvaskr lattice lost a pane or its opaque leading");
         Require(!UseTextureAperture(shipped, selected.aperture, 0),
                 "Whiterun material bypassed profile-only mode");
-        Require(!SelectWindow(shipped, "textures/architecture/whiterun/wrwindows01.dds", whiterunDigest, model, "glass",
-                              {"window"}, {"wrwindows"})
+        Require(!SelectWindow(shipped, "textures/architecture/whiterun/wrwindows01.dds", whiterunDigest,
+                              model, "glass", {"window"}, {"wrwindows"})
                      .candidate,
                 "Whiterun authored profile bypassed user exclusion");
     }
@@ -487,9 +494,9 @@ void CheckRitonSolitudeProfile(const char* profilePath)
     std::ifstream input(profilePath);
     const auto profiles = ReadApertures(input);
     const auto digest = ReadTextureDigest("d73030fa1cbba73c9286716514db5b132a85457bee11c7bc1ae631df7f1bc7fa");
-    const auto selected = SelectWindow(profiles, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds", digest,
-                                       "architecture/solitude/sbluepalace.nif", "sbluepalaceroofmeshwindows",
-                                       {"window"}, {});
+    const auto selected =
+        SelectWindow(profiles, "Data\\Textures\\Architecture\\Solitude\\SWindow03.dds", digest,
+                     "architecture/solitude/sbluepalace.nif", "sbluepalaceroofmeshwindows", {"window"}, {});
     Require(selected.candidate && selected.aperture < profiles.size() &&
                 !UseTextureAperture(profiles, selected.aperture, 1),
             "Riton Solitude did not use its verified glass mask");
@@ -508,7 +515,8 @@ void CheckPixelMasks()
     const std::string fakeHash(64, 'c');
     std::istringstream text("[textures/window.dds]\nSize=16\nMaskSize=16,8\n"
                             "MaskRow=0 0,1\nMaskRow=0 15,16\n"
-                            "[textures/fakewindow.dds]\nDiffuseSHA256=" + fakeHash + "\nMaskSize=1,1\n");
+                            "[textures/fakewindow.dds]\nDiffuseSHA256=" +
+                            fakeHash + "\nMaskSize=1,1\n");
     const auto profiles = ReadApertures(text);
     const auto& profile = profiles.front();
     Require(profile.Contains(0, 0) && profile.Contains(.99f, .01f) && !profile.Contains(.5f, 0) &&
@@ -517,10 +525,12 @@ void CheckPixelMasks()
     const auto pixels = profile.Rasterize(16);
     Require(pixels[0] == 255 && pixels[15] == 255 && pixels[16] == 255 && pixels[32] == 0,
             "Rasterization misplaced authored spans");
-    const auto fake = SelectWindow(profiles, "textures/fakewindow.dds", ReadTextureDigest(fakeHash), "", "", {"window"}, {});
+    const auto fake = SelectWindow(profiles, "textures/fakewindow.dds", ReadTextureDigest(fakeHash), "", "",
+                                   {"window"}, {});
     Require(!fake.candidate && !UseTextureAperture(profiles, fake.aperture, 2),
             "An empty authored mask left a fake window eligible for capture");
-    const auto replaced = SelectWindow(profiles, "textures/fakewindow.dds", TextureDigest{}, "", "", {"window"}, {});
+    const auto replaced =
+        SelectWindow(profiles, "textures/fakewindow.dds", TextureDigest{}, "", "", {"window"}, {});
     Require(replaced.candidate && UseTextureAperture(profiles, replaced.aperture, 2),
             "An empty authored mask suppressed a different same-name texture");
 }
@@ -538,8 +548,8 @@ void CheckAuxiliaryWindowTextures()
         Require(!SelectWindow(profiles, texture, {}, "", "", {"window"}, {}).candidate,
                 "An unprofiled auxiliary map was treated as a physical window");
     }
-    const auto authored = SelectWindow(profiles, "textures/testwindow_g.dds", ReadTextureDigest(digest),
-                                       "", "", {"window"}, {});
+    const auto authored = SelectWindow(profiles, "textures/testwindow_g.dds", ReadTextureDigest(digest), "",
+                                       "", {"window"}, {});
     Require(authored.candidate && !UseTextureAperture(profiles, authored.aperture, 1),
             "Auxiliary discovery exclusions overrode a verified author decision");
     Require(SelectWindow(profiles, "textures/window.dds", {}, "", "", {"window"}, {}).candidate,

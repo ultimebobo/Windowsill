@@ -153,8 +153,8 @@ void DrawSettings(const Settings& settings, const LiveSettings& values)
 template <SettingsPage Page> void __stdcall DrawSettingsPage()
 {
     const auto snapshot = GameSettings().Read();
-    DrawSettings<Page>(floatSettings, *snapshot.current);
     DrawSettings<Page>(booleanSettings, *snapshot.current);
+    DrawSettings<Page>(floatSettings, *snapshot.current);
     DrawSettings<Page>(integerSettings, *snapshot.current);
     DrawSettings<Page>(textureSettings, *snapshot.current);
     if (widgets.help.Draw({"Discard pending edits on this page and return to its saved values."},
