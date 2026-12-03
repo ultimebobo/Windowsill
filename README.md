@@ -95,7 +95,7 @@ Run `setgs iWindowsillGlassCompare 1` to see the saved glass values and `setgs i
 
 Logs are written to `Windowsill.log` in SKSE's log directory. If a window stays unchanged, check the `Window alignment` matched/interior/exterior counts and shell ID, texture discovery filters, aperture diagnostics, missing exterior capture or weather data, and shader initialization errors. `DebugView` selects normal rendering (`0`), aperture coverage (`1`), transformed UVs (`2`), or the exterior before glass shading (`3`).
 
-The startup log includes a source build fingerprint and the loaded module path. Normal packages default to `PerformanceProfiling=0`. The separate `Windowsill-1.0.1-profiling.zip` enables `PerformanceProfiling=1` in its packaged INI and includes `Docs/Windowsill/profiling-build.json` with that source fingerprint and the exact DLL SHA-256. Profiling changes observations only; it preserves the current capture policy.
+The startup log includes a source build fingerprint and the loaded module path. Normal packages default to `PerformanceProfiling=0`. The separate `Windowsill-1.0.2-profiling.zip` enables `PerformanceProfiling=1` in its packaged INI and includes `Docs/Windowsill/profiling-build.json` with that source fingerprint and the exact DLL SHA-256. Profiling changes observations only; it preserves the current capture policy.
 
 To reproduce an outdoor spike:
 
