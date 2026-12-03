@@ -4,6 +4,7 @@
 #include "core/PerformanceProfiler.h"
 #include "BuildIdentity.h"
 #include "plugin/GlassTuning.h"
+#include "plugin/RuntimeCompatibility.h"
 #include "rendering/SceneRenderHook.h"
 
 SKSEPluginInfo(.Version = {1, 0, 1, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
@@ -91,7 +92,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
 }
 } // namespace
 
-// Load settings and register the lifecycle listener on supported Skyrim runtimes.
+// Load settings and register the lifecycle listener for desktop Skyrim game runtimes.
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
     SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
@@ -106,13 +107,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
     }
     const auto version = skse->RuntimeVersion();
     spdlog::info("Windowsill 1.0.1; runtime {}", version.string());
-    const std::array supported{REL::Version{1, 5, 97, 0},   REL::Version{1, 6, 640, 0},
-                               REL::Version{1, 6, 659, 0},  REL::Version{1, 6, 1170, 0},
-                               REL::Version{1, 6, 1179, 0}, REL::Version{1, 7, 99, 0},
-                               REL::Version{1, 7, 104, 0}};
-    if (skse->IsEditor() || std::find(supported.begin(), supported.end(), version) == supported.end())
+    if (!ws::CanLoadRuntime(*skse))
     {
-        spdlog::error("Runtime is outside the target list; refusing to install hooks");
+        spdlog::error("Windowsill requires a desktop Skyrim SE/AE game runtime; refusing to install hooks");
         return false;
     }
     spdlog::info("Build {}; module {}", ws::buildIdentifier, ws::profiling::ModulePath());

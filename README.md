@@ -26,11 +26,11 @@ For component responsibilities, dependency contracts and the scene/render workfl
 
 ## Requirements
 
-- A supported x64 Skyrim Special Edition or Anniversary Edition runtime, with matching SKSE64 and Address Library.
+- An x64 Skyrim Special Edition or Anniversary Edition runtime, including GOG 1.6.1179, with matching SKSE64 and Address Library.
 - D3D11.1 support.
 - The Microsoft Visual C++ x64 runtime.
 
-The plugin enforces the runtime allowlist in [Plugin.cpp](src/plugin/Plugin.cpp). Windowsill composites into Skyrim's main D3D11 scene buffer before image-space effects. Upscalers and post-processors that consume this scene receive the composite through the normal rendering pipeline. Individual ENB, ReShade, Community Shaders, HDR, frame generation, and Direct3D conversion-layer setups still need in-game verification.
+Windowsill delegates individual runtime versions, addresses, and engine layouts to SKSE, Address Library, and CommonLibSSE-NG. Its [startup check](src/plugin/RuntimeCompatibility.h) admits desktop SE/AE game families independently of SKSE's store marker and rejects the editor and VR. The scene-render hook is checked against the loaded executable before patching. Windowsill composites into Skyrim's main D3D11 scene buffer before image-space effects. Upscalers and post-processors that consume this scene receive the composite through the normal rendering pipeline. Individual ENB, ReShade, Community Shaders, HDR, frame generation, and Direct3D conversion-layer setups still need in-game verification.
 
 ## Installation
 
