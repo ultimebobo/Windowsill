@@ -1,4 +1,4 @@
-// Bind captured geometry, material resources, and constants for the draw passes.
+// Bind captured surfaces independently of the aperture resources needed by room-window passes.
 #include "rendering/DrawBindings.h"
 #include "rendering/D3DHelpers.h"
 #include "windows/TextureAperture.h"
@@ -6,7 +6,7 @@
 namespace ws
 {
 // Bind the input layout, buffers, textures, and samplers used by a captured draw.
-bool DrawBindings::Bind(const Draw& draw)
+bool DrawBindings::Bind(const Draw& draw, DrawCoverage coverage)
 {
     auto it = layouts.find(draw.descriptor);
     if (it == layouts.end())
@@ -42,7 +42,7 @@ bool DrawBindings::Bind(const Draw& draw)
     auto* texture = draw.diffuse.Get();
     gpu.context->PSSetShaderResources(0, 1, &texture);
     ID3D11ShaderResourceView* mask = nullptr;
-    if (draw.autoAperture)
+    if (coverage == DrawCoverage::Aperture && draw.autoAperture)
     {
         const auto found = FindAutomaticAperture(draw);
         // Mapping supplies bounded geometry coverage when this mask is unavailable.
@@ -52,7 +52,8 @@ bool DrawBindings::Bind(const Draw& draw)
         }
         mask = *found;
     }
-    else if (draw.aperture < settings.apertures.size() && !settings.apertures[draw.aperture].glassOnly)
+    else if (coverage == DrawCoverage::Aperture && draw.aperture < settings.apertures.size() &&
+             !settings.apertures[draw.aperture].glassOnly)
     {
         mask = ProfileAperture(draw.aperture);
         if (!mask)
@@ -62,15 +63,19 @@ bool DrawBindings::Bind(const Draw& draw)
     }
     ID3D11ShaderResourceView* surfaces[]{mask, draw.normal.Get(), draw.environment.Get()};
     gpu.context->PSSetShaderResources(3, 3, surfaces);
-    auto material = std::find_if(textureMasks.begin(), textureMasks.end(),
-                                 [&](const auto& item) { return item.Matches(draw); });
-    if (material == textureMasks.end())
+    ID3D11ShaderResourceView* stainedGlass = nullptr;
+    if (coverage == DrawCoverage::Aperture)
     {
-        // Estimated geometry can change the coverage mode while retaining the captured material.
-        material = std::find_if(textureMasks.begin(), textureMasks.end(),
-                                [&](const auto& item) { return item.MatchesMaterial(draw); });
+        auto material = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                     [&](const auto& item) { return item.Matches(draw); });
+        if (material == textureMasks.end())
+        {
+            // Estimated geometry can change the coverage mode while retaining the captured material.
+            material = std::find_if(textureMasks.begin(), textureMasks.end(),
+                                    [&](const auto& item) { return item.MatchesMaterial(draw); });
+        }
+        stainedGlass = material != textureMasks.end() ? material->stainedGlass.Get() : nullptr;
     }
-    auto* stainedGlass = material != textureMasks.end() ? material->stainedGlass.Get() : nullptr;
     gpu.context->PSSetShaderResources(19, 1, &stainedGlass);
     auto* palette = draw.palette.Get();
     gpu.context->PSSetShaderResources(13, 1, &palette);
@@ -208,9 +213,9 @@ bool DrawBindings::Upload(const RenderParams& params)
 }
 // Bind the material and upload its placement, animation, and aperture mode.
 bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params,
-                               double animationElapsed, std::span<const Mat4> skin)
+                               double animationElapsed, DrawCoverage coverage, std::span<const Mat4> skin)
 {
-    if (!Bind(draw))
+    if (!Bind(draw, coverage))
     {
         return false;
     }
@@ -242,11 +247,11 @@ bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams
     params.tint = draw.tint;
     params.detail = draw.detail;
     float apertureMode = 0;
-    if (draw.autoAperture)
+    if (coverage == DrawCoverage::Aperture && draw.autoAperture)
     {
         apertureMode = 1;
     }
-    else if (draw.aperture < settings.apertures.size())
+    else if (coverage == DrawCoverage::Aperture && draw.aperture < settings.apertures.size())
     {
         apertureMode = settings.apertures[draw.aperture].glassOnly ? 2.f : 1.f;
     }

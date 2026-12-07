@@ -1,10 +1,17 @@
-// Bind per-draw GPU resources and cache the active interior's apertures and glass categories.
+// Bind surface or aperture draws and cache the active interior's glass coverage and categories.
 #pragma once
 #include "rendering/RenderDevice.h"
 #include "rendering/RetainedTexture.h"
 
 namespace ws
 {
+// Select ordinary material opacity or the aperture coverage used by room-window passes.
+enum class DrawCoverage
+{
+    Material,
+    Aperture
+};
+
 class DrawBindings final
 {
   public:
@@ -21,9 +28,9 @@ class DrawBindings final
     }
     // Upload frame and material constants for the next draw.
     bool Upload(const RenderParams& params);
-    // Bind a positioned and animated capture.
+    // Bind a positioned capture, requiring aperture resources only for room-window passes.
     bool PrepareDraw(const Draw& draw, const Mat4& model, RenderParams& params, double animationElapsed,
-                     std::span<const Mat4> skin = {});
+                     DrawCoverage coverage = DrawCoverage::Material, std::span<const Mat4> skin = {});
     // Bind water and upload its animated normal layers and reflection parameters.
     bool PrepareWater(const Draw& draw, const Mat4& model, RenderParams& params, double elapsed);
     // Submit the draw's retained triangle ranges.
@@ -32,8 +39,8 @@ class DrawBindings final
     bool BlendSurface(const Draw& draw);
 
   private:
-    // Bind the draw's geometry and textures.
-    bool Bind(const Draw& draw);
+    // Bind geometry and material textures, plus coverage resources when requested by the pass.
+    bool Bind(const Draw& draw, DrawCoverage coverage);
     // Reuse or rasterize a manual aperture for both palette analysis and composition.
     ID3D11ShaderResourceView* ProfileAperture(unsigned index);
     RenderDevice& gpu;
@@ -43,7 +50,8 @@ class DrawBindings final
     std::unordered_map<unsigned, ComPtr<ID3D11ShaderResourceView>> masks;
     struct TextureMask
     {
-        ComPtr<ID3D11ShaderResourceView> diffuse, normal, environmentMask, glow, materialMask, mask, stainedGlass;
+        ComPtr<ID3D11ShaderResourceView> diffuse, normal, environmentMask, glow, materialMask, mask,
+            stainedGlass;
         bool srgb{}, automatic{};
         unsigned aperture{UINT_MAX};
         // Match loaded material pixels, including the exposed mip, independently of fallback coverage.

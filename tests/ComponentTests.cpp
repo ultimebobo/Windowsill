@@ -1,4 +1,4 @@
-// Exercise retained resources, material bindings, and asynchronous window mapping.
+// Exercise retained resources, exterior window rendering, and asynchronous window mapping.
 #include "TestSupport.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/PaneCaptureCache.h"
@@ -412,22 +412,26 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
 
     auto second = MakeDraw(*gpu.device.Get());
     draw.autoAperture = second.autoAperture = true;
-    Require(!bindings.PrepareDraw(draw, model, params, 0), "pending mask replaced the original window");
+    Require(!bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture),
+            "pending mask replaced the original window");
     bindings.PrepareApertures({draw, second});
-    Require(bindings.PrepareDraw(draw, model, params, 0), "first generated mask was not available");
+    Require(bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture),
+            "first generated mask was not available");
     ComPtr<ID3D11ShaderResourceView> firstMaterial;
     gpu.context->PSGetShaderResources(19, 1, &firstMaterial);
     Require(firstMaterial != nullptr, "The draw path did not bind a cached glass classification");
     auto sharedFirst = draw;
     sharedFirst.diffuse = RetainTextureView(draw.diffuse.Get());
-    Require(bindings.PrepareDraw(sharedFirst, model, params, 0),
+    Require(bindings.PrepareDraw(sharedFirst, model, params, 0, DrawCoverage::Aperture),
             "a second shape using the same texture needed a separate aperture generation");
     ComPtr<ID3D11ShaderResourceView> sharedMaterial;
     gpu.context->PSGetShaderResources(19, 1, &sharedMaterial);
     Require(sharedMaterial == firstMaterial, "Aliased diffuse views did not reuse the glass classification");
-    Require(!bindings.PrepareDraw(second, model, params, 0), "more than one mask was generated per frame");
+    Require(!bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
+            "more than one mask was generated per frame");
     bindings.PrepareApertures({draw, second});
-    Require(bindings.PrepareDraw(second, model, params, 0), "second frame did not generate the next mask");
+    Require(bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
+            "second frame did not generate the next mask");
     // A changed pane can retain a fresh SRV during a fallback discovery scan.
     // Shared pixels must keep their masks through all of those view changes.
     for (unsigned scan = 0; scan < 3; ++scan)
@@ -437,13 +441,14 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
         auto shared = second;
         shared.diffuse = RetainTextureView(second.diffuse.Get());
         bindings.PrepareApertures({draw, second, shared});
-        Require(bindings.PrepareDraw(draw, model, params, 0) &&
-                    bindings.PrepareDraw(second, model, params, 0) &&
-                    bindings.PrepareDraw(shared, model, params, 0),
+        Require(bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture) &&
+                    bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture) &&
+                    bindings.PrepareDraw(shared, model, params, 0, DrawCoverage::Aperture),
                 "rediscovery or a shared texture view discarded an existing aperture mask");
     }
     bindings.PrepareApertures({second});
-    Require(!bindings.PrepareDraw(draw, model, params, 0), "unused mask retained its resources");
+    Require(!bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture),
+            "unused mask retained its resources");
     auto withGlow = second;
     withGlow.apertureGlow = MakeDraw(*gpu.device.Get()).diffuse;
     Require(!bindings.FindAutomaticAperture(withGlow), "different glow inputs reused the cached mask");
@@ -463,23 +468,26 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
             "the draw path did not prepare a mask for changed material evidence");
     auto estimated = second;
     estimated.autoAperture = false;
-    Require(bindings.PrepareDraw(estimated, model, params, 0),
+    Require(bindings.PrepareDraw(estimated, model, params, 0, DrawCoverage::Aperture),
             "Estimated coverage could not use the loaded material");
     ComPtr<ID3D11ShaderResourceView> estimatedMaterial;
     gpu.context->PSGetShaderResources(19, 1, &estimatedMaterial);
     Require(estimatedMaterial != nullptr,
             "Geometry fallback lost the source material's glass classification");
     bindings.ClearApertures();
-    Require(!bindings.PrepareDraw(second, model, params, 0), "inactive scene did not clear texture masks");
+    Require(!bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
+            "inactive scene did not clear texture masks");
     // Manual and estimated openings also receive classification without automatic aperture generation.
     second.autoAperture = false;
     bindings.PrepareApertures({second});
-    Require(bindings.PrepareDraw(second, model, params, 0), "Profile-only glass could not be prepared");
+    Require(bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
+            "Profile-only glass could not be prepared");
     ComPtr<ID3D11ShaderResourceView> manualMaterial;
     gpu.context->PSGetShaderResources(19, 1, &manualMaterial);
     Require(manualMaterial != nullptr, "Glass classification depended on automatic aperture generation");
     bindings.ClearApertures();
-    Require(bindings.PrepareDraw(second, model, params, 0), "An estimated opening lost its geometry");
+    Require(bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
+            "An estimated opening lost its geometry");
     ComPtr<ID3D11ShaderResourceView> clearedMaterial;
     gpu.context->PSGetShaderResources(19, 1, &clearedMaterial);
     Require(!clearedMaterial, "An old stained-glass classification leaked into an unclassified draw");
@@ -784,6 +792,99 @@ void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
     gpu.context->ClearState();
 }
 
+// Render neighboring glass as scenery even when its aperture is absent from the room's cache.
+void CheckExteriorWindowMaterials(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "exterior window targets were unavailable");
+    Config windowSettings = settings;
+    ApertureProfile profile;
+    profile.size = 16;
+    const auto manualAperture = static_cast<unsigned>(windowSettings.apertures.size());
+    windowSettings.apertures.push_back(profile);
+    profile.glassOnly = true;
+    const auto glassOnlyAperture = static_cast<unsigned>(windowSettings.apertures.size());
+    windowSettings.apertures.push_back(profile);
+    DrawBindings bindings(gpu, windowSettings);
+    const float vertices[][3]{{-1, -1, .5f}, {-1, 1, .5f}, {1, 1, .5f}, {1, -1, .5f}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    auto window = MakeDraw(*gpu.device.Get());
+    window.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    window.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(window.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(window.indices.Get(), 0, nullptr, indices, 0, 0);
+    window.hasColor = window.hasVertexNormal = false;
+    window.stride = sizeof(vertices[0]);
+    window.uvOffset = 0;
+    window.ranges = {{0, 6}};
+    window.windowCandidate = true;
+
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, ~0u);
+    RenderParams params;
+    params.view = Mat4::Identity();
+    params.ambient = {1, 1, 1, 0};
+    params.exteriorDepth = {.5f, 1, 1, 0};
+
+    // Compare submitted pixels with ordinary scenery using the production bindings and scene shader.
+    const auto render = [&]
+    {
+        auto* target = gpu.sceneRTV.Get();
+        const float clear[4]{};
+        gpu.context->ClearRenderTargetView(target, clear);
+        gpu.context->OMSetRenderTargets(1, &target, nullptr);
+        gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
+        gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+        Require(bindings.PrepareDraw(window, window.world, params, 0),
+                "an exterior window was dropped because its room aperture was unavailable");
+        bindings.DrawRanges(window);
+        gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        return ReadExteriorColor(gpu, 32, 32);
+    };
+    const auto reference = render();
+    Require(reference.w == 1 && reference.x > .1f, "the reference window did not cover the sky");
+    struct ApertureCase
+    {
+        bool automatic;
+        unsigned profile;
+    };
+    for (const auto& aperture : {ApertureCase{true, UINT_MAX}, ApertureCase{false, manualAperture},
+                                 ApertureCase{false, glassOnlyAperture}})
+    {
+        window.autoAperture = aperture.automatic;
+        window.aperture = aperture.profile;
+        for (const bool cached : {false, true, false})
+        {
+            if (cached)
+            {
+                bindings.PrepareApertures({window});
+                Require(bindings.PrepareDraw(window, window.world, params, 0, DrawCoverage::Aperture),
+                        "the room aperture fixture did not bind its coverage resources");
+            }
+            else
+            {
+                bindings.ClearApertures();
+            }
+            const auto actual = render();
+            Require(actual.x == reference.x && actual.y == reference.y && actual.z == reference.z &&
+                        actual.w == reference.w,
+                    "exterior glass appearance depended on the interior aperture cache");
+            ComPtr<ID3D11ShaderResourceView> mask, category;
+            gpu.context->PSGetShaderResources(3, 1, &mask);
+            gpu.context->PSGetShaderResources(19, 1, &category);
+            Require(!mask && !category && ReadConstants(gpu).material.z == 0,
+                    "room aperture resources leaked into exterior window rendering");
+        }
+    }
+    gpu.context->ClearState();
+}
+
 // Preserve wind-driven opaque texels and real cutouts while ordinary vertex opacity stays active.
 void CheckWindOpacity(RenderDevice& gpu, const Config& settings)
 {
@@ -996,7 +1097,7 @@ void CheckSkinnedRendering(RenderDevice& gpu, const Config& settings)
         const float clear[4]{};
         gpu.context->ClearRenderTargetView(target, clear);
         gpu.context->OMSetRenderTargets(1, &target, nullptr);
-        Require(bindings.PrepareDraw(draw, Mat4::Identity(), params, elapsed, palette),
+        Require(bindings.PrepareDraw(draw, Mat4::Identity(), params, elapsed, DrawCoverage::Material, palette),
                 "skin binding failed");
         bindings.DrawRanges(draw);
         gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -1958,6 +2059,8 @@ int main()
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
             {"stable exterior detail across LOD overlaps", [&] { CheckExteriorLODDepth(gpu, settings); }},
+            {"exterior windows independent of room apertures",
+             [&] { CheckExteriorWindowMaterials(gpu, settings); }},
             {"wind and LOD vertex opacity", [&] { CheckWindOpacity(gpu, settings); }},
             {"opposing animated and static cutout faces", [&] { CheckThinSurfaceSidedness(gpu, settings); }},
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},

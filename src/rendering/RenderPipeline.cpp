@@ -1,4 +1,4 @@
-// Schedule aperture preparation and the passes that render the exterior through windows.
+// Schedule room-window aperture passes separately from retained exterior surface rendering.
 #include "rendering/RenderPipeline.h"
 #include "config/SettingsStore.h"
 #include "rendering/ProjectionPolicy.h"
@@ -296,9 +296,10 @@ void RenderPipeline::RenderWeatherAperture(FrameState& state)
     gpu.context->PSSetShader(gpu.entryPS.Get(), nullptr, 0);
     for (const auto* pane : state.visiblePanes)
     {
-        const bool hasAperture =
-            pane->autoAperture || pane->aperture < settings.apertures.size() || state.params.apertureRight.w > 0;
-        if (hasAperture && bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed))
+        const bool hasAperture = pane->autoAperture || pane->aperture < settings.apertures.size() ||
+                                 state.params.apertureRight.w > 0;
+        if (hasAperture && bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed,
+                                                DrawCoverage::Aperture))
         {
             bindings.DrawRanges(*pane);
         }
@@ -361,7 +362,7 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         }
         gpu.context->RSSetState(gpu.SceneryRasterizer(draw));
         if (bindings.PrepareDraw(draw, state.portal * visible.world, state.params, state.animationElapsed,
-                                 {palette.data(), boneCount}))
+                                 DrawCoverage::Material, {palette.data(), boneCount}))
         {
             bindings.DrawRanges(draw);
             ++state.outdoorDraws;
@@ -594,7 +595,8 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
     gpu.context->PSSetShaderResources(6, 1, &outdoorDepth);
     for (const auto* pane : state.visiblePanes)
     {
-        if (bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed))
+        if (bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed,
+                                 DrawCoverage::Aperture))
         {
             bindings.DrawRanges(*pane);
             ++state.paneDraws;
