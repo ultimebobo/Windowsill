@@ -8,6 +8,12 @@
 
 namespace ws
 {
+// Reject actor references before retaining roots that can later lose their user data.
+inline constexpr bool CanCaptureReferenceGeometry(RE::FormType type)
+{
+    return type != RE::FormType::ActorCharacter;
+}
+
 // Read the Creation Kit's Is Marker flag on the base record types that define it.
 inline constexpr bool IsEditorMarker(RE::FormType type, std::uint32_t flags)
 {

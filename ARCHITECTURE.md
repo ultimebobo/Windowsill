@@ -90,6 +90,8 @@ The exterior capture retains the loaded water system's surfaces and the water LO
 
 Scenery motion capture samples private clones of active NIF transform and path interpolators. The snapshot holds numeric local transforms, shared sampled tracks and skin-partition bind matrices. The renderer evaluates the hierarchy from the snapshot clock before culling and uploads the retained bone palette for weighted vertex deformation. Moving draws are excluded from the cached static shadow map.
 
+Actor references are rejected before their roots enter deferred exterior detail capture, because detached roots can lose their reference user data. Skin bone and skeleton-root links are non-owning. Motion capture accepts a skeleton root only when it is a geometry ancestor, resolves bone addresses through a bounded graph of owning child links, and transfers that graph to the capture's deferred owners before sampling yields. Partition conversion rejects bone addresses that were not prepared, including bones rebound during a pause. Invalid or unsupported skeletons are omitted without acquiring their weak pointers.
+
 ## Performance capture
 
 `PerformanceProfiler` is independent of engine types. An optional startup recorder collects fixed-size numeric records through a bounded multi-producer/single-consumer queue; no producer waits for the file writer or formats strings. Fast synchronous calls aggregate into thread-local counts, inclusive totals, and maxima. Slow calls and lifecycle boundaries retain individual spans. Capture context is restored per executing update slice. Timers must finish before coroutine suspension; stage labels can persist through suspension without being interpreted as CPU time.

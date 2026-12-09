@@ -12,6 +12,18 @@
 using test::Require;
 namespace
 {
+// Filter actors by reference type while preserving supported animated scenery.
+void CheckReferenceGeometryEligibility()
+{
+    Require(!ws::CanCaptureReferenceGeometry(RE::FormType::ActorCharacter),
+            "an actor root could enter deferred scenery capture before its user data is cleared");
+    for (const auto type : {RE::FormType::Reference, RE::FormType::Static, RE::FormType::MovableStatic,
+                            RE::FormType::Activator, RE::FormType::Door, RE::FormType::Furniture})
+    {
+        Require(ws::CanCaptureReferenceGeometry(type), "supported scenery was excluded with actors");
+    }
+}
+
 // Reject editor-only bases even when the world has loaded their geometry.
 void CheckEditorMarkers()
 {
@@ -390,6 +402,7 @@ void CheckGeometryTypes()
 int main()
 {
     return test::Run({
+        {"reference geometry eligibility", CheckReferenceGeometryEligibility},
         {"editor marker flags", CheckEditorMarkers},
         {"app culling and animated static roots", CheckExteriorDetailVisibility},
         {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},

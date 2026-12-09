@@ -165,6 +165,7 @@ add_library(Windowsill SHARED
   src/geometry/PaneCaptureCache.h
   src/geometry/PaneCaptureCache.cpp
   src/geometry/ObjectMotion.h
+  src/geometry/OwnedNodeGraph.h
   src/geometry/SurfacePolicy.h
   src/geometry/WaterMaterial.h
   src/plugin/GlassTuning.cpp
@@ -351,6 +352,9 @@ if(BUILD_TESTING)
   target_compile_definitions(WindowsillIncrementalCaptureTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_link_libraries(WindowsillIncrementalCaptureTests PRIVATE WindowsillProfiling bcrypt)
   add_test(NAME incremental_scene_capture COMMAND WindowsillIncrementalCaptureTests "${CMAKE_BINARY_DIR}")
+  add_executable(WindowsillSkinOwnershipTests tests/SkinOwnershipTests.cpp)
+  target_include_directories(WindowsillSkinOwnershipTests PRIVATE src)
+  add_test(NAME skin_capture_ownership COMMAND WindowsillSkinOwnershipTests)
   add_executable(WindowsillTaskPumpTests tests/TaskPumpTests.cpp)
   target_include_directories(WindowsillTaskPumpTests PRIVATE src)
   add_test(NAME independent_scene_scheduler COMMAND WindowsillTaskPumpTests)

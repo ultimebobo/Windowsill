@@ -1,5 +1,6 @@
 // Sample live NIF transform and path interpolators into numeric playback tracks.
 #include "geometry/MotionCapture.h"
+#include "geometry/OwnedNodeGraph.h"
 #include "environment/EnvironmentSampling.h"
 #include "scene/SceneTraversal.h"
 #include <RE/N/NiAVObjectPalette.h>
@@ -274,34 +275,62 @@ IncrementalTask MotionCapture::PrepareNode(RE::NiPointer<RE::NiAVObject> node, u
         co_await SampleTrack(found->second, FindSource(*node), node, origin ? AnimationTime() - *origin : 0);
     }
 }
-// Prime only the bone palettes used by supported partitions, yielding between bones and samples.
+// Resolve weak bone links through an owned hierarchy before any sampling can yield.
 IncrementalTask MotionCapture::Prepare(RE::BSGeometry& geometry)
 {
-    co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{&geometry});
     auto skin = geometry.GetGeometryRuntimeData().skinInstance;
     auto partitions = skin ? skin->skinPartition : nullptr;
-    if (!skin || !skin->skinData || !skin->bones || !partitions || partitions->numPartitions > 64 ||
-        partitions->numPartitions > partitions->partitions.size())
+    std::unordered_set<RE::NiAVObject*> bones;
+    if (skin && skin->skinData && skin->bones && partitions && partitions->numPartitions <= 64 &&
+        partitions->numPartitions <= partitions->partitions.size())
     {
-        co_return;
-    }
-    for (unsigned index = 0; index < partitions->numPartitions; ++index)
-    {
-        co_await IncrementalTask::Pause{};
-        const auto& partition = partitions->partitions[index];
-        if (!partition.bones || partition.numBones > maxSkinBones)
+        // rootParent is also weak. Accept it only when it is a live geometry ancestor.
+        RE::NiAVObject* root = &geometry;
+        unsigned depth = 0;
+        while (root && root != skin->rootParent && depth++ <= maxNodeDepth)
         {
-            continue;
+            root = root->parent;
         }
-        const std::vector<std::uint16_t> palette(partition.bones, partition.bones + partition.numBones);
-        for (auto bone : palette)
+        OwnedNodeGraph<RE::NiPointer<RE::NiAVObject>> hierarchy;
+        if (root && root == skin->rootParent && depth <= maxNodeDepth &&
+            hierarchy.Capture(RE::NiPointer<RE::NiAVObject>{root},
+                              [](RE::NiAVObject& object) -> std::span<const RE::NiPointer<RE::NiAVObject>>
+                              {
+                                  if (auto* node = object.AsNode())
+                                  {
+                                      auto& children = node->GetChildren();
+                                      return {children.begin(), children.capacity()};
+                                  }
+                                  return {};
+                              },
+                              maxMotionNodes))
         {
-            co_await IncrementalTask::Pause{};
-            if (bone < skin->skinData->GetBoneCount() && skin->bones[bone])
+            for (unsigned index = 0; index < partitions->numPartitions; ++index)
             {
-                co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{skin->bones[bone]});
+                const auto& partition = partitions->partitions[index];
+                if (!partition.bones || partition.numBones > maxSkinBones)
+                {
+                    continue;
+                }
+                for (unsigned indexInPalette = 0; indexInPalette < partition.numBones; ++indexInPalette)
+                {
+                    const auto bone = partition.bones[indexInPalette];
+                    if (bone < skin->skinData->GetBoneCount())
+                    {
+                        if (auto node = hierarchy.Resolve(skin->bones[bone]))
+                        {
+                            bones.insert(node.get());
+                        }
+                    }
+                }
             }
+            hierarchy.RetainIn(retainedOwners.Get());
         }
+    }
+    co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{&geometry});
+    for (auto* bone : bones)
+    {
+        co_await PrepareNode(RE::NiPointer<RE::NiAVObject>{bone});
     }
 }
 // Store a topologically ordered hierarchy and preserve supported billboard modes.
@@ -386,7 +415,9 @@ bool MotionCapture::CaptureSkin(RE::NiSkinInstance& skin, std::span<const std::u
     std::unordered_map<RE::NiAVObject*, unsigned> indices;
     for (auto index : palette)
     {
-        if (index >= data->GetBoneCount() || !skin.bones[index])
+        // A live skin can be rebound while Prepare is suspended. Never dereference a new weak link.
+        if (index >= data->GetBoneCount() || !skin.bones[index] ||
+            !retainedTracks.Get().contains(skin.bones[index]))
         {
             return false;
         }

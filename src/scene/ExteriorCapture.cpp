@@ -204,6 +204,11 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     for (const auto& ref : references)
     {
         co_await IncrementalTask::Pause{};
+        // Detached actor roots can lose their user data before the later detail traversal.
+        if (!CanCaptureReferenceGeometry(ref->GetFormType()))
+        {
+            continue;
+        }
         if (Distance2(ToVector(ref->GetPosition()), fresh->origin) >
             settings.captureRadius * settings.captureRadius)
         {

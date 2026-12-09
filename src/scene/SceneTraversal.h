@@ -113,7 +113,7 @@ void VisitGeometryAtDepth(RE::NiAVObject* object, RE::FormID owner, F&& visitor,
     }
     if (auto* ref = object->GetUserData())
     {
-        if (ref->Is(RE::FormType::ActorCharacter) || IsEditorMarker(ref->GetBaseObject()))
+        if (!CanCaptureReferenceGeometry(ref->GetFormType()) || IsEditorMarker(ref->GetBaseObject()))
         {
             return;
         }
@@ -170,7 +170,7 @@ IncrementalTask VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject> object,
     }
     if (auto* reference = object->GetUserData())
     {
-        if (reference->Is(RE::FormType::ActorCharacter) || IsEditorMarker(reference->GetBaseObject()))
+        if (!CanCaptureReferenceGeometry(reference->GetFormType()) || IsEditorMarker(reference->GetBaseObject()))
         {
             co_return;
         }
