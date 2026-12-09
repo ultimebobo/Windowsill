@@ -7,7 +7,7 @@
 #include "plugin/RuntimeCompatibility.h"
 #include "rendering/SceneRenderHook.h"
 
-SKSEPluginInfo(.Version = {1, 0, 2, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
+SKSEPluginInfo(.Version = {1, 0, 3, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
                // CommonLibSSE-NG selects engine layouts for each runtime. Declaring this Dependent
                // without the post-629 flag makes SKSE reject the DLL before SKSEPlugin_Load is called.
                .StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -106,7 +106,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
         spdlog::flush_on(spdlog::level::info);
     }
     const auto version = skse->RuntimeVersion();
-    spdlog::info("Windowsill 1.0.2; runtime {}", version.string());
+    spdlog::info("Windowsill 1.0.3; runtime {}", version.string());
     if (!ws::CanLoadRuntime(*skse))
     {
         spdlog::error("Windowsill requires a desktop Skyrim SE/AE game runtime; refusing to install hooks");
