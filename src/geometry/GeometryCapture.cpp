@@ -1,5 +1,9 @@
 // Retain supported exterior and glass geometry, materials, and controller data.
 #include "geometry/GeometryCapture.h"
+#include "geometry/VertexLayout.h"
+#include "geometry/TerrainLOD.h"
+#include "geometry/SceneryProbe.h"
+#include "geometry/TreeInstance.h"
 #include "geometry/PaneCaptureCache.h"
 #include "environment/EnvironmentSampling.h"
 #include "scene/SceneTraversal.h"
@@ -291,6 +295,39 @@ bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWater
     return true;
 }
 
+// Retain the engine's shared projected coating and its property-specific coverage controls.
+void CaptureProjectedMaterial(const RE::BSLightingShaderProperty& lighting, Draw& draw, bool wind,
+                              RetainedTextureCache* textures)
+{
+    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+    using MaterialFeature = RE::BSShaderMaterial::Feature;
+    const auto feature = static_cast<MaterialFeature>(draw.materialFeature);
+    auto coating = std::make_shared<ProjectedSurface>();
+    const auto& authored = lighting.projectedUVParams;
+    coating->parameters = ProjectedCoverage({authored.red, authored.green, authored.blue, authored.alpha});
+    const auto& color = lighting.projectedUVColor;
+    coating->color = {color.red, color.green, color.blue, color.alpha};
+    auto* graphics = RE::BSGraphics::State::GetSingleton();
+    if (graphics)
+    {
+        RE::NiSourceTexture* sources[]{
+            graphics->defaultTextureProjNoiseMap.get(), graphics->defaultTextureProjDiffuseMap.get(),
+            graphics->defaultTextureProjNormalMap.get(), graphics->defaultTextureProjNormalDetailMap.get()};
+        for (unsigned index = 0; index < coating->textures.size(); ++index)
+        {
+            coating->textures[index] = TextureView(sources[index], draw, textures);
+        }
+    }
+    coating->tiling = CaptureProjectedTiling(RE::INIPrefSettingCollection::GetSingleton(),
+                                            coating->textures[1] != nullptr,
+                                            IsSRGBTexture(coating->textures[1].Get()));
+    const bool hdObject =
+        lighting.flags.any(Flag::kHDLODObjects) || feature == MaterialFeature::kLODObjectsHD;
+    coating->flags = {wind || hdObject ? 1.f : 0.f, hdObject ? 1.f : 0.f, coating->textures[2] ? 1.f : 0.f,
+                      coating->textures[3] ? 1.f : 0.f};
+    draw.projectedSurface = std::move(coating);
+}
+
 // Select the typed material adapter and copy textures and render state.
 bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, SelectionStats* selection,
                      const RE::TESWaterForm* waterType = nullptr,
@@ -300,9 +337,35 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     profiling::Scope materialTiming(profiling::Phase::MaterialCapture);
     auto& data = geometry->GetGeometryRuntimeData();
     auto* property = data.shaderProperty.get();
-    if (!property || !property->material)
+    if (!property)
     {
         return {};
+    }
+    if (use == GeometryUse::Exterior && netimmerse_cast<RE::BSDistantTreeShaderProperty*>(property))
+    {
+        auto* atlas = property->GetBaseTexture();
+        if (!atlas)
+        {
+            atlas = netimmerse_cast<RE::NiSourceTexture*>(RE::BGSDistantTreeBlock::GetAtlasTexture().get());
+        }
+        draw.diffuse = TextureView(atlas, draw, textures);
+        if (!draw.diffuse)
+        {
+            return false;
+        }
+        draw.texture = atlas && !atlas->name.empty() ? Lowercase(atlas->name.c_str()) : "";
+        draw.diffuseSRGB = IsSRGBTexture(draw.diffuse.Get());
+        draw.shape = geometry->name.empty() ? "" : Lowercase(geometry->name.c_str());
+        draw.distant = true;
+        draw.surface = {.5f, 4, 1, 0};
+        draw.detail.w = 1;
+        draw.clampMode = 0;
+        draw.shaderFlags = property->flags.underlying();
+        return true;
+    }
+    if (!property->material)
+    {
+        return false;
     }
     if (property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
     {
@@ -340,45 +403,52 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     auto* effect = isEffect ? static_cast<RE::BSEffectShaderMaterial*>(property->material) : nullptr;
     auto* material = property->material;
     auto* diffuse = lightingMaterial ? lightingMaterial->diffuseTexture.get() : effect->sourceTexture.get();
-    // Use typed diffuse slots. GetTextures also enumerates normal/noise maps,
-    // which must never become a colored surface when a diffuse layer is absent.
-    if (!diffuse && lightingMaterial)
+    using MaterialFeature = RE::BSShaderMaterial::Feature;
+    const auto feature = material->GetFeature();
+    draw.materialFeature = static_cast<std::int32_t>(feature);
+    draw.shaderFlags = property->flags.underlying();
+    draw.diffuseRenderTarget = lightingMaterial ? lightingMaterial->diffuseRenderTargetSourceIndex : -1;
+    if (selection && draw.diffuseRenderTarget >= 0)
     {
-        const auto feature = lightingMaterial->GetFeature();
-        using MaterialFeature = RE::BSShaderMaterial::Feature;
-        if (feature == MaterialFeature::kMultiTexLand || feature == MaterialFeature::kMultiTexLandLODBlend)
+        ++selection->renderTargetMaterials;
+    }
+    const bool layeredLand =
+        feature == MaterialFeature::kMultiTexLand || feature == MaterialFeature::kMultiTexLandLODBlend;
+    if (lightingMaterial && layeredLand)
+    {
+        const auto& land = *static_cast<RE::BSLightingShaderMaterialLandscape*>(lightingMaterial);
+        draw.landscapeLayers = std::make_shared<LandscapeSurface>(CaptureLandscapeLayers(
+            land, [&](RE::NiSourceTexture* texture) { return TextureView(texture, draw, textures); }));
+        const auto first =
+            std::find_if(draw.landscapeLayers->diffuse.begin(), draw.landscapeLayers->diffuse.end(),
+                         [](const auto& texture) { return texture != nullptr; });
+        if (first != draw.landscapeLayers->diffuse.end())
         {
-            auto* land = static_cast<RE::BSLightingShaderMaterialLandscape*>(lightingMaterial);
-            for (const auto& texture : land->landscapeDiffuseTexture)
-            {
-                if (SourceTextureView(texture.get()))
-                {
-                    diffuse = texture.get();
-                    break;
-                }
-            }
-        }
-        else if (feature == MaterialFeature::kLODLandNoise)
-        {
-            diffuse = static_cast<RE::BSLightingShaderMaterialLODLandscape*>(lightingMaterial)
-                          ->parentDiffuseTexture.get();
+            draw.diffuse = *first;
         }
     }
-    if (!diffuse || !diffuse->rendererTexture || !diffuse->rendererTexture->resourceView)
+    else
     {
-        return {};
+        // The exterior shader samples the tile's own diffuse. Parent/noise/normal
+        // slots have different domains and must never substitute for a missing tile.
+        draw.diffuse = TextureView(diffuse, draw, textures);
     }
-    draw.diffuse = TextureView(diffuse, draw, textures);
     if (!draw.diffuse)
     {
+        if (selection)
+        {
+            ++selection->missingDiffuse;
+        }
         return {};
     }
     if (lightingMaterial)
     {
-        draw.normal = TextureView(lightingMaterial->normalTexture.get(), draw.normalLease, textures);
+        auto* normal = lightingMaterial->normalTexture.get();
+        draw.normal = layeredLand ? ComPtr<ID3D11ShaderResourceView>{}
+                                  : TextureView(normal, draw.normalLease, textures);
         if (draw.normal)
         {
-            draw.normalOwner = lightingMaterial->normalTexture;
+            draw.normalOwner = RE::NiPointer<RE::NiSourceTexture>{normal};
         }
         using MaterialFeature = RE::BSShaderMaterial::Feature;
         const auto feature = lightingMaterial->GetFeature();
@@ -409,8 +479,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
             TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(),
                         draw, textures, D3D11_SRV_DIMENSION_TEXTURECUBE);
     }
-    draw.uvTransform = {material->texCoordScale[0].x, material->texCoordScale[0].y,
-                        material->texCoordOffset[0].x, material->texCoordOffset[0].y};
+    draw.uvTransform = MaterialUVTransform(
+        *material, RE::BSShaderManager::State::GetSingleton().textureTransformCurrentBuffer);
     if (!std::isfinite(draw.uvTransform.x) || !std::isfinite(draw.uvTransform.y) ||
         !std::isfinite(draw.uvTransform.z) || !std::isfinite(draw.uvTransform.w))
     {
@@ -452,12 +522,15 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     }
     draw.texture = effect ? NormalizeAssetPath(effect->sourceTexturePath.c_str()) : TextureName(geometry);
     draw.shape = geometry->name.empty() ? "" : Lowercase(geometry->name.c_str());
-    using MaterialFeature = RE::BSShaderMaterial::Feature;
-    const auto feature = material->GetFeature();
     const bool landLOD = property->flags.any(Flag::kLODLandscape) || feature == MaterialFeature::kLODLand ||
                          feature == MaterialFeature::kLODLandNoise;
     draw.landscape = landLOD || feature == MaterialFeature::kMultiTexLand ||
                      feature == MaterialFeature::kMultiTexLandLODBlend;
+    if (landLOD)
+    {
+        const auto& range = RE::BSShaderManager::State::GetSingleton().loadedRange;
+        draw.terrainLODRange = CaptureTerrainLODRange({range.red, range.green, range.blue, range.alpha});
+    }
     draw.detail.x = property->flags.any(Flag::kModelSpaceNormals) || landLOD ? 1.f : 0.f;
     draw.detail.y = landLOD ? 1.f : 0.f;
     if (lightingMaterial && feature == MaterialFeature::kLODLandNoise)
@@ -473,9 +546,14 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     draw.distant = landLOD || objectLOD;
     draw.objectLODProxy = IsObjectLODProxy(objectLOD, draw.landscape, draw.texture);
     const bool wind = property->flags.any(Flag::kTreeAnim) || feature == MaterialFeature::kTreeAnim;
-    draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD) ? 1.f : 0.f;
-    draw.cullExteriorBackFaces = CullThinSurfaceBackFaces(lighting != nullptr, wind, draw.surface.x >= 0,
-                                                          property->flags.any(Flag::kTwoSided));
+    draw.detail.w = IgnoreVertexOpacity(lighting != nullptr, wind, objectLOD || draw.landscape) ? 1.f : 0.f;
+    if (lighting && property->flags.any(Flag::kProjectedUV) && feature != MaterialFeature::kHairTint &&
+        feature != MaterialFeature::kMultiIndexTriShapeSnow)
+    {
+        CaptureProjectedMaterial(*lighting, draw, wind, textures);
+    }
+    draw.cullExteriorBackFaces = CullSceneryBackFaces(lighting != nullptr, wind, draw.surface.x >= 0,
+                                                      property->flags.any(Flag::kTwoSided), draw.landscape);
     D3D11_SHADER_RESOURCE_VIEW_DESC textureView{};
     draw.diffuse->GetDesc(&textureView);
     draw.diffuseSRGB = textureView.Format == DXGI_FORMAT_BC1_UNORM_SRGB ||
@@ -484,40 +562,6 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
                        textureView.Format == DXGI_FORMAT_BC7_UNORM_SRGB ||
                        textureView.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
                        textureView.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    return true;
-}
-
-// Validate the vertex and index allocation against the captured mesh descriptor.
-bool CaptureVertexLayout(unsigned vertices, unsigned indices, const RE::BSGraphics::VertexDesc& descriptor,
-                         Draw& draw)
-{
-    using VertexAttribute = RE::BSGraphics::Vertex;
-    std::memcpy(&draw.descriptor, &descriptor, sizeof(descriptor));
-    draw.stride = static_cast<unsigned>((draw.descriptor & 15) * 4);
-    draw.uvOffset = descriptor.GetAttributeOffset(VertexAttribute::VA_TEXCOORD0);
-    draw.hasUV = descriptor.HasFlag(VertexAttribute::VF_UV);
-    draw.hasColor = descriptor.HasFlag(VertexAttribute::VF_COLORS);
-    draw.colorOffset = descriptor.GetAttributeOffset(VertexAttribute::VA_COLOR);
-    draw.hasVertexNormal = descriptor.HasFlag(VertexAttribute::VF_NORMAL);
-    draw.normalOffset = descriptor.GetAttributeOffset(VertexAttribute::VA_NORMAL);
-    draw.surface.w = draw.hasVertexNormal ? 1.0f : 0.0f;
-    // SSE's BSVertexDataSSE stores float3 positions even when the FO4 full-precision flag is absent.
-    draw.fullPrecision = true;
-    draw.count = indices;
-    if (!draw.count || draw.stride < 12 || draw.stride > 256 ||
-        (draw.hasUV && draw.uvOffset + 4 > draw.stride) ||
-        (draw.hasColor && draw.colorOffset + 4 > draw.stride) ||
-        (draw.hasVertexNormal && draw.normalOffset + 4 > draw.stride))
-    {
-        return {};
-    }
-    D3D11_BUFFER_DESC vertexBuffer{}, indexBuffer{};
-    draw.vertices->GetDesc(&vertexBuffer);
-    draw.indices->GetDesc(&indexBuffer);
-    if (draw.count > indexBuffer.ByteWidth / 2 || vertices > vertexBuffer.ByteWidth / draw.stride)
-    {
-        return {};
-    }
     return true;
 }
 
@@ -535,7 +579,7 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
         }
         auto ranges =
             VisibleSegments(std::span<const RE::SegmentData>(segments.segmentData, segments.numSegments),
-                            draw.count, segments.nonSegmented);
+                            draw.count, segments.nonSegmented, segments.unk170);
         if (!ranges)
         {
             return {};
@@ -543,6 +587,8 @@ bool CaptureIndexRanges(RE::BSGeometry* geometry, RE::BSTriShape* triangles, Dra
         if (selection)
         {
             ++selection->segmented;
+            selection->segmentCaches += !segments.unk170;
+            selection->dirtySegments += segments.unk170;
             unsigned visible = 0;
             for (const auto& range : *ranges)
             {
@@ -639,8 +685,9 @@ std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const st
     const auto& material = *static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
     const auto feature = material.GetFeature();
     append(feature);
-    append(material.texCoordScale[0]);
-    append(material.texCoordOffset[0]);
+    const auto uv = MaterialUVTransform(
+        material, RE::BSShaderManager::State::GetSingleton().textureTransformCurrentBuffer);
+    append(uv);
     append(material.textureClampMode);
     append(material.materialAlpha);
     append(data.alphaProperty ? data.alphaProperty->alphaFlags : 0);
@@ -688,6 +735,163 @@ std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const st
 }
 } // namespace
 
+// Freeze the engine's compact instance stream and expand tree billboards into ordinary rigid draws.
+std::vector<Draw> CaptureDistantTrees(RE::BSGeometry& geometry, SelectionStats* selection,
+                                      RetainedTextureCache* textures)
+{
+    std::vector<Draw> result;
+    if (selection)
+    {
+        ++selection->treeCaptureStages[0];
+    }
+    auto* property = geometry.GetGeometryRuntimeData().shaderProperty.get();
+    auto* buffers = geometry.GetGeometryRuntimeData().rendererData;
+    auto* triangles = geometry.AsTriShape();
+    if (!property || !netimmerse_cast<RE::BSDistantTreeShaderProperty*>(property) || !buffers || !triangles ||
+        !buffers->vertexBuffer || !buffers->indexBuffer)
+    {
+        return result;
+    }
+    const auto& instances =
+        static_cast<RE::BSMultiStreamInstanceTriShape&>(geometry).GetMultiStreamTrishapeRuntimeData();
+    if (selection)
+    {
+        ++selection->treeCaptureStages[1];
+    }
+    const auto& mesh = triangles->GetTrishapeRuntimeData();
+    Draw base;
+    base.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
+    base.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
+    const unsigned triangleCount = instances.meshTriCount ? instances.meshTriCount : mesh.triangleCount;
+    if (!CaptureVertexLayout(mesh.vertexCount, triangleCount * 3, buffers->vertexDesc, base))
+    {
+        return result;
+    }
+    if (selection)
+    {
+        ++selection->treeCaptureStages[2];
+    }
+    if (!CaptureMaterial(&geometry, base, GeometryUse::Exterior, selection, nullptr, nullptr, textures))
+    {
+        return result;
+    }
+    if (selection)
+    {
+        ++selection->treeCaptureStages[3];
+    }
+    base.ranges = {{0, base.count}};
+    base.geometryType = static_cast<unsigned>(geometry.GetType().get());
+    base.center = ToVector(geometry.worldBound.center);
+    base.radius = geometry.worldBound.radius;
+    const auto world = ToMatrix(geometry.world);
+    auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+    if (!renderer)
+    {
+        return result;
+    }
+    struct RendererLock
+    {
+        RE::BSGraphics::Renderer& renderer;
+        // Serialize readback with native immediate-context commands.
+        explicit RendererLock(RE::BSGraphics::Renderer& renderer) : renderer(renderer)
+        {
+            renderer.Lock();
+        }
+        // Release the engine lock after success or a failed resource allocation.
+        ~RendererLock()
+        {
+            renderer.Unlock();
+        }
+    } lock(*renderer);
+    auto* context = reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context);
+    if (!context)
+    {
+        return result;
+    }
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    D3D11_BUFFER_DESC prototypeDescriptor{};
+    base.vertices->GetDesc(&prototypeDescriptor);
+    prototypeDescriptor.BindFlags = prototypeDescriptor.MiscFlags = prototypeDescriptor.StructureByteStride =
+        0;
+    prototypeDescriptor.Usage = D3D11_USAGE_STAGING;
+    prototypeDescriptor.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> prototypeCopy;
+    if (FAILED(device->CreateBuffer(&prototypeDescriptor, nullptr, &prototypeCopy)))
+    {
+        return result;
+    }
+    context->CopyResource(prototypeCopy.Get(), base.vertices.Get());
+    D3D11_MAPPED_SUBRESOURCE prototypeData{};
+    if (FAILED(context->Map(prototypeCopy.Get(), 0, D3D11_MAP_READ, 0, &prototypeData)))
+    {
+        return result;
+    }
+    const auto prototype = MeasureTreePrototype(
+        {static_cast<const std::byte*>(prototypeData.pData), prototypeDescriptor.ByteWidth}, base.stride,
+        base.vertexCount);
+    context->Unmap(prototypeCopy.Get(), 0);
+    if (!prototype)
+    {
+        return result;
+    }
+    for (const auto* group : instances.instanceGroups)
+    {
+        if (!group || !group->vertexBuffer || !group->vertexBuffer->buffer || !group->instanceCount ||
+            group->instanceCount > 65536)
+        {
+            continue;
+        }
+        auto* source = reinterpret_cast<ID3D11Buffer*>(group->vertexBuffer->buffer);
+        D3D11_BUFFER_DESC descriptor{};
+        source->GetDesc(&descriptor);
+        if (group->instanceCount > descriptor.ByteWidth / (8 * sizeof(std::uint16_t)))
+        {
+            continue;
+        }
+        descriptor.BindFlags = descriptor.MiscFlags = descriptor.StructureByteStride = 0;
+        descriptor.Usage = D3D11_USAGE_STAGING;
+        descriptor.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Buffer> staging;
+        if (FAILED(device->CreateBuffer(&descriptor, nullptr, &staging)))
+        {
+            continue;
+        }
+        context->CopyResource(staging.Get(), source);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        {
+            continue;
+        }
+        const auto* packed = static_cast<const std::uint16_t*>(mapped.pData);
+        if (selection)
+        {
+            ++selection->treeCaptureStages[4];
+        }
+        for (unsigned index = 0; index < group->instanceCount; ++index)
+        {
+            if (const auto transform =
+                    TreeInstanceTransform(std::span<const std::uint16_t, 8>{packed + index * 8, 8}))
+            {
+                auto draw = base;
+                draw.world = world * *transform;
+                draw.center = Transform(draw.world, prototype->center);
+                const float scale =
+                    std::max(std::sqrt(Distance2(TransformDirection(draw.world, {1, 0, 0}), {})),
+                             std::sqrt(Distance2(TransformDirection(draw.world, {0, 0, 1}), {})));
+                draw.radius = prototype->radius * scale;
+                result.push_back(std::move(draw));
+                if (selection)
+                {
+                    ++selection->treeCaptureStages[5];
+                }
+            }
+        }
+        context->Unmap(staging.Get(), 0);
+    }
+    return result;
+}
+
 // Share the staged effect sampler with exterior capture without retaining any live target in a draw.
 IncrementalTask CaptureEffectAnimationIncrementally(std::vector<EffectCurve>& curves,
                                                     RE::NiPointer<RE::BSShaderProperty> property,
@@ -727,6 +931,11 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     // Dynamic and instanced formats require the game's animation/instancing pipeline.
     if (RequiresSeparateGeometryPipeline(geometry->GetType().get()))
     {
+        const auto type = static_cast<unsigned>(geometry->GetType().get());
+        if (selection && type < selection->unsupportedGeometry.size())
+        {
+            ++selection->unsupportedGeometry[type];
+        }
         return {};
     }
     auto descriptor = buffers->vertexDesc;
@@ -736,6 +945,7 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
         return {};
     }
     Draw draw;
+    draw.geometryType = static_cast<unsigned>(geometry->GetType().get());
     draw.vertices = reinterpret_cast<ID3D11Buffer*>(buffers->vertexBuffer);
     draw.indices = reinterpret_cast<ID3D11Buffer*>(buffers->indexBuffer);
     const auto& info = triangles->GetTrishapeRuntimeData();
@@ -748,7 +958,21 @@ std::optional<Draw> CaptureGeometry(RE::BSGeometry* geometry, RE::FormID owner, 
     draw.world = ToMatrix(geometry->world);
     draw.center = ToVector(geometry->worldBound.center);
     draw.radius = geometry->worldBound.radius;
+    ExpandTerrainLODBounds(draw.world, draw.terrainLODRange, draw.center, draw.radius);
     draw.owner = owner;
+    if (use == GeometryUse::Exterior && selection && selection->captureProbes && DiagnoseScenery(draw))
+    {
+        if (auto* renderer = RE::BSGraphics::Renderer::GetSingleton())
+        {
+            renderer->Lock();
+            auto* context = reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context);
+            if (context)
+            {
+                CaptureSceneryProbe(*context, draw, selection->probeBytes);
+            }
+            renderer->Unlock();
+        }
+    }
     if (!draw.water && !(motion && motion->CaptureRigid(*geometry, draw)))
     {
         CaptureBillboards(geometry, draw);

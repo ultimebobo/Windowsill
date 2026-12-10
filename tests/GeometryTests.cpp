@@ -5,6 +5,8 @@
 #include "geometry/HostGeometry.h"
 #include "geometry/GeometryRanges.h"
 #include "scene/SceneVisibility.h"
+#include "scene/ExteriorLODRoots.h"
+#include "geometry/TreeInstance.h"
 #include <iostream>
 #include <algorithm>
 #include <array>
@@ -22,6 +24,49 @@ void CheckReferenceGeometryEligibility()
     {
         Require(ws::CanCaptureReferenceGeometry(type), "supported scenery was excluded with actors");
     }
+}
+
+// Exercise the same root enumeration used by capture when distant objects and trees are independent.
+void CheckIndependentLODRoots()
+{
+    int terrain = 1, objects = 2, trees = 3;
+    const auto roots = ws::ExteriorLODRoots(std::array{&terrain, &objects, &trees});
+    Require(roots == std::vector<int*>{&terrain, &objects, &trees},
+            "separate distant mountain or tree roots were omitted");
+    Require(ws::ExteriorLODRoots(std::array{&terrain, &terrain, static_cast<int*>(nullptr)}) ==
+                std::vector<int*>{&terrain},
+            "aliased LOD roots were duplicated or missing roots were dereferenced");
+    int managerTerrain = 4, master = 5;
+    Require(ws::ExteriorLODRoots(std::array{&terrain, &managerTerrain, &objects, &trees, &master}).size() ==
+                5,
+            "a separate terrain-manager or master LOD branch was omitted");
+}
+
+// Match the native distant-tree shader's packed translation, rotation, scale and visibility.
+void CheckDistantTreeInstances()
+{
+    std::array<std::uint16_t, 8> packed;
+    const float values[]{128, -256, 64, 2, 0, 1, 1, 0};
+    for (unsigned index = 0; index < packed.size(); ++index)
+    {
+        packed[index] = DirectX::PackedVector::XMConvertFloatToHalf(values[index]);
+    }
+    const auto transform = ws::TreeInstanceTransform(packed);
+    Require(transform.has_value(), "valid distant-tree instance disappeared");
+    const auto position = ws::Transform(*transform, {3, 5, 7});
+    Require(ws::Distance2(position, {118, -250, 78}) < .001f,
+            "distant-tree transform differed from the exterior instance shader");
+    const ws::Vec3 vertices[]{{-4, 0, 0}, {4, 0, 12}};
+    const auto bounds = ws::MeasureTreePrototype(std::as_bytes(std::span(vertices)), sizeof(ws::Vec3), 2);
+    Require(bounds && ws::Distance2(bounds->center, {0, 0, 6}) < .001f && bounds->radius < 8,
+            "tree instances retained forest-wide culling bounds");
+    Require(!ws::MeasureTreePrototype(std::as_bytes(std::span(vertices)), sizeof(ws::Vec3), 3),
+            "truncated prototype vertices were accepted");
+    packed[6] = 0;
+    Require(!ws::TreeInstanceTransform(packed), "hidden tree impostor became visible");
+    packed[6] = 0x3c00;
+    packed[3] = 0x7c00;
+    Require(!ws::TreeInstanceTransform(packed), "non-finite tree scale reached a retained transform");
 }
 
 // Reject editor-only bases even when the world has loaded their geometry.
@@ -52,6 +97,10 @@ void CheckExteriorDetailVisibility()
             "animated root recovery hid birds or revealed hidden child geometry");
     Require(ws::ExteriorDetailVisibility(false, true) == Visibility::RespectCulling,
             "non-static detail bypassed app culling");
+    const auto tree = ws::ExteriorDetailVisibility(false, false, true);
+    Require(ws::VisitCulledBranch(tree, true, false) && ws::VisitCulledBranch(tree, false, true) &&
+                !ws::VisitCulledBranch(tree, false, false),
+            "loaded trees disappeared behind culled roots/bounds or revealed hidden leaves");
     Require(ws::VisitCulledBranch(Visibility::IncludeStructureBounds, false, true) &&
                 ws::VisitCulledBranch(Visibility::IncludeCulled, false, false),
             "structural bounds or the water-root recovery policy changed");
@@ -94,7 +143,7 @@ void CheckUnsupportedEffectFades()
             "heat-distortion exclusion changed");
 }
 
-// Check captured static roof materials and preserve the other scenery sidedness rules.
+// Check terrain and static roof materials while preserving authored two-sided surfaces.
 void CheckThinSurfaceSidedness()
 {
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
@@ -105,23 +154,29 @@ void CheckThinSurfaceSidedness()
     const bool roofAlphaTest = (alphaFlags & (1 << 9)) != 0;
     Require(!flags.any(Flag::kTreeAnim) && roofAlphaTest,
             "the captured roofs no longer exercise static cutout geometry");
-    Require(ws::CullThinSurfaceBackFaces(true, flags.any(Flag::kTreeAnim), roofAlphaTest,
-                                         flags.any(Flag::kTwoSided)),
+    Require(ws::CullSceneryBackFaces(true, flags.any(Flag::kTreeAnim), roofAlphaTest,
+                                     flags.any(Flag::kTwoSided)),
             "a static cutout roof still renders its opposing underside");
     for (const bool wind : {false, true})
     {
         for (const bool alphaTest : {false, true})
         {
-            Require(!ws::CullThinSurfaceBackFaces(true, wind, alphaTest, true),
+            Require(!ws::CullSceneryBackFaces(true, wind, alphaTest, true),
                     "an explicitly two-sided lighting material lost its back face");
-            Require(!ws::CullThinSurfaceBackFaces(false, wind, alphaTest, false),
+            Require(!ws::CullSceneryBackFaces(false, wind, alphaTest, false),
                     "an effect material inherited lighting-material culling");
         }
     }
-    Require(!ws::CullThinSurfaceBackFaces(true, false, false, false),
+    Require(!ws::CullSceneryBackFaces(true, false, false, false),
             "ordinary opaque scenery lost its two-sided replay");
-    Require(ws::CullThinSurfaceBackFaces(true, true, false, false),
+    Require(ws::CullSceneryBackFaces(true, true, false, false),
             "a wind material lost its original back-face culling");
+    Require(ws::CullSceneryBackFaces(true, false, false, false, true),
+            "opaque terrain retained the back faces that enclose detailed mountains");
+    Require(!ws::CullSceneryBackFaces(true, false, false, true, true),
+            "explicitly two-sided landscape lost its back face");
+    Require(!ws::CullSceneryBackFaces(false, false, false, false, true),
+            "landscape classification enabled lighting culling on an effect surface");
 }
 
 // Separate object LOD proxies from normal scenery.
@@ -169,6 +224,19 @@ void CheckVisibleRanges()
     segments[0].unkFlags = 1;
     const auto whole = ws::VisibleSegments(std::span<const RE::SegmentData>(segments), 18, true);
     Require(!(!whole || whole->size() != 1 || whole->front().count != 18), "whole geometry range changed");
+    // The engine's whole-mesh visibility fast path initializes the coalesced cache directly.
+    // Authored flags can remain inactive while this clean cache is the submitted draw.
+    const std::array<RE::SegmentData, 2> wholeCache{{{0, 0, 0, 6, 1}, {0, 0, 0, 0, 0}}};
+    const auto cached = ws::VisibleSegments(std::span<const RE::SegmentData>(wholeCache), 18, false, false);
+    Require(cached && cached->size() == 1 && cached->front().first == 0 && cached->front().count == 18,
+            "a valid whole-mesh visibility cache lost the distant mountain mesh");
+    const auto dirty = ws::VisibleSegments(std::span<const RE::SegmentData>(wholeCache), 18, false, true);
+    Require(dirty && dirty->empty(), "a dirty cache overrode newly authored hidden segments");
+    const std::array<RE::SegmentData, 3> coalesced{{{0, 2, 1, 4, 1}, {6, 2, 1, 2, 0}, {12, 2, 0, 2, 0}}};
+    const auto nativeRanges =
+        ws::VisibleSegments(std::span<const RE::SegmentData>(coalesced), 18, false, false);
+    Require(nativeRanges && nativeRanges->size() == 1 && nativeRanges->front().count == 12,
+            "clean coalesced caches duplicated merged ranges or exposed hidden segments");
 }
 
 // Select the correct index range for each mesh LOD.
@@ -404,9 +472,11 @@ int main()
     return test::Run({
         {"reference geometry eligibility", CheckReferenceGeometryEligibility},
         {"editor marker flags", CheckEditorMarkers},
+        {"independent terrain, object and tree LOD roots", CheckIndependentLODRoots},
+        {"packed distant-tree instance transforms", CheckDistantTreeInstances},
         {"app culling and animated static roots", CheckExteriorDetailVisibility},
         {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},
-        {"static cutout roof and authored material sidedness", CheckThinSurfaceSidedness},
+        {"terrain, static cutout roof and authored material sidedness", CheckThinSurfaceSidedness},
         {"CheckProxyClassification", CheckProxyClassification},
         {"CheckVisibleRanges", CheckVisibleRanges},
         {"CheckMeshLOD", CheckMeshLOD},

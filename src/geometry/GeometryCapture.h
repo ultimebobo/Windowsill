@@ -10,6 +10,16 @@ class MotionCapture;
 struct SelectionStats
 {
     unsigned segmented{}, hiddenTriangles{}, meshLOD{}, refraction{}, effects{}, effectFades{};
+    unsigned segmentCaches{}, dirtySegments{};
+    std::array<unsigned, 6> treeCaptureStages{};
+    unsigned missingDiffuse{}, renderTargetMaterials{};
+    unsigned probeBytes{};
+    bool captureProbes{};
+    std::array<unsigned, 5> lodRootDraws{};
+    std::array<unsigned, 5> lodRootChildren{};
+    std::array<unsigned, 5> lodRootGeometries{}, lodRootHiddenGeometry{};
+    std::array<bool, 5> lodRootPresent{}, lodRootCulled{};
+    std::array<unsigned, 16> unsupportedGeometry{};
 };
 enum class GeometryUse
 {
@@ -27,6 +37,9 @@ std::vector<Draw> CaptureSkinnedGeometry(RE::BSGeometry& geometry, RE::FormID ow
                                          SelectionStats* selection,
                                          const std::vector<EffectCurve>* animation = nullptr,
                                          RetainedTextureCache* textures = nullptr);
+// Expand supported native distant-tree instances into retained rigid draws using their shared atlas.
+std::vector<Draw> CaptureDistantTrees(RE::BSGeometry& geometry, SelectionStats* selection,
+                                      RetainedTextureCache* textures);
 // Sample private effect interpolators between slices and normalize phases to the snapshot clock.
 IncrementalTask CaptureEffectAnimationIncrementally(std::vector<EffectCurve>& curves,
                                                     RE::NiPointer<RE::BSShaderProperty> property,

@@ -13,6 +13,24 @@
 #include <DirectXPackedVector.h>
 #include <iostream>
 #include <stdexcept>
+#include "../tools/SceneryReplayRenderer.h"
+
+// Replay terrain capture and rendering in its dedicated WARP fixture.
+void CheckLandscapeRendering(ws::RenderDevice& gpu, const ws::Config& settings);
+// Check terrain LOD depth after applying the captured outdoor loaded-region displacement.
+void CheckTerrainLODOcclusion(ws::RenderDevice& gpu, const ws::Config& settings);
+// Keep the top of authored terrain visible through Skyrim's right-handed camera projection.
+void CheckTerrainFrontFaces(ws::RenderDevice& gpu, const ws::Config& settings);
+// Verify the input identities emitted by the automatic scenery diagnostic batches.
+void CheckSceneryDiagnostics(ws::RenderDevice& gpu);
+// Verify bounded GPU input archives and shared-resource deduplication.
+void CheckSceneryReplay(ws::RenderDevice& gpu);
+// Verify selection of the visible window and the independent repeating terrain detail sampler.
+void CheckSceneryReplayWindow(ws::RenderDevice& gpu);
+// Verify detail repetition through the production terrain shader.
+void CheckTerrainNoiseWrapping(ws::RenderDevice& gpu, const ws::Config& settings);
+// Verify captured snow coverage, independent texture mapping, and portal invariance.
+void CheckProjectedSurfaceRendering(ws::RenderDevice& gpu, const ws::Config& settings);
 
 namespace
 {
@@ -956,7 +974,7 @@ void CheckWindOpacity(RenderDevice& gpu, const Config& settings)
     gpu.context->ClearState();
 }
 
-// Render opposing fabric layers for animated and static cutout materials from both sides.
+// Render opposing fabric layers and terrain faces through the production rasterizer and depth path.
 void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
 {
     gpu.context->ClearState();
@@ -997,9 +1015,11 @@ void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
     RenderParams params;
     params.exteriorDepth = {15, 1, 1, 0};
     params.ambient = {1, 1, 1, 0};
-    params.view.m[1][1] = params.view.m[3][3] = 256;
-    // Use the production rasterizer and color/depth shaders with a reversed-Z perspective.
-    const auto render = [&](bool wind, bool cutout, bool twoSided, float cameraDirection, float shift)
+    params.view.m[1][1] = -256;
+    params.view.m[3][3] = 256;
+    // Preserve the native camera's right-handed basis while testing reversed-Z perspective.
+    const auto render = [&](bool wind, bool cutout, bool twoSided, float cameraDirection, float shift,
+                            bool landscape = false, bool distant = false)
     {
         const float clear[4]{};
         auto* color = gpu.sceneRTV.Get();
@@ -1008,7 +1028,10 @@ void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
         gpu.context->OMSetRenderTargets(1, &color, gpu.depthDSV.Get());
         draw.surface.x = cutout ? .5f : -1.f;
         draw.surface.y = 6;
-        draw.cullExteriorBackFaces = CullThinSurfaceBackFaces(true, wind, draw.surface.x >= 0, twoSided);
+        draw.landscape = landscape;
+        draw.distant = distant;
+        draw.cullExteriorBackFaces =
+            CullSceneryBackFaces(true, wind, draw.surface.x >= 0, twoSided, draw.landscape);
         gpu.context->RSSetState(gpu.SceneryRasterizer(draw));
         params.view.m[0][0] = 256 * cameraDirection;
         params.view.m[0][3] = shift;
@@ -1033,6 +1056,21 @@ void CheckThinSurfaceSidedness(RenderDevice& gpu, const Config& settings)
         const auto [twoSidedLeft, twoSidedRight] = render(wind, !wind, true, 1, 0);
         Require(twoSidedLeft.x > .4f && twoSidedRight.y > .4f,
                 "an authored two-sided wind or static cutout material was culled");
+    }
+    // The closer reverse-wound terrain layer reproduced the mountain's smooth enclosing sheet.
+    // Both loaded landscape and terrain LOD must keep the authored face as the camera moves.
+    for (const bool distant : {false, true})
+    {
+        for (const float shift : {-16.f, 0.f, 16.f})
+        {
+            const auto [frontLeft, frontRight] = render(false, false, false, 1, shift, true, distant);
+            const auto [backLeft, backRight] = render(false, false, false, -1, shift, true, distant);
+            Require(frontLeft.x > .4f && frontRight.x > .4f && backLeft.y > .4f && backRight.y > .4f,
+                    "terrain back faces covered the authored mountain surface");
+        }
+        const auto [twoSidedLeft, twoSidedRight] = render(false, false, true, 1, 0, true, distant);
+        Require(twoSidedLeft.x > .4f && twoSidedRight.y > .4f,
+                "explicitly two-sided landscape lost its authored back face");
     }
     gpu.context->ClearState();
 }
@@ -2040,7 +2078,7 @@ void CheckBatchedInteriorEntry(RenderDevice& gpu)
 }
 
 // Run the component checks on a software Direct3D device.
-int main()
+int main(int argc, char** argv)
 {
     try
     {
@@ -2054,15 +2092,31 @@ int main()
         ws::Config settings;
         ws::RenderDevice gpu;
         Require(gpu.Initialize(device.Get(), settings), "production GPU initialization failed");
+        if (argc > 1)
+        {
+            return ws::replay::Render(gpu, argc, argv);
+        }
         return test::Run({
             {"live sampling and material filtering", [&] { CheckLiveRenderResources(gpu, settings); }},
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
+            {"automatic scenery input diagnostics", [&] { CheckSceneryDiagnostics(gpu); }},
+            {"offline scenery GPU replay inputs", [&] { CheckSceneryReplay(gpu); }},
+            {"actual visible window diagnostic capture", [&] { CheckSceneryReplayWindow(gpu); }},
+            {"terrain detail wraps independently of diffuse tiles",
+             [&] { CheckTerrainNoiseWrapping(gpu, settings); }},
+            {"projected snow preferences through capture and production bindings",
+             [&] { CheckProjectedSurfaceRendering(gpu, settings); }},
+            {"layered terrain and active material UVs", [&] { CheckLandscapeRendering(gpu, settings); }},
+            {"coarse mountains preserve loaded terrain detail",
+             [&] { CheckTerrainLODOcclusion(gpu, settings); }},
+            {"terrain front faces through the native camera projection",
+             [&] { CheckTerrainFrontFaces(gpu, settings); }},
             {"exterior water ripples and depth", [&] { CheckWaterRendering(gpu, settings); }},
             {"stable exterior detail across LOD overlaps", [&] { CheckExteriorLODDepth(gpu, settings); }},
             {"exterior windows independent of room apertures",
              [&] { CheckExteriorWindowMaterials(gpu, settings); }},
             {"wind and LOD vertex opacity", [&] { CheckWindOpacity(gpu, settings); }},
-            {"opposing animated and static cutout faces", [&] { CheckThinSurfaceSidedness(gpu, settings); }},
+            {"terrain back faces and opposing cutout layers", [&] { CheckThinSurfaceSidedness(gpu, settings); }},
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},

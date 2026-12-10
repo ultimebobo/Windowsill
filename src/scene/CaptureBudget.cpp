@@ -141,10 +141,32 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     const auto waterFirst = Resource(draw.water ? draw.water->normals[0].Get() : nullptr);
     const auto waterSecond = Resource(draw.water ? draw.water->normals[1].Get() : nullptr);
     const auto waterThird = Resource(draw.water ? draw.water->normals[2].Get() : nullptr);
-    const std::array<ID3D11Resource*, 13> inputs{
+    std::array<ID3D11Resource*, 29> inputs{
         draw.vertices.Get(), draw.indices.Get(), diffuse.Get(),         environment.Get(), palette.Get(),
         noise.Get(),         normal.Get(),       environmentMask.Get(), glow.Get(),        materialMask.Get(),
         waterFirst.Get(),    waterSecond.Get(),  waterThird.Get()};
+    std::array<ComPtr<ID3D11Resource>, 12> landscapeResources;
+    std::array<ComPtr<ID3D11Resource>, 4> projectedResources;
+    if (draw.projectedSurface)
+    {
+        for (unsigned index = 0; index < projectedResources.size(); ++index)
+        {
+            projectedResources[index] = Resource(draw.projectedSurface->textures[index].Get());
+            inputs[index + 25] = projectedResources[index].Get();
+        }
+    }
+    if (draw.landscapeLayers)
+    {
+        for (unsigned index = 0; index < 6; ++index)
+        {
+            landscapeResources[index] = Resource(draw.landscapeLayers->diffuse[index].Get());
+            landscapeResources[index + 6] = Resource(draw.landscapeLayers->normal[index].Get());
+        }
+        for (unsigned index = 0; index < landscapeResources.size(); ++index)
+        {
+            inputs[index + 13] = landscapeResources[index].Get();
+        }
+    }
     std::uint64_t cost = draw.textureOwners.size() * sizeof(RE::NiPointer<RE::NiSourceTexture>) +
                          draw.textureLeases.capacity() * sizeof(TextureLease) +
                          draw.animation.size() * sizeof(EffectCurve) +
@@ -156,6 +178,14 @@ bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint6
     if (draw.water)
     {
         cost += sizeof(WaterSurface);
+    }
+    if (draw.landscapeLayers)
+    {
+        cost += sizeof(LandscapeSurface);
+    }
+    if (draw.projectedSurface)
+    {
+        cost += sizeof(ProjectedSurface);
     }
     if (draw.motion)
     {

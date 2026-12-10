@@ -59,6 +59,13 @@ cbuffer Params : register(b0)
     float4 WaterLighting;
     float4 WaterLayers[3];
     float4 StainedGlass;
+    float4 LandscapeLayers;
+    row_major float4x4 TerrainLODWorld;
+    float4 TerrainLODRange;
+    float4 ProjectedParameters;
+    float4 ProjectedColor;
+    float4 ProjectedTiling;
+    float4 ProjectedFlags;
 };
 
 cbuffer SkinPalette : register(b1)
@@ -86,17 +93,27 @@ Texture2D<float4> WaterNormal0 : register(t16);
 Texture2D<float4> WaterNormal1 : register(t17);
 Texture2D<float4> WaterNormal2 : register(t18);
 Texture2D<uint> StainedGlassMaterial : register(t19);
+Texture2D<float4> LandscapeDiffuse[6] : register(t20);
+Texture2D<float4> LandscapeNormal[6] : register(t26);
+Texture2D<float4> ProjectedNoise : register(t32);
+Texture2D<float4> ProjectedDiffuse : register(t33);
+Texture2D<float4> ProjectedNormal : register(t34);
+Texture2D<float4> ProjectedDetailNormal : register(t35);
 SamplerState SurfaceSampler : register(s0);
 SamplerState ScreenSampler : register(s1);
 SamplerState SkySampler : register(s2);
 SamplerState ApertureSampler : register(s3);
 SamplerComparisonState ShadowSampler : register(s4);
+SamplerState TerrainNoiseSampler : register(s5);
+SamplerState TerrainLayerSampler : register(s6);
 struct Input
 {
     float4 pos : POSITION;
     float2 uv : TEXCOORD0;
     float4 color : COLOR0;
     float4 normal : NORMAL0;
+    float4 landWeights1 : TEXCOORD2;
+    float4 landWeights2 : TEXCOORD3;
 };
 
 struct Varying
@@ -108,6 +125,8 @@ struct Varying
     float4 color : COLOR0;
     noperspective float gameDepth : TEXCOORD3;
     float facadeDistance : SV_ClipDistance;
+    float4 landWeights1 : TEXCOORD4;
+    float2 landWeights2 : TEXCOORD5;
 };
 
 // Convert authored sRGB colors to linear light.
@@ -237,10 +256,25 @@ float PaneVisibility(float4 position, float2 slope, float3 normal, float2 offset
     return coverage;
 }
 
+// Match the outdoor terrain shader before applying an interior window's portal transform.
+float3 TerrainLODPosition(float3 position)
+{
+    if (TerrainLODRange.z > 0 && TerrainLODRange.w > 0)
+    {
+        float3 outdoor = mul(TerrainLODWorld, float4(position, 1)).xyz;
+        if (all(abs(outdoor.xy - TerrainLODRange.xy) < TerrainLODRange.zw))
+        {
+            position.z -= 230 + outdoor.z / 1e9;
+        }
+    }
+    return position;
+}
+
 // Transform retained geometry and prepare its material interpolants.
 Varying SurfaceVertex(Input input, float3 position, float3 normal)
 {
     Varying o;
+    position = TerrainLODPosition(position);
     float4 world = mul(Model, float4(position, 1));
     o.pos = mul(ViewProjection, world);
     o.world = world.xyz;
@@ -254,6 +288,8 @@ Varying SurfaceVertex(Input input, float3 position, float3 normal)
     o.uv = (Viewport.w > 0 ? input.uv : float2(0.5, 0.5)) * UVTransform.xy + UVTransform.zw;
     o.color = Quality.y > 0 ? input.color : float4(1, 1, 1, 1);
     o.normal = Surface.w > 0 ? normalize(mul((float3x3)Model, normal)) : float3(0, 0, 0);
+    o.landWeights1 = input.landWeights1;
+    o.landWeights2 = input.landWeights2.xy;
     return o;
 }
 
@@ -278,6 +314,52 @@ Varying SkinnedVS(Input input, float4 weights : BLENDWEIGHT, uint4 indices : BLE
     return SurfaceVertex(input, position, normal);
 }
 
+// Read a terrain blend weight without treating vertex colors as layer weights.
+float LandscapeWeight(Varying input, uint index)
+{
+    if (((uint)LandscapeLayers.y & (1u << index)) == 0)
+    {
+        return 0;
+    }
+    return max(0, index < 4 ? input.landWeights1[index] : input.landWeights2[index - 4]);
+}
+
+// Blend all available authored terrain layers in their original slot order.
+float4 LandscapeAlbedo(Varying input)
+{
+    float3 color = 0;
+    float total = 0;
+    [unroll] for (uint index = 0; index < 6; ++index)
+    {
+        float weight = LandscapeWeight(input, index);
+        float3 sampled = LandscapeDiffuse[index].Sample(TerrainLayerSampler, input.uv).rgb;
+        if (((uint)LandscapeLayers.z & (1u << index)) != 0)
+        {
+            sampled = Encode(sampled);
+        }
+        color += weight * sampled;
+        total += weight;
+    }
+    float3 fallback = Diffuse.Sample(TerrainLayerSampler, input.uv).rgb;
+    fallback = Material.w > 0 ? Encode(fallback) : fallback;
+    return float4(total > 0.00001 ? color / max(total, 0.00001) : fallback, 1);
+}
+
+// Blend terrain normal directions with neutral normals for missing normal maps.
+float2 LandscapeNormalXY(Varying input)
+{
+    float2 normal = 0;
+    float total = 0;
+    [unroll] for (uint index = 0; index < 6; ++index)
+    {
+        float weight = LandscapeWeight(input, index);
+        float2 sampled = LandscapeNormal[index].Sample(TerrainLayerSampler, input.uv).rg * 2 - 1;
+        normal += ((uint)LandscapeLayers.w & (1u << index)) != 0 ? weight * sampled : 0;
+        total += weight;
+    }
+    return normal / max(total, 0.00001);
+}
+
 // Build the view-facing surface normal with optional normal mapping.
 float3 SurfaceNormal(Varying input, float strength)
 {
@@ -288,7 +370,7 @@ float3 SurfaceNormal(Varying input, float strength)
     {
         n = -n;
     }
-    if (Material.x > 0 && strength > 0)
+    if ((Material.x > 0 || LandscapeLayers.x > 0) && strength > 0)
     {
         if (Detail.x > 0)
         {
@@ -309,7 +391,8 @@ float3 SurfaceNormal(Varying input, float strength)
         float3 t = cross(dy, n) * ux.x + cross(n, dx) * uy.x;
         float3 b = cross(dy, n) * ux.y + cross(n, dx) * uy.y;
         float invLength = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-10));
-        float2 xy = NormalMap.Sample(SurfaceSampler, input.uv).rg * 2 - 1;
+        float2 xy = LandscapeLayers.x > 0 ? LandscapeNormalXY(input)
+                                          : NormalMap.Sample(SurfaceSampler, input.uv).rg * 2 - 1;
         float3 mapped = normalize((t * xy.x + b * xy.y) * invLength + n * sqrt(saturate(1 - dot(xy, xy))));
         n = normalize(lerp(n, mapped, strength));
     }
@@ -560,6 +643,78 @@ float4 EntryAt(float2 uv)
     return EntryPlanes.Load(int3(min(uint2(uv * float2(w, h)), uint2(w - 1, h - 1)), 0));
 }
 
+// Tile a projected material across all three exterior axes, independently of mesh UVs.
+float4 ProjectedSample(Texture2D<float4> textureMap, float3 position, float3 weights, float frequency)
+{
+    float3 coordinates = position * frequency;
+    return textureMap.Sample(TerrainLayerSampler, coordinates.yz) * weights.x +
+           textureMap.Sample(TerrainLayerSampler, coordinates.xz) * weights.y +
+           textureMap.Sample(TerrainLayerSampler, coordinates.xy) * weights.z;
+}
+
+// Combine the projected surface and detail normals before orienting a single projection plane.
+float3 ProjectedPlaneNormal(float2 coordinates)
+{
+    float3 normal = ProjectedNormal.Sample(TerrainLayerSampler, coordinates * ProjectedTiling.x).xyz * 2 - 1;
+    if (ProjectedFlags.w > 0)
+    {
+        float3 detail =
+            ProjectedDetailNormal.Sample(TerrainLayerSampler, coordinates * ProjectedTiling.y).xyz * 2 - 1;
+        normal = normalize(detail * float3(1, 1, normal.z) + float3(normal.xy, 0));
+    }
+    return normal;
+}
+
+// Blend the retained snow/coating material in outdoor coordinates before lighting the surface.
+void ApplyProjectedSurface(Varying input, inout float3 authored, inout float3 normal)
+{
+    if (ProjectedParameters.y <= 0)
+    {
+        return;
+    }
+    float3 outdoorPosition = mul(SkyBasis, float4(input.world, 1)).xyz;
+    float3 outdoorNormal = normalize(mul((float3x3)SkyBasis, normal));
+    float3 weights = pow(abs(outdoorNormal), 4);
+    weights /= max(dot(weights, 1), 1e-6);
+    float noise = ProjectedSample(ProjectedNoise, outdoorPosition, weights, ProjectedParameters.z).r;
+    float vertexAlpha = ProjectedFlags.x > 0 ? 1 : input.color.a;
+    float coverage = outdoorNormal.z * vertexAlpha - ProjectedParameters.w - ProjectedParameters.x * noise;
+    if (ProjectedFlags.y > 0)
+    {
+        coverage += (input.color.a - 0.5) * 2.5;
+    }
+    if (ProjectedTiling.z <= 0)
+    {
+        authored = coverage > 0 ? ProjectedColor.rgb : authored;
+        return;
+    }
+    float weight = smoothstep(0, 1, 5 * (0.1 + coverage));
+    float frequency = ProjectedParameters.z * ProjectedTiling.x;
+    float3 coating = ProjectedSample(ProjectedDiffuse, outdoorPosition, weights, frequency).rgb;
+    if (ProjectedTiling.w > 0)
+    {
+        coating = Encode(coating);
+    }
+    authored = lerp(authored, coating * ProjectedColor.rgb, weight);
+    if (ProjectedFlags.z > 0)
+    {
+        float3 coordinates = outdoorPosition * ProjectedParameters.z;
+        float3 planeX = ProjectedPlaneNormal(coordinates.yz);
+        float3 planeY = ProjectedPlaneNormal(coordinates.xz);
+        float3 planeZ = ProjectedPlaneNormal(coordinates.xy);
+        // Orient each sampled normal before blending; averaging tangent normals first loses their axes.
+        float3 perturbation = float3(0, planeX.xy) * weights.x + float3(planeY.x, 0, planeY.y) * weights.y +
+                              float3(planeZ.xy, 0) * weights.z;
+        perturbation -= outdoorNormal * dot(perturbation, outdoorNormal);
+        float normalZ = dot(float3(planeX.z, planeY.z, planeZ.z), weights);
+        float3 coatedNormal = normalize(outdoorNormal * max(normalZ, 0.01) + perturbation);
+        float3 blended = normalize(lerp(outdoorNormal, coatedNormal, weight));
+        // Model and TerrainLODWorld share local axes, so this maps back without a new portal constant.
+        float3 localNormal = mul(blended, (float3x3)TerrainLODWorld);
+        normal = normalize(mul((float3x3)Model, localNormal));
+    }
+}
+
 // Shade retained scenery, with room depth reserved for standalone draws.
 float4 ScenePS(Varying input) : SV_TARGET
 {
@@ -572,7 +727,7 @@ float4 ScenePS(Varying input) : SV_TARGET
             clip(max(host.x, max(host.y, host.z)) - 1);
         }
     }
-    float4 albedo = Diffuse.Sample(SurfaceSampler, input.uv);
+    float4 albedo = LandscapeLayers.x > 0 ? LandscapeAlbedo(input) : Diffuse.Sample(SurfaceSampler, input.uv);
     float opacity = albedo.a * Surface.z * VertexOpacity(input.color.a);
     AlphaTest(opacity);
     float alpha = saturate(opacity);
@@ -596,14 +751,15 @@ float4 ScenePS(Varying input) : SV_TARGET
         return float4(Linear(lerp(color, FogColor.rgb, fog) * Settings.x), alpha);
     }
     float3 n = SurfaceNormal(input, 1);
+    float3 authored = Material.w > 0 && LandscapeLayers.x <= 0 ? Encode(albedo.rgb) : albedo.rgb;
+    ApplyProjectedSurface(input, authored, n);
     float facing = saturate(dot(n, normalize(LightDirection.xyz)));
     float3 light =
         OutdoorAmbient(n) + Sunlight.rgb * ImageSpace.x * facing * SunVisibility(input.world, facing);
-    float3 authored = Material.w > 0 ? Encode(albedo.rgb) : albedo.rgb;
     if (Detail.z > 0)
     {
         float snow = smoothstep(0, 1, saturate((dot(authored, float3(0.55, 0.55, 0.55)) - 0.4) / 0.6)) * 0.8;
-        float noise = TerrainNoise.Sample(SurfaceSampler, input.uv * 3).r;
+        float noise = TerrainNoise.Sample(TerrainNoiseSampler, input.uv * 3).r;
         authored *= 0.37 + (noise + snow * (0.37 - noise)) / 1.2;
     }
     float3 color = authored * input.color.rgb * light;

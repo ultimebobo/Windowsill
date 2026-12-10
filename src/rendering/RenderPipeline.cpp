@@ -1,12 +1,19 @@
 // Schedule room-window aperture passes separately from retained exterior surface rendering.
 #include "rendering/RenderPipeline.h"
+#include "scene/SceneryDiagnostics.h"
 #include "config/SettingsStore.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/PipelineStateGuard.h"
 #include "rendering/WindowVisibility.h"
+#include "core/ProcessLifetime.h"
+#include "rendering/SceneryViewImage.h"
 
 namespace ws
 {
+// Keep large GPU-input diagnostics independent of the mapping writer's pending text snapshot.
+struct SceneryReplayWriter : AsyncFileWriter
+{
+};
 // Render the captured room and its mapped windows in isolated D3D state.
 void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
                             RE::NiCamera& camera, double animationTime)
@@ -14,6 +21,10 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     if (failed)
     {
         return;
+    }
+    if (replayWrite.valid() && replayWrite.wait_for(0s) == std::future_status::ready)
+    {
+        spdlog::info("Scenery replay write {}", replayWrite.get() ? "complete" : "failed");
     }
     const auto snapshot = live.Read();
     if (snapshot.current != appliedSettings)
@@ -105,9 +116,23 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
         return;
     }
     const auto baseline = state.params;
+    if (settings.diagnostics && !replayCaptured)
+    {
+        replayWindow.Poll(*gpu.context.Get());
+        state.measureReplayWindows = replayWindow.NeedsMeasurement();
+        if (replayWindow.Ready())
+        {
+            state.replay = std::make_shared<SceneryReplay>();
+        }
+    }
     for (const auto* visible : visibleWindows)
     {
         const auto& window = *visible;
+        state.recordReplayWindow = state.replay && replayWindow.Matches({window.pane.center, window.portal});
+        if (state.recordReplayWindow)
+        {
+            state.replayKey = {window.pane.center, window.portal};
+        }
         state.params = baseline;
         state.params.exteriorDepth.z = 1;
         state.portal = window.portal;
@@ -185,6 +210,35 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
         RenderWeather(state, *packet);
         CompositeGlass(state, scene);
     }
+    if (state.replay && state.replayWindow)
+    {
+        if (const auto directory = SKSE::log::log_directory())
+        {
+            const auto result = SaveSceneryView(*gpu.context.Get(), *scene.color,
+                                                *directory / "Windowsill-interior-view.dds");
+            spdlog::info("Interior diagnostic image: {:08X}; camera=({:.3f},{:.3f},{:.3f})",
+                         static_cast<unsigned>(result), camera.world.translate.x, camera.world.translate.y,
+                         camera.world.translate.z);
+            Mat4 exteriorFromRoom;
+            if (Inverse(state.replayKey.portal, exteriorFromRoom))
+            {
+                const auto eye =
+                    Transform(exteriorFromRoom,
+                              {camera.world.translate.x, camera.world.translate.y, camera.world.translate.z});
+                const auto forward = TransformDirection(
+                    exteriorFromRoom,
+                    {state.params.view.m[3][0], state.params.view.m[3][1], state.params.view.m[3][2]});
+                spdlog::info("Recorded visible pane center=({:.3f},{:.3f},{:.3f}); exterior "
+                             "eye=({:.3f},{:.3f},{:.3f}) forward=({:.6f},{:.6f},{:.6f})",
+                             state.replayKey.center.x, state.replayKey.center.y, state.replayKey.center.z,
+                             eye.x, eye.y, eye.z, forward.x, forward.y, forward.z);
+            }
+        }
+    }
+    else if (state.replay)
+    {
+        replayWindow.Reset();
+    }
     LogFrame(state, *packet, camera);
 }
 
@@ -194,6 +248,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, RE::NiC
                                   const GlassSettings& glass)
 {
     state.animationTime = animationTime;
+    state.logScenery = loggedCell != frame.cell;
     state.portal = frame.portal;
     state.bounds = {0, 0, LONG(gpu.width), LONG(gpu.height)};
     state.animationElapsed = animationTime - frame.exterior->animationTime;
@@ -337,6 +392,10 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
 // Draw the retained scenery through the mapped window using private depth.
 void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
 {
+    if (state.recordReplayWindow)
+    {
+        state.replay->Window(++state.replayWindow, gpu.sceneWidth, gpu.sceneHeight, state.bounds);
+    }
     state.params.exteriorDepth.y = 1;
     auto* target = gpu.sceneRTV.Get();
     gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
@@ -364,10 +423,18 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         if (bindings.PrepareDraw(draw, state.portal * visible.world, state.params, state.animationElapsed,
                                  DrawCoverage::Material, {palette.data(), boneCount}))
         {
+            if (state.recordReplayWindow)
+            {
+                state.replay->Capture(gpu, draw, state.params, state.replayWindow);
+            }
             bindings.DrawRanges(draw);
             ++state.outdoorDraws;
             state.distantDraws += draw.distant;
             state.decalDraws += draw.decal;
+            if (state.logScenery && DiagnoseScenery(draw))
+            {
+                state.diagnosedScenery.insert(&draw);
+            }
         }
     };
     const SphereFrustum frustum(state.exteriorClip);
@@ -598,7 +665,14 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
         if (bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed,
                                  DrawCoverage::Aperture))
         {
-            bindings.DrawRanges(*pane);
+            if (state.measureReplayWindows)
+            {
+                replayWindow.Measure(gpu, {pane->center, state.portal}, [&] { bindings.DrawRanges(*pane); });
+            }
+            else
+            {
+                bindings.DrawRanges(*pane);
+            }
             ++state.paneDraws;
         }
     }
@@ -606,9 +680,22 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
 // Record per-room draw counts and the camera position for diagnostics.
 void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const RE::NiCamera& camera)
 {
+    if (state.replay && state.replayWindow && state.outdoorDraws && !replayCaptured)
+    {
+        if (const auto directory = SKSE::log::log_directory())
+        {
+            const auto path = *directory / "Windowsill.scenery";
+            auto content = state.replay->Finish();
+            spdlog::info("Scenery replay queued: {} bytes, {} windows, {}", content.size(),
+                         state.replayWindow, path.string());
+            replayWrite = ProcessLifetime<SceneryReplayWriter>().Submit(path, std::move(content));
+            replayCaptured = true;
+        }
+    }
     if (loggedCell != frame.cell)
     {
         loggedCell = frame.cell;
+        LogSceneryDiagnostics("render", {state.diagnosedScenery.begin(), state.diagnosedScenery.end()});
         spdlog::info(
             "Composite {:08X}: {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
             "scenery clipped at exterior facade",

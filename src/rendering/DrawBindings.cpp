@@ -21,13 +21,16 @@ bool DrawBindings::Bind(const Draw& draw, DrawCoverage coverage)
              D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.hasVertexNormal ? draw.normalOffset : 0,
              D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.landOffset, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0, draw.landOffset ? draw.landOffset + 4 : 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"BLENDWEIGHT", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, draw.skinOffset,
              D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"BLENDINDICES", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, draw.skinOffset + 8,
              D3D11_INPUT_PER_VERTEX_DATA, 0}};
         auto* code = skinned ? gpu.skinnedCode.Get() : gpu.vertexCode.Get();
         ComPtr<ID3D11InputLayout> layout;
-        if (FAILED(gpu.device->CreateInputLayout(elements, skinned ? 6 : 4, code->GetBufferPointer(),
+        if (FAILED(gpu.device->CreateInputLayout(elements, skinned ? 8 : 6, code->GetBufferPointer(),
                                                  code->GetBufferSize(), &layout)))
         {
             return false;
@@ -81,6 +84,28 @@ bool DrawBindings::Bind(const Draw& draw, DrawCoverage coverage)
     gpu.context->PSSetShaderResources(13, 1, &palette);
     auto* noise = draw.terrainNoise.Get();
     gpu.context->PSSetShaderResources(14, 1, &noise);
+    auto* noiseSampler = gpu.samplers[3].Get();
+    gpu.context->PSSetSamplers(5, 1, &noiseSampler);
+    gpu.context->PSSetSamplers(6, 1, &noiseSampler);
+    ID3D11ShaderResourceView* terrainTextures[12]{};
+    if (draw.landscapeLayers && draw.landOffset)
+    {
+        for (unsigned index = 0; index < 6; ++index)
+        {
+            terrainTextures[index] = draw.landscapeLayers->diffuse[index].Get();
+            terrainTextures[index + 6] = draw.landscapeLayers->normal[index].Get();
+        }
+    }
+    gpu.context->PSSetShaderResources(20, 12, terrainTextures);
+    ID3D11ShaderResourceView* coatingTextures[4]{};
+    if (draw.projectedSurface)
+    {
+        for (unsigned index = 0; index < 4; ++index)
+        {
+            coatingTextures[index] = draw.projectedSurface->textures[index].Get();
+        }
+    }
+    gpu.context->PSSetShaderResources(32, 4, coatingTextures);
     if (draw.water)
     {
         const auto& normals = draw.water->normals;
@@ -246,6 +271,13 @@ bool DrawBindings::PrepareDraw(const Draw& draw, const Mat4& model, RenderParams
     params.effect = draw.effect;
     params.tint = draw.tint;
     params.detail = draw.detail;
+    params.landscapeLayers = draw.landscapeLayers && draw.landOffset ? draw.landscapeLayers->flags : Float4{};
+    params.terrainLODWorld = draw.world;
+    params.terrainLODRange = draw.landscape && draw.distant ? draw.terrainLODRange : Float4{};
+    params.projectedParameters = draw.projectedSurface ? draw.projectedSurface->parameters : Float4{};
+    params.projectedColor = draw.projectedSurface ? draw.projectedSurface->color : Float4{};
+    params.projectedTiling = draw.projectedSurface ? draw.projectedSurface->tiling : Float4{};
+    params.projectedFlags = draw.projectedSurface ? draw.projectedSurface->flags : Float4{};
     float apertureMode = 0;
     if (coverage == DrawCoverage::Aperture && draw.autoAperture)
     {

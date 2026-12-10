@@ -23,5 +23,6 @@ class Renderer final
     const SettingsStore& live;
     FrameSource& frames;
     std::unique_ptr<RenderPipeline> pipeline;
+    bool previousDiagnostics{}, exteriorViewCaptured{};
 };
 } // namespace ws

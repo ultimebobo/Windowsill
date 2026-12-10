@@ -1,3 +1,4 @@
+// Freeze the source renderer's visible triangle ranges, including whole-mesh visibility caches.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -12,14 +13,14 @@ struct IndexRange
 };
 // Freeze the visible ranges, not just the backing buffer. Hidden object-LOD
 // sections share that buffer with distant scenery and can cover detailed meshes.
-// Read the authored count/visibility fields: numTris/flags are the renderer's
-// coalesced cache and may not have been rebuilt when the game-thread task runs.
+// Use a clean renderer cache exactly as drawn, including whole-mesh fast paths.
+// Only dirty caches require reconstruction from authored segment visibility.
 template <class Segment>
 std::optional<std::vector<IndexRange>> VisibleSegments(std::span<const Segment> segments, unsigned indexCount,
-                                                       bool nonSegmented)
+                                                       bool nonSegmented, bool dirty = true)
 {
     std::vector<IndexRange> ranges;
-    if (nonSegmented)
+    if (dirty && nonSegmented)
     {
         if (!segments.empty() && segments.front().unkFlags && indexCount)
         {
@@ -29,11 +30,13 @@ std::optional<std::vector<IndexRange>> VisibleSegments(std::span<const Segment> 
     }
     for (const auto& segment : segments)
     {
-        if (!segment.unkFlags || !segment.unkTriCount)
+        const auto visible = dirty ? segment.unkFlags : segment.flags;
+        const auto triangles = dirty ? segment.unkTriCount : segment.numTris;
+        if (!visible || !triangles)
         {
             continue;
         }
-        const auto count = static_cast<std::uint64_t>(segment.unkTriCount) * 3;
+        const auto count = static_cast<std::uint64_t>(triangles) * 3;
         if (segment.index > indexCount || count > indexCount - segment.index)
         {
             return std::nullopt;
@@ -55,6 +58,7 @@ std::optional<std::vector<IndexRange>> VisibleSegments(std::span<const Segment> 
     }
     return ranges;
 }
+// Freeze the mesh's selected authored LOD levels without including hidden index ranges.
 inline std::optional<IndexRange> MeshLODRange(std::span<const std::uint32_t, 3> triangles, unsigned mode,
                                               unsigned indexCount)
 {

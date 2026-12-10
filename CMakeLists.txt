@@ -157,6 +157,10 @@ add_library(Windowsill SHARED
   src/geometry/EffectAnimation.h
   src/geometry/GeometryCapture.cpp
   src/geometry/GeometryCapture.h
+  src/geometry/LandscapeMaterial.h
+  src/geometry/ProjectedMaterial.h
+  src/geometry/VertexLayout.h
+  src/geometry/TerrainLOD.h
   src/geometry/GeometryPolicy.h
   src/geometry/GeometryRanges.h
   src/geometry/HostGeometry.h
@@ -207,6 +211,13 @@ add_library(Windowsill SHARED
   src/scene/SceneTraversal.h
   src/scene/SceneVisibility.h
   src/scene/SceneTypes.h
+  src/scene/SceneryDiagnostics.h
+  src/rendering/SceneryReplay.h
+  src/rendering/SceneryReplayWindow.h
+  src/rendering/SceneryViewImage.h
+  src/geometry/SceneryProbe.h
+  src/geometry/TreeInstance.h
+  src/scene/ExteriorLODRoots.h
   src/scene/TextureIdentity.cpp
   src/scene/TextureIdentity.h
   src/windows/FacadeMapping.h
@@ -328,7 +339,7 @@ if(BUILD_TESTING)
     target_link_libraries(WindowsillWeatherLayersTests PRIVATE CommonLibSSE::CommonLibSSE d3d11)
     add_test(NAME weather_layer_sampling COMMAND WindowsillWeatherLayersTests)
     add_executable(WindowsillComponentTests
-      tests/ComponentTests.cpp src/geometry/PaneCaptureCache.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
+      tests/ComponentTests.cpp tests/LandscapeRenderingTests.cpp src/geometry/PaneCaptureCache.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
     target_include_directories(WindowsillComponentTests PRIVATE src)
     target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)

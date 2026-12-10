@@ -38,10 +38,12 @@ inline constexpr bool IgnoreVertexOpacity(bool lighting, bool wind, bool objectL
     return lighting && (wind || objectLOD);
 }
 
-// Wind and cutout materials can author opposing faces on the same thin surface.
-inline constexpr bool CullThinSurfaceBackFaces(bool lighting, bool wind, bool alphaTest, bool twoSided) noexcept
+// Preserve authored terrain faces and opposing layers on wind or cutout surfaces.
+// Rendering the underside of coarse terrain can enclose and hide detailed mountain meshes.
+inline constexpr bool CullSceneryBackFaces(bool lighting, bool wind, bool alphaTest, bool twoSided,
+                                           bool landscape = false) noexcept
 {
-    return lighting && (wind || alphaTest) && !twoSided;
+    return lighting && (landscape || wind || alphaTest) && !twoSided;
 }
 
 // Both segmented shape types share the sub-index range layout.

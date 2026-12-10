@@ -61,7 +61,10 @@ void ShaderFixture::CreateShadersAndLayout()
         {"ExteriorClipPlane", offsetof(Params, exteriorClipPlane)},
         {"DepthJitter", offsetof(Params, depthJitter)},
         {"ApertureCenter", offsetof(Params, apertureCenter)},
-        {"ApertureRight", offsetof(Params, apertureRight)}};
+        {"ApertureRight", offsetof(Params, apertureRight)},
+        {"LandscapeLayers", offsetof(Params, landscapeLayers)},
+        {"TerrainLODWorld", offsetof(Params, terrainLODWorld)},
+        {"TerrainLODRange", offsetof(Params, terrainLODRange)}};
     for (auto [name, offset] : offsets)
     {
         D3D11_SHADER_VARIABLE_DESC d{};
@@ -87,9 +90,11 @@ void ShaderFixture::CreateShadersAndLayout()
         {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
     CheckD3D(
-        device->CreateInputLayout(elements, 4, vsCode->GetBufferPointer(), vsCode->GetBufferSize(), &layout));
+        device->CreateInputLayout(elements, 6, vsCode->GetBufferPointer(), vsCode->GetBufferSize(), &layout));
 }
 // Allocate a test quad and initialize its per-draw parameters.
 void ShaderFixture::CreateGeometryAndParameters()
@@ -194,6 +199,13 @@ void ShaderFixture::BindInitialPipeline()
     context->PSSetSamplers(0, 1, &rawSampler);
     context->PSSetSamplers(1, 1, &rawSampler);
     context->PSSetSamplers(2, 1, &rawSampler);
+    auto repeatingDescription = sd;
+    repeatingDescription.AddressU = repeatingDescription.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    ComPtr<ID3D11SamplerState> repeatingSampler;
+    CheckD3D(device->CreateSamplerState(&repeatingDescription, &repeatingSampler));
+    auto* repeating = repeatingSampler.Get();
+    context->PSSetSamplers(5, 1, &repeating);
+    context->PSSetSamplers(6, 1, &repeating);
     context->RSSetState(raster.Get());
     viewport = {0, 0, 64, 64, 0, 1};
     context->RSSetViewports(1, &viewport);

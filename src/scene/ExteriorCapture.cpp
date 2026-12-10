@@ -6,6 +6,7 @@
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/MotionCapture.h"
+#include "scene/ExteriorLODRoots.h"
 
 namespace ws
 {
@@ -68,6 +69,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     MotionCapture motion(fresh->animationTime, &retirement);
     unsigned skinGroup = 0;
     auto& selection = result.selection;
+    selection.captureProbes = settings.diagnostics;
     auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool structure,
                        bool staticDetail = false,
                        const RE::TESWaterForm* waterType = nullptr) -> IncrementalTask
@@ -82,6 +84,19 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
             co_return;
         }
         seen.emplace(geometry, RE::NiPointer<RE::BSGeometry>{geometry});
+        if (geometry->GetType().get() == RE::BSGeometry::Type::kMultiStreamInstanceTriShape)
+        {
+            auto trees = CaptureDistantTrees(*geometry, &selection, &textures);
+            for (auto& tree : trees)
+            {
+                co_await IncrementalTask::Pause{};
+                if (fresh->geometry.size() < settings.maxDraws * 4)
+                {
+                    fresh->geometry.push_back(std::move(tree));
+                }
+            }
+            co_return;
+        }
         auto property = geometry->GetGeometryRuntimeData().shaderProperty;
         if (!property || !property->material)
         {
@@ -135,8 +150,38 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     // clutter can exhaust either the candidate limit or the retention budget.
     const auto collectLOD = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { return collect(geometry, owner, true, false); };
-    co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{tes.lodLandRoot}, 0, collectLOD,
-                                        GeometryVisibility::RespectCulling);
+    const std::array<RE::NiPointer<RE::NiNode>, 5> rootOwners{
+        RE::NiPointer<RE::NiNode>{tes.lodLandRoot}, RE::BGSTerrainManager::GetLODLandRoot(),
+        RE::BGSTerrainManager::GetLODObjectRoot(), RE::BGSTerrainManager::GetTreeNode(),
+        RE::BGSTerrainManager::GetLODRoot()};
+    const std::array<RE::NiNode*, 5> sourceRoots{rootOwners[0].get(), rootOwners[1].get(),
+                                                 rootOwners[2].get(), rootOwners[3].get(),
+                                                 rootOwners[4].get()};
+    const auto lodRoots = ExteriorLODRoots(sourceRoots);
+    for (unsigned index = 0; index < sourceRoots.size(); ++index)
+    {
+        const auto* root = sourceRoots[index];
+        selection.lodRootPresent[index] = root != nullptr;
+        selection.lodRootCulled[index] = root && root->GetAppCulled();
+        selection.lodRootChildren[index] = root ? root->GetChildren().size() : 0;
+    }
+    for (auto* root : lodRoots)
+    {
+        const unsigned kind = static_cast<unsigned>(std::find(sourceRoots.begin(), sourceRoots.end(), root) -
+                                                    sourceRoots.begin());
+        co_await VisitGeometryIncrementally(
+            RE::NiPointer<RE::NiAVObject>{root}, 0,
+            [&](RE::BSGeometry* geometry, RE::FormID)
+            {
+                ++selection.lodRootGeometries[kind];
+                selection.lodRootHiddenGeometry[kind] += geometry->GetAppCulled();
+            },
+            GeometryVisibility::IncludeCulled);
+        const auto before = fresh->geometry.size();
+        co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{root}, 0, collectLOD,
+                                            GeometryVisibility::RespectCulling);
+        selection.lodRootDraws[kind] += static_cast<unsigned>(fresh->geometry.size() - before);
+    }
     const auto collectWater = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant,
                                   const RE::TESWaterForm* type) -> IncrementalTask
     {
@@ -197,6 +242,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
         RE::NiPointer<RE::NiAVObject> root;
         RE::FormID owner;
         bool staticDetail;
+        bool tree;
     };
     SetCaptureStage(result, profiling::CaptureStage::Structures);
     DeferredContainer<std::vector<ExteriorDetail>> retainedDetails(&retirement);
@@ -235,20 +281,21 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
         }
         else
         {
-            detailRefs.push_back({RE::NiPointer<RE::NiAVObject>{root}, owner, staticDetail});
+            detailRefs.push_back(
+                {RE::NiPointer<RE::NiAVObject>{root}, owner, staticDetail, base->Is(RE::FormType::Tree)});
         }
     }
     SetCaptureStage(result, profiling::CaptureStage::Details);
     const auto collectDetail = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { return collect(geometry, owner, false, false); };
-    for (const auto& [root, owner, staticDetail] : detailRefs)
+    for (const auto& [root, owner, staticDetail, tree] : detailRefs)
     {
         co_await IncrementalTask::Pause{};
         const bool recoverAnimatedRoot = staticDetail && root->GetAppCulled() && root->HasAnimation();
         co_await VisitGeometryIncrementally(
             root, owner, [&](RE::BSGeometry* geometry, RE::FormID id)
             { return collect(geometry, id, false, false, staticDetail); },
-            ExteriorDetailVisibility(staticDetail, recoverAnimatedRoot));
+            ExteriorDetailVisibility(staticDetail, recoverAnimatedRoot, tree));
     }
     SetCaptureStage(result, profiling::CaptureStage::Roots);
     // Add terrain and other unreferenced scene geometry without duplicating it.

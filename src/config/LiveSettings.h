@@ -105,7 +105,8 @@ inline constexpr std::array booleanSettings{
     LiveSetting<bool>{SettingsPage::Discovery, "LegacyTextureMask", &LiveSettings::legacyTextureMask,
                       {"Allow the legacy brightness-based mask for diagnostics with AutoApertures set to 0."}},
     LiveSetting<bool>{SettingsPage::Diagnostics, "Diagnostics", &LiveSettings::diagnostics,
-                      {"Write detailed capture, material, and window placement messages to Windowsill.log."}},
+                      {"Write detailed capture, material, and window placement messages to Windowsill.log.\n"
+                       "Enable while viewing an affected window to record that view for offline analysis."}},
     LiveSetting<bool>{SettingsPage::Diagnostics, "MappingDiagnostics", &LiveSettings::mappingDiagnostics,
                       {"Write window geometry and matching details to Windowsill-mapping-<cell>.json beside the log."}},
 };

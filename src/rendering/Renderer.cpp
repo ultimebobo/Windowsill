@@ -4,6 +4,7 @@
 #include "scene/Scene.h"
 #include "environment/EnvironmentSampling.h"
 #include "config/SettingsStore.h"
+#include "rendering/SceneryViewImage.h"
 
 namespace ws
 {
@@ -26,7 +27,14 @@ Renderer& Renderer::Get()
 void Renderer::Render()
 {
     // Read the live switch before accessing scene frames or graphics resources.
-    if (!live.Read().current->enabled)
+    const auto settings = live.Read().current;
+    if (settings->diagnostics && !previousDiagnostics)
+    {
+        pipeline->RequestSceneryReplay();
+        exteriorViewCaptured = false;
+    }
+    previousDiagnostics = settings->diagnostics;
+    if (!settings->enabled)
     {
         return;
     }
@@ -55,12 +63,13 @@ void Renderer::Render()
     {
         return;
     }
-    if (!packet || packet->panes.empty() || !packet->exterior)
+    const bool captureExterior = settings->diagnostics && !exteriorViewCaptured && cell->IsExteriorCell();
+    if ((!packet || packet->panes.empty() || !packet->exterior) && !captureExterior)
     {
         pipeline->ResetTransient();
         return;
     }
-    if (cell->GetFormID() != packet->cell)
+    if (packet && cell->GetFormID() != packet->cell)
     {
         return;
     }
@@ -88,6 +97,32 @@ void Renderer::Render()
                           resolution.dynamicResolutionHeightRatio,
                           graphics->projectionPosScaleX,
                           graphics->projectionPosScaleY};
+    if (captureExterior)
+    {
+        if (const auto directory = SKSE::log::log_directory())
+        {
+            ComPtr<ID3D11Device> device;
+            ComPtr<ID3D11DeviceContext> context;
+            gameColor->GetDevice(&device);
+            device->GetImmediateContext(&context);
+            const auto result =
+                SaveSceneryView(*context.Get(), *gameColor, *directory / "Windowsill-exterior-view.dds");
+            spdlog::info("Exterior diagnostic image: {:08X}; camera=({:.3f},{:.3f},{:.3f})",
+                         static_cast<unsigned>(result), camera->world.translate.x, camera->world.translate.y,
+                         camera->world.translate.z);
+            Mat4 view;
+            std::memcpy(view.m, camera->GetRuntimeData().worldToCam, sizeof(view.m));
+            spdlog::info("Exterior diagnostic forward=({:.6f},{:.6f},{:.6f})", view.m[3][0], view.m[3][1],
+                         view.m[3][2]);
+            exteriorViewCaptured = SUCCEEDED(result);
+        }
+        pipeline->ResetTransient();
+        return;
+    }
+    if (!packet)
+    {
+        return;
+    }
     pipeline->Render(scene, packet, *camera, AnimationTime());
 }
 } // namespace ws

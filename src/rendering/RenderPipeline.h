@@ -2,6 +2,9 @@
 #pragma once
 #include "rendering/DrawBindings.h"
 #include "rendering/ShadowPass.h"
+#include "rendering/SceneryReplay.h"
+#include "core/AsyncFileWriter.h"
+#include "rendering/SceneryReplayWindow.h"
 #include "windows/WindowMapping.h"
 
 namespace ws
@@ -31,6 +34,13 @@ class RenderPipeline final
         shadows.ResetPending();
         bindings.ClearApertures();
         windowMapping.Reset();
+        replayWindow.Reset();
+    }
+    // Arm an exact-view capture after the user enables diagnostics at the affected window.
+    void RequestSceneryReplay()
+    {
+        replayCaptured = false;
+        replayWindow.Reset();
     }
     // Render the retained scenery through the room's visible glass.
     void Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
@@ -50,6 +60,12 @@ class RenderPipeline final
         bool stableCamera{};
         unsigned outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{}, weatherParticles{};
         unsigned waterDraws{};
+        bool logScenery{};
+        std::unordered_set<const Draw*> diagnosedScenery;
+        std::shared_ptr<SceneryReplay> replay;
+        unsigned replayWindow{};
+        bool measureReplayWindows{}, recordReplayWindow{};
+        ReplayWindowKey replayKey{};
     };
     // Initialize camera and shader constants using this frame's glass settings.
     bool PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera, const SceneView& scene,
@@ -79,5 +95,8 @@ class RenderPipeline final
     WindowMapping windowMapping;
     bool failed{};
     RE::FormID loggedCell{};
+    bool replayCaptured{};
+    std::future<bool> replayWrite;
+    SceneryReplayWindow replayWindow;
 };
 } // namespace ws

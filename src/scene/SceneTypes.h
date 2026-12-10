@@ -8,6 +8,8 @@
 #include "geometry/Billboard.h"
 #include "geometry/ObjectMotion.h"
 #include "geometry/WaterMaterial.h"
+#include "geometry/LandscapeMaterial.h"
+#include "geometry/ProjectedMaterial.h"
 #include "rendering/RetainedTextureCache.h"
 
 namespace ws
@@ -27,6 +29,7 @@ struct Draw
     std::vector<TextureLease> textureLeases;
     TextureLease normalLease;
     ComPtr<ID3D11Buffer> vertices, indices;
+    ComPtr<ID3D11Buffer> probeVertices, probeIndices;
     ComPtr<ID3D11ShaderResourceView> diffuse, normal, environment, palette, terrainNoise;
     ComPtr<ID3D11ShaderResourceView> apertureEnvironmentMask, apertureGlow, apertureMaterialMask;
     std::vector<IndexRange> ranges;
@@ -43,11 +46,18 @@ struct Draw
     Float4 effect{}; // effect shader, palette color, palette alpha, color scale
     Float4 tint{1, 1, 1, 1};
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
+    Float4 terrainLODRange{}; // captured outdoor loaded-region center XY and half extents
     std::vector<EffectCurve> animation;
     double captureDelay{};
     std::vector<BillboardStep> billboards;
     std::shared_ptr<const ObjectMotion> motion;
     std::shared_ptr<const WaterSurface> water;
+    std::shared_ptr<const LandscapeSurface> landscapeLayers;
+    std::shared_ptr<const ProjectedSurface> projectedSurface;
+    unsigned landOffset{};
+    std::int32_t materialFeature{-1}, diffuseRenderTarget{-1};
+    std::uint64_t shaderFlags{};
+    unsigned geometryType{}, vertexCount{};
     unsigned skinOffset{}, skinGroup{};
     unsigned sourceBlend{6}, destinationBlend{7};
     std::string texture, shape, model;

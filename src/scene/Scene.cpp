@@ -1,5 +1,6 @@
 // Capture the exterior and publish interior frames from the game thread.
 #include "scene/Scene.h"
+#include "scene/SceneryDiagnostics.h"
 #include "config/SettingsStore.h"
 #include "scene/ExteriorCapture.h"
 #include "environment/EnvironmentSampling.h"
@@ -318,6 +319,15 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
     {
         LogTextureDiagnostics(*fresh);
     }
+    if (!snapshot || snapshot->worldspace != fresh->worldspace)
+    {
+        std::vector<const Draw*> draws;
+        for (const auto& draw : fresh->geometry)
+        {
+            draws.push_back(&draw);
+        }
+        LogSceneryDiagnostics("capture", std::move(draws));
+    }
     const auto candidates = fresh->candidateDraws;
     const auto& selection = captured.selection;
     if (!snapshot || snapshot->worldspace != fresh->worldspace || settings.diagnostics)
@@ -333,9 +343,39 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
         spdlog::info(
             "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
             selection.segmented, selection.meshLOD, selection.hiddenTriangles);
+        spdlog::info("Exterior segment visibility: {} clean renderer caches, {} dirty authored sets",
+                     selection.segmentCaches, selection.dirtySegments);
+        spdlog::info("Distant tree capture: {} candidates, {} source buffers, {} valid layouts, {} atlas "
+                     "materials, {} instance buffers, {} retained instances",
+                     selection.treeCaptureStages[0], selection.treeCaptureStages[1],
+                     selection.treeCaptureStages[2], selection.treeCaptureStages[3],
+                     selection.treeCaptureStages[4], selection.treeCaptureStages[5]);
+        spdlog::info("Exterior LOD roots: {} terrain draws, {} distant object draws, {} tree instances, {} "
+                     "master-root draws",
+                     selection.lodRootDraws[0] + selection.lodRootDraws[1], selection.lodRootDraws[2],
+                     selection.lodRootDraws[3], selection.lodRootDraws[4]);
+        for (unsigned root = 0; root < selection.lodRootPresent.size(); ++root)
+        {
+            spdlog::info(
+                "Exterior LOD root {}: present={} culled={} children={} geometry={} hiddenGeometry={}", root,
+                selection.lodRootPresent[root], selection.lodRootCulled[root],
+                selection.lodRootChildren[root], selection.lodRootGeometries[root],
+                selection.lodRootHiddenGeometry[root]);
+        }
         spdlog::info("Exterior effects: {} supported effect surfaces, {} heat-distortion surfaces and {} "
                      "unsupported effect-fade surfaces excluded from color capture",
                      selection.effects, selection.refraction, selection.effectFades);
+        spdlog::info("Scenery capture omissions: {} materials without retained diffuse, {} materials "
+                     "select an engine render target",
+                     selection.missingDiffuse, selection.renderTargetMaterials);
+        for (unsigned type = 0; type < selection.unsupportedGeometry.size(); ++type)
+        {
+            if (selection.unsupportedGeometry[type])
+            {
+                spdlog::info("Scenery unsupported geometry type {}: {}", type,
+                             selection.unsupportedGeometry[type]);
+            }
+        }
     }
 
     Status(fmt::format("exterior {:08X}: snapshot ready", cell.GetFormID()));

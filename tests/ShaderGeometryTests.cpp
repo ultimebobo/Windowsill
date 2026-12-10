@@ -470,6 +470,8 @@ void ShaderFixture::CheckRetainedLod()
     {
         unsigned index, unkTriCount;
         unsigned char unkFlags;
+        unsigned numTris{};
+        unsigned char flags{};
     };
     const std::array<Segment, 2> lodSegments{{{0, 1, 1}, {3, 1, 0}}};
     const unsigned short indices[]{0, 1, 2, 3, 4, 5};
@@ -480,7 +482,7 @@ void ShaderFixture::CheckRetainedLod()
     ComPtr<ID3D11Buffer> lodIndices;
     CheckD3D(device->CreateBuffer(&id, &ii, &lodIndices));
     context->IASetIndexBuffer(lodIndices.Get(), DXGI_FORMAT_R16_UINT, 0);
-    auto drawLOD = [&](bool selected)
+    auto drawLOD = [&](bool selected, bool wholeCache = false)
     {
         context->PSSetShaderResources(1, 1, &nullView);
         target = exterior.rtv.Get();
@@ -493,7 +495,10 @@ void ShaderFixture::CheckRetainedLod()
         context->PSSetShaderResources(0, 1, &lowDetail);
         if (selected)
         {
-            const auto ranges = VisibleSegments(std::span<const Segment>(lodSegments), 6, false);
+            const std::array<Segment, 2> cachedSegments{{{0, 0, 0, 2, 1}, {0, 0, 0, 0, 0}}};
+            const auto source =
+                wholeCache ? std::span<const Segment>(cachedSegments) : std::span<const Segment>(lodSegments);
+            const auto ranges = VisibleSegments(source, 6, false, !wholeCache);
             Require(bool(ranges), "Invalid LOD fixture");
             for (const auto& range : *ranges)
             {
@@ -515,6 +520,10 @@ void ShaderFixture::CheckRetainedLod()
     Require(ReadPixel(54, 48)[1] > 200, "Hidden low-detail wall still overwrote detailed scenery");
     Require(ReadPixel(10, 16)[0] > 100 && ReadPixel(10, 16)[1] < 100,
             "Visible distant LOD section disappeared");
+    DrawScene();
+    drawLOD(true, true);
+    Require(ReadPixel(54, 48)[1] < 100 && ReadPixel(10, 16)[0] > 100,
+            "native whole-mesh visibility cache lost a submitted distant surface");
 }
 
 // Check that distant surfaces retain depth separation and overlays.

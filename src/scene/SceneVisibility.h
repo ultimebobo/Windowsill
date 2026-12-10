@@ -56,9 +56,14 @@ inline constexpr bool VisitCulledBranch(GeometryVisibility visibility, bool root
     }
 }
 
-// Recover the roots of static detail with authored animation, such as path-driven birds.
-inline constexpr GeometryVisibility ExteriorDetailVisibility(bool staticDetail, bool animated)
+// Recover loaded tree bounds and animated static roots while preserving hidden child meshes.
+inline constexpr GeometryVisibility ExteriorDetailVisibility(bool staticDetail, bool animated,
+                                                             bool tree = false)
 {
+    if (tree)
+    {
+        return GeometryVisibility::IncludeStructureBounds;
+    }
     return staticDetail && animated ? GeometryVisibility::IncludeAnimatedRoot : GeometryVisibility::RespectCulling;
 }
 } // namespace ws
