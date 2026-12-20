@@ -1,13 +1,11 @@
 // Assemble the Windowsill mod ZIP with a Skyrim Data layout at the archive root.
 import fs from 'node:fs';
 import path from 'node:path';
-import {makeESP} from './lib/esp.mjs';
 import {makeZip} from './lib/zip.mjs';
 import {addFile, sha256, jsonBuffer} from './lib/package-files.mjs';
 import {projectRoot, modArchiveName, isMain} from './lib/project.mjs';
 
-// Keep the public helpers used by existing package consumers.
-export {makeESP} from './lib/esp.mjs';
+// Keep the public ZIP helpers used by package consumers.
 export {makeZip, crc32} from './lib/zip.mjs';
 
 // Include the distribution notices for Windowsill and the code linked into the DLL.
@@ -28,9 +26,9 @@ function addLicenses(entries, root, bundle, dependencies) {
   for (const [name, file] of licenses)
     addFile(entries, `Docs/Windowsill/licenses/${name}`, file);
 }
-// Package the generated ESP, runtime files, and licenses as one installable archive.
+// Package the SKSE runtime files and licenses as one installable archive.
 export function createModPackage({dll, bundle, dependencies, root = projectRoot, profilingBuildId}) {
-  const entries = new Map([ [ 'Windowsill.esp', makeESP() ] ]);
+  const entries = new Map();
   addFile(entries, 'SKSE/Plugins/Windowsill.dll', dll);
   for (const name of ['Windowsill.ini', 'Windowsill.apertures'])
     addFile(entries, `SKSE/Plugins/${name}`, path.join(root, 'config', name));

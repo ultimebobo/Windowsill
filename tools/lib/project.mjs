@@ -4,10 +4,8 @@ import {fileURLToPath} from 'node:url';
 
 export const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const version = '1.0.3';
-const [major, minor, patch] = version.split('.').map(Number);
 export const release = Object.freeze({
   version,
-  companionVersion : major * 10000 + minor * 100 + patch,
   commonLibVersion : '15.2.0'
 });
 export const sourceArchiveName = `Windowsill-${release.version}-source.zip`;

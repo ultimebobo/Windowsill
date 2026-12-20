@@ -104,6 +104,7 @@ test('profiling package enables timing only in its own INI and verifies the DLL 
   const profiled = createModPackage({...inputs, profilingBuildId : buildId});
   assert.notEqual(normal.filename, profiled.filename);
   const entries = unzip(fs.readFileSync(profiled.filename));
+  assert.ok([...entries.keys()].every(name => !/\.(esp|esm|esl)$/i.test(name)));
   assert.match(entries.get('SKSE/Plugins/Windowsill.ini').toString(), /PerformanceProfiling=1/);
   assert.deepEqual(fs.readFileSync(ini), original);
   const identity = JSON.parse(entries.get('Docs/Windowsill/profiling-build.json'));

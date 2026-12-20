@@ -20,7 +20,7 @@ It retains loaded exterior geometry before you enter a building, uses the linked
 - Light-space receiver-plane shadow filtering and source-flagged decal layering, avoiding camera-dependent shadow-bias dropouts and coplanar overlay depth conflicts.
 - Configurable capture budgets, material filters, and diagnostic views.
 
-Windowsill does not replace architecture or override cells, worldspaces, placed references, or navigation meshes. Its lightweight companion ESP contains only a metadata global. No Papyrus scripts or plugin save data are used.
+Windowsill renders through SKSE using the game's loaded architecture. Capture and rendering state live in memory, and user settings live in an INI.
 
 For component responsibilities, dependency contracts and the scene/render workflow, see [the architecture guide](ARCHITECTURE.md).
 
@@ -35,11 +35,11 @@ Windowsill delegates individual runtime versions, addresses, and engine layouts 
 ## Installation
 
 1. Drag the `Windowsill-<version>.zip` release into Mod Organizer 2's mod list.
-2. Enable the mod and `Windowsill.esp`. MO2 installs the DLL, settings, and aperture profiles under `SKSE/Plugins`.
+2. Enable Windowsill in MO2's mod list. The DLL, settings, and aperture profiles install under `SKSE/Plugins`.
 3. Launch Skyrim through SKSE.
 4. Start outdoors, approach a building's entrance, wait at least two seconds for capture, and enter normally.
 
-Starting directly indoors provides no exterior snapshot until you go outside and enter again. To uninstall, disable the mod and its ESP, then restart Skyrim.
+When you start indoors, go outside and re-enter to capture an exterior view. To uninstall, close Skyrim and disable Windowsill in MO2's mod list.
 
 ## Configuration
 

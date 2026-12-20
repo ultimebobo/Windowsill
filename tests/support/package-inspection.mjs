@@ -1,40 +1,9 @@
+// Inspect generated ZIP files and verify their entry boundaries and checksums.
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {crc32} from '../../tools/lib/zip.mjs';
 
-export function records(data, start = 0, end = data.length) {
-  const result = [];
-  for (let p = start; p < end;) {
-    assert.ok(p + 24 <= end, 'Truncated record header');
-    const type = data.toString('ascii', p, p + 4), size = data.readUInt32LE(p + 4);
-    if (type === 'GRUP') {
-      assert.ok(size >= 24 && p + size <= end);
-      result.push({type, body : data.subarray(p + 24, p + size)});
-      result.push(...records(data, p + 24, p + size));
-      p += size;
-    } else {
-      assert.ok(p + 24 + size <= end);
-      result.push({
-        type,
-        flags : data.readUInt32LE(p + 8),
-        id : data.readUInt32LE(p + 12),
-        body : data.subarray(p + 24, p + 24 + size)
-      });
-      p += 24 + size;
-    }
-  }
-  return result;
-}
-export function subs(body) {
-  const result = new Map();
-  for (let p = 0; p < body.length;) {
-    const type = body.toString('ascii', p, p + 4), size = body.readUInt16LE(p + 4);
-    assert.ok(p + 6 + size <= body.length);
-    result.set(type, body.subarray(p + 6, p + 6 + size));
-    p += 6 + size;
-  }
-  return result;
-}
+// Decode entries and check that the central directory matches the local file headers.
 export function unzip(data) {
   const entries = new Map();
   let p = 0;

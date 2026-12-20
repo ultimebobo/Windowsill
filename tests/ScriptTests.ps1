@@ -64,13 +64,13 @@ function Test-RuntimeValidation {
     Assert-Throws { Get-ValidatedSmokeRuntime $game $library ([version]'1.7.104.0') } 'targets.*but SkyrimSE.exe'
     Assert-Throws { Get-ValidatedSmokeRuntime $game $library ([version]'1.6.1170.0') } 'requires skse64_1_6_1170.dll'
 }
-# Verify release ZIP discovery and installation into the game's Data layout.
+# Verify current release discovery and replacing an installed legacy package.
 function Test-SmokePackage {
     param([string]$FixtureRoot)
     $staging = Join-Path $FixtureRoot 'archive-input'
     $plugins = Join-Path $staging 'SKSE/Plugins'
     New-Item -ItemType Directory -Path $plugins -Force | Out-Null
-    $runtimeFiles = @('Windowsill.esp', 'SKSE/Plugins/Windowsill.dll', 'SKSE/Plugins/Windowsill.ini', 'SKSE/Plugins/Windowsill.apertures')
+    $runtimeFiles = @('SKSE/Plugins/Windowsill.dll', 'SKSE/Plugins/Windowsill.ini', 'SKSE/Plugins/Windowsill.apertures')
     foreach ($name in $runtimeFiles) {
         Set-Content -LiteralPath (Join-Path $staging $name) -Value $name
     }
@@ -80,14 +80,22 @@ function Test-SmokePackage {
     $archive = Join-Path $dist 'Windowsill-1.2.3.zip'
     Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $archive
     Copy-Item -LiteralPath $archive -Destination (Join-Path $dist 'Windowsill-1.2.3-source.zip')
-    Copy-Item -LiteralPath $archive -Destination (Join-Path $dist 'Windowsill-1.2.3-experimental.zip')
+    Copy-Item -LiteralPath $archive -Destination (Join-Path $dist 'Windowsill-1.2.3-profiling.zip')
+    $legacyArchive = Join-Path $FixtureRoot 'Windowsill-legacy.zip'
+    Set-Content -LiteralPath (Join-Path $staging 'Windowsill.esp') -Value 'legacy ESP'
+    Set-Content -LiteralPath (Join-Path $plugins 'Windowsill.dll') -Value 'legacy DLL'
+    Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $legacyArchive
     $modArchive = Find-SmokeModArchive $dist
     Assert-Condition ($modArchive -eq $archive) 'Smoke test selected the wrong release archive'
     $addressLibrary = Join-Path $FixtureRoot 'address-library.bin'
     Set-Content -LiteralPath $addressLibrary -Value 'Address Library'
     $game = Join-Path $FixtureRoot 'archive-game'
-    Install-SmokePlugin $modArchive $game $addressLibrary
     $data = Join-Path $game 'Data'
+    Install-SmokePlugin $legacyArchive $game $addressLibrary
+    $companion = Join-Path $data 'Windowsill.esp'
+    Assert-Condition ((Get-Content -LiteralPath $companion) -eq 'legacy ESP') 'Legacy smoke installation lost its ESP'
+    Install-SmokePlugin $modArchive $game $addressLibrary
+    Assert-Condition (!(Test-Path -LiteralPath $companion)) 'Smoke upgrade left the legacy ESP in Data'
     foreach ($name in $runtimeFiles) {
         $installed = Get-Content -LiteralPath (Join-Path $data $name)
         Assert-Condition ($installed -eq $name) "Incorrect archive installation for $name"
@@ -102,15 +110,24 @@ function Test-SmokeProfile {
     $game = Join-Path $FixtureRoot 'target-game'
     $manager = Join-Path $FixtureRoot 'target-manager'
     $profile = Join-Path $manager 'profiles/Windowsill Test'
-    foreach ($directory in @($source, $game, $manager, $profile)) {
+    foreach ($directory in @($source, (Join-Path $game 'Data'), $manager, $profile)) {
         New-Item -ItemType Directory -Path $directory -Force | Out-Null
     }
     Set-Content -LiteralPath (Join-Path $source 'Skyrim_Default.ini') -Value '[General]'
-    Write-SmokeProfile $source $game $manager (Join-Path $projectRoot 'tools/templates')
+    $companion = Join-Path $game 'Data/Windowsill.esp'
+    Set-Content -LiteralPath $companion -Value 'legacy ESP'
+    $templateDirectory = Join-Path $projectRoot 'tools/templates'
+    Write-SmokeProfile $source $game $manager $templateDirectory
+    Assert-Condition ((Get-Content -LiteralPath (Join-Path $profile 'plugins.txt')) -eq '*Windowsill.esp') 'Legacy profile did not enable the installed ESP'
+    Remove-Item -LiteralPath $companion
+    Write-SmokeProfile $source $game $manager $templateDirectory
     $contents = Get-Content -LiteralPath (Join-Path $manager 'ModOrganizer.ini') -Raw
     Assert-Condition (!$contents.Contains('@GAME_PATH@') -and !$contents.Contains('@MANAGER_PATH@')) 'Unexpanded manager template'
     Assert-Condition ($contents.Contains($game.Replace('\', '/')) -and $contents.Contains('Python%20Proxy\tryInit=false')) 'Manager profile changed'
-    Assert-Condition ((Get-Content -LiteralPath (Join-Path $profile 'plugins.txt')) -eq '*Windowsill.esp') 'Test plugin selection changed'
+    Assert-Condition (@(Get-Content -LiteralPath (Join-Path $profile 'plugins.txt')).Count -eq 0) 'Smoke profile kept a stale plugin enabled'
+    $loadOrder = Get-Content -LiteralPath (Join-Path $profile 'loadorder.txt')
+    $expectedOrder = @('Skyrim.esm', 'Update.esm', 'Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm')
+    Assert-Condition (($loadOrder -join '|') -eq ($expectedOrder -join '|')) 'Smoke load order should contain only base game masters'
     Assert-Condition ((Get-Content -LiteralPath (Join-Path $profile 'SkyrimPrefs.ini') -Raw).Contains('bUseTAA=0')) 'Smoke display defaults changed'
 }
 

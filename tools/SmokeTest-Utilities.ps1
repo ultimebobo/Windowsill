@@ -73,12 +73,24 @@ function Find-SmokeModArchive {
     }
     return $archives[0].FullName
 }
-# Install the release ZIP and Address Library into the isolated game.
+# Install the release and remove a leftover companion ESP when upgrading the isolated game.
 function Install-SmokePlugin {
     param([string]$ModArchive, [string]$GameTarget, [string]$AddressLibrary)
     $data = Join-Path $GameTarget 'Data'
     Expand-Archive -LiteralPath $ModArchive -DestinationPath $data -Force
     Copy-Item -LiteralPath $AddressLibrary -Destination (Join-Path $data 'SKSE/Plugins') -Force
+    $companion = Join-Path $data 'Windowsill.esp'
+    if (Test-Path -LiteralPath $companion -PathType Leaf) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ModArchive).ProviderPath)
+        try {
+            if ($archive.Entries.FullName -notcontains 'Windowsill.esp') {
+                Remove-Item -LiteralPath $companion
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    }
 }
 # Copy MO2 into the isolated directory and enable portable mode.
 function Copy-SmokeModManager {
@@ -105,7 +117,13 @@ function Write-SmokeProfile {
         Set-Content -LiteralPath (Join-Path $profile $name) -Value $contents.TrimEnd() -Encoding $encoding
     }
     Copy-Item -LiteralPath (Join-Path $GameDirectory 'Skyrim_Default.ini') -Destination (Join-Path $profile 'Skyrim.ini') -Force
-    Set-Content -LiteralPath (Join-Path $profile 'plugins.txt') -Value '*Windowsill.esp' -Encoding ascii
-    Set-Content -LiteralPath (Join-Path $profile 'loadorder.txt') -Value @('Skyrim.esm', 'Update.esm', 'Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm', 'Windowsill.esp') -Encoding ascii
+    $plugins = @()
+    $loadOrder = @('Skyrim.esm', 'Update.esm', 'Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm')
+    if (Test-Path -LiteralPath (Join-Path $GameTarget 'Data/Windowsill.esp') -PathType Leaf) {
+        $plugins += '*Windowsill.esp'
+        $loadOrder += 'Windowsill.esp'
+    }
+    Set-Content -LiteralPath (Join-Path $profile 'plugins.txt') -Value $plugins -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $profile 'loadorder.txt') -Value $loadOrder -Encoding ascii
     Set-Content -LiteralPath (Join-Path $profile 'modlist.txt') -Value '# Isolated Windowsill test; no user mods' -Encoding ascii
 }

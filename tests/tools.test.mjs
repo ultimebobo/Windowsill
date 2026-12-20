@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {crc32, makeZip} from '../tools/lib/zip.mjs';
-import {makeESP} from '../tools/lib/esp.mjs';
 import {projectRoot, release} from '../tools/lib/project.mjs';
 import {sha256} from '../tools/lib/package-files.mjs';
 import {createModPackage} from '../tools/package.mjs';
@@ -17,7 +16,7 @@ import {summarizeBsa} from '../tools/list-bsa.mjs';
 import {inspectBsa} from '../tools/inspect-bsa.mjs';
 import {decodeRows, findProfile, readMask} from '../tools/aperture-editor/model.mjs';
 import {inspectWindowMapping} from '../tools/window-mapping-report.mjs';
-import {unzip, records} from './support/package-inspection.mjs';
+import {unzip} from './support/package-inspection.mjs';
 import {
   temporaryWorkspace,
   writeFixture,
@@ -69,8 +68,6 @@ test('ZIP output is deterministic, sorted, lossless and rejects unsafe names', (
   for (const name of ['../escape', '/absolute', 'bad\\path'])
     assert.throws(() => makeZip(new Map([ [ name, Buffer.alloc(0) ] ])), /Unsafe ZIP/);
 });
-test('companion ESP retains its three-record shape',
-     () => { assert.deepEqual(records(makeESP()).map(record => record.type), [ 'TES4', 'GRUP', 'GLOB' ]); });
 test('shipped Farmhouse and Riften masks match their authored labels', () => {
   const shipped = fs.readFileSync(path.join(projectRoot, 'config/Windowsill.apertures'), 'utf8');
   const labelDirectory = path.join(projectRoot, 'config/Windowsill-labels');
@@ -165,12 +162,14 @@ test('source packaging needs only maintained project files and preserves depende
     assert.equal(archive.sha256, sha256(sourceFiles.get(`third_party/dist/${archive.file}`)));
   assert.equal(manifest.rapidcsvHeaderSHA256, sha256(Buffer.from('header fixture')));
 });
-test('mod packaging needs only runtime files and notices and writes a single reproducible ZIP', () => {
+test('mod packaging writes a reproducible ZIP that excludes a leftover ESP', () => {
   const inputs = createModPackagingInputs(path.join(workspace, 'mod-package'));
+  writeFixture(inputs.root, 'Windowsill.esp', 'legacy ESP fixture');
   const result = createModPackage(inputs);
   assert.deepEqual(fs.readdirSync(path.join(inputs.root, 'dist')), [`Windowsill-${release.version}.zip`]);
   const data = fs.readFileSync(result.filename);
   const entries = unzip(data);
+  assert.ok(!entries.has('Windowsill.esp'));
   assert.equal(entries.get('SKSE/Plugins/Windowsill.dll').toString(), 'DLL fixture');
   assert.equal(entries.get('Docs/Windowsill/licenses/rapidcsv.txt').toString(), 'rapidcsv');
   createModPackage(inputs);
