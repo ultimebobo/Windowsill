@@ -56,6 +56,7 @@ class ShaderFixture final : public test::SoftwareDevice
     void CheckPerspectivePaneOcclusion();
     // Verify scene color and occlusion when depth uses a reduced viewport.
     void CheckSceneComposition();
+    void CheckStereoComposition();
     void CheckWindowBorderCoverage();
     void CheckProfileMasks();
     void CheckGlassReflections();

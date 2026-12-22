@@ -5,6 +5,7 @@
 #include "rendering/SceneryReplay.h"
 #include "core/AsyncFileWriter.h"
 #include "rendering/SceneryReplayWindow.h"
+#include "rendering/ProjectionPolicy.h"
 #include "windows/WindowMapping.h"
 
 namespace ws
@@ -17,7 +18,14 @@ struct SceneView
     ID3D11ShaderResourceView* depth;
     unsigned screenWidth, screenHeight;
     float widthRatio, heightRatio;
-    float jitterX, jitterY;
+};
+
+struct SceneCamera
+{
+    Mat4 view;
+    Vec3 position;
+    float nearPlane{}, farPlane{};
+    bool reconstructedJitter{};
 };
 
 class RenderPipeline final
@@ -43,21 +51,20 @@ class RenderPipeline final
         replayWindow.Reset();
     }
     // Render the retained scenery through the room's visible glass.
-    void Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet, RE::NiCamera& camera,
-                double animationTime);
+    void Render(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+                std::span<const SceneCamera> cameras, double animationTime);
 
   private:
     struct FrameState
     {
         RenderParams params{};
         D3D11_VIEWPORT viewport{};
-        unsigned colorWidth{}, colorHeight{};
+        SceneViewport color{};
         Mat4 exteriorClip{};
         Mat4 portal{};
         D3D11_RECT bounds{};
         std::vector<const Draw*> visiblePanes;
         double animationTime{}, animationElapsed{};
-        bool stableCamera{};
         unsigned outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{}, weatherParticles{};
         unsigned waterDraws{};
         bool logScenery{};
@@ -67,8 +74,13 @@ class RenderPipeline final
         bool measureReplayWindows{}, recordReplayWindow{};
         ReplayWindowKey replayKey{};
     };
+    // Render one view with private targets reused between eyes and one shared shadow update.
+    void RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+                    std::span<const MappedWindow* const> windows, const SceneCamera& camera, SceneViewport color,
+                    DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass,
+                    bool captureDiagnostics, std::optional<RenderParams>& shadowParams);
     // Initialize camera and shader constants using this frame's glass settings.
-    bool PrepareFrame(FrameState& state, const Frame& frame, RE::NiCamera& camera, const SceneView& scene,
+    bool PrepareFrame(FrameState& state, const Frame& frame, const SceneCamera& camera,
                       DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass);
     // Bind common state for subsequent passes.
     void BindPipeline(const FrameState& state);
@@ -85,7 +97,7 @@ class RenderPipeline final
     // Blend the exterior and original glass into the game's frame.
     void CompositeGlass(FrameState& state, const SceneView& scene);
     // Report per-room rendering statistics.
-    void LogFrame(const FrameState& state, const Frame& frame, const RE::NiCamera& camera);
+    void LogFrame(const FrameState& state, const Frame& frame, const SceneCamera& camera);
     Config settings;
     const SettingsStore& live;
     std::shared_ptr<const LiveSettings> appliedSettings;

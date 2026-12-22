@@ -1,5 +1,6 @@
 // Exercise aperture coverage, room occlusion, and glass shading through the production shaders.
 #include "ShaderFixture.h"
+#include "rendering/ProjectionPolicy.h"
 namespace shader_test
 {
 // Keep shallow foreground trim and neighboring panes opaque at every camera distance.
@@ -218,6 +219,55 @@ void ShaderFixture::CheckSceneComposition()
     UploadParameters();
     Require(occludedRed < .01f && visibleRed > 1.9f,
             "scene composite sampled outside the active depth rectangle or compressed highlights");
+}
+
+// Composite two packed eyes with opposing occluders and a shared eye-local exterior target.
+void ShaderFixture::CheckStereoComposition()
+{
+    const auto saved = params;
+    params.view = params.model = params.inverseView = Mat4::Identity();
+    params.material.z = 2;
+    params.reflection.w = 0;
+    params.quality = {3, 0, 1, 0};
+    params.exteriorDepth.w = 1;
+    params.depthJitter = {0, 0, 24, 48};
+    std::array<float, 64 * 64> depths;
+    std::array<std::uint32_t, 64 * 64> scenery;
+    for (unsigned y = 0; y < 64; ++y)
+    {
+        for (unsigned x = 0; x < 64; ++x)
+        {
+            depths[y * 64 + x] = y < 48 && (x < 12 || (x >= 36 && x < 48)) ? .5f : .25f;
+            scenery[y * 64 + x] = x < 32 ? 0xff0000ff : 0xff00ff00;
+        }
+    }
+    const auto stereoDepth = MakeTexture(DXGI_FORMAT_R32_FLOAT, 64, 64, depths.data(), 64 * sizeof(float));
+    auto eyeScenery = MakeTexture(DXGI_FORMAT_R8G8B8A8_UNORM, 64, 64, scenery.data(), 64 * sizeof(std::uint32_t));
+    std::swap(exterior, eyeScenery);
+    for (unsigned eye = 0; eye < 2; ++eye)
+    {
+        const auto color = SceneViewportForEye(48, 48, 2, eye);
+        const D3D11_VIEWPORT viewport{float(color.x), 0, float(color.width), float(color.height), 0, 1};
+        context->RSSetViewports(1, &viewport);
+        params.viewport.x = 1.f / color.width;
+        params.viewport.y = 1.f / color.height;
+        params.sceneOriginX = float(color.x);
+        UploadParameters();
+        Composite(glass.srv.Get(), stereoDepth.srv.Get(), eye != 0);
+    }
+    const auto leftVisible = ReadPixel(6), leftOccluded = ReadPixel(18);
+    const auto rightOccluded = ReadPixel(30), rightVisible = ReadPixel(42);
+    const auto unused = ReadPixel(52);
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    context->RSSetViewports(1, &viewport);
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, eyeScenery);
+    params = saved;
+    UploadParameters();
+    Require(leftVisible[0] > 220 && rightVisible[1] > 220,
+            "an eye sampled the wrong exterior location or failed to composite");
+    Require(leftOccluded[2] > 250 && rightOccluded[2] > 250 && unused[2] > 250,
+            "the composite crossed an eye's depth region or the active viewport");
 }
 
 // Verify fractional border coverage without carving holes into the private scenery.

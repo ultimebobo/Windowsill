@@ -8,6 +8,57 @@
 
 namespace ws
 {
+namespace
+{
+// Reproduce the desktop world projection with the render pass's current jitter.
+SceneCamera DesktopCamera(RE::NiCamera& camera, const RE::BSGraphics::State& graphics)
+{
+    SceneCamera result;
+    std::memcpy(result.view.m, camera.GetRuntimeData().worldToCam, sizeof(result.view.m));
+    const auto& frustum = camera.GetRuntimeData2().viewFrustum;
+    Mat4 stableView{};
+    result.reconstructedJitter =
+        !frustum.bOrtho && StablePresentationProjection(result.view, frustum.fLeft, frustum.fRight,
+                                                        frustum.fBottom, frustum.fTop, stableView);
+    if (result.reconstructedJitter)
+    {
+        result.view = ShiftProjection(stableView, SafeFloat(graphics.projectionPosScaleX, 0, -0.01f, 0.01f),
+                                     SafeFloat(graphics.projectionPosScaleY, 0, -0.01f, 0.01f));
+    }
+    result.position = {camera.world.translate.x, camera.world.translate.y, camera.world.translate.z};
+    result.nearPlane = camera.GetNearPlane();
+    result.farPlane = frustum.fFar;
+    return result;
+}
+
+// Read the two jittered projections used to render the world color and depth.
+bool ReadStereoCameras(std::array<SceneCamera, 2>& cameras)
+{
+    auto* shadows = RE::BSGraphics::RendererShadowState::GetSingleton();
+    if (!shadows)
+    {
+        return false;
+    }
+    auto& state = shadows->GetVRRuntimeData();
+    for (unsigned eye = 0; eye < cameras.size(); ++eye)
+    {
+        const auto position = state.posAdjust.getEye(eye);
+        auto& camera = cameras[eye];
+        camera.position = {position.x, position.y, position.z};
+        const auto view = state.cameraData.getEye(eye);
+        camera.view = AbsoluteEyeProjection(view.viewProjMat.m, camera.position);
+        camera.nearPlane = state.viewNear;
+        camera.farPlane = state.viewFar;
+        Mat4 inverse;
+        if (!Inverse(camera.view, inverse))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 // Bind the engine-facing renderer to its configuration and captured frames.
 Renderer::Renderer(const Config& settings, const SettingsStore& live, FrameSource& frames)
     : live(live), frames(frames), pipeline(std::make_unique<RenderPipeline>(settings, live))
@@ -73,10 +124,9 @@ void Renderer::Render()
     {
         return;
     }
-    auto* camera = RE::Main::WorldRootCamera();
     auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
     const auto* graphics = RE::BSGraphics::State::GetSingleton();
-    if (!camera || !renderer || !graphics)
+    if (!renderer || !graphics)
     {
         return;
     }
@@ -94,9 +144,25 @@ void Renderer::Render()
                           graphics->screenWidth,
                           graphics->screenHeight,
                           resolution.dynamicResolutionWidthRatio,
-                          resolution.dynamicResolutionHeightRatio,
-                          graphics->projectionPosScaleX,
-                          graphics->projectionPosScaleY};
+                          resolution.dynamicResolutionHeightRatio};
+    std::array<SceneCamera, 2> cameras;
+    const bool stereo = REL::Module::IsVR();
+    if (stereo)
+    {
+        if (!ReadStereoCameras(cameras))
+        {
+            return;
+        }
+    }
+    else
+    {
+        auto* camera = RE::Main::WorldRootCamera();
+        if (!camera)
+        {
+            return;
+        }
+        cameras.front() = DesktopCamera(*camera, *graphics);
+    }
     if (captureExterior)
     {
         if (const auto directory = SKSE::log::log_directory())
@@ -107,13 +173,11 @@ void Renderer::Render()
             device->GetImmediateContext(&context);
             const auto result =
                 SaveSceneryView(*context.Get(), *gameColor, *directory / "Windowsill-exterior-view.dds");
+            const auto& camera = cameras.front();
             spdlog::info("Exterior diagnostic image: {:08X}; camera=({:.3f},{:.3f},{:.3f})",
-                         static_cast<unsigned>(result), camera->world.translate.x, camera->world.translate.y,
-                         camera->world.translate.z);
-            Mat4 view;
-            std::memcpy(view.m, camera->GetRuntimeData().worldToCam, sizeof(view.m));
-            spdlog::info("Exterior diagnostic forward=({:.6f},{:.6f},{:.6f})", view.m[3][0], view.m[3][1],
-                         view.m[3][2]);
+                         static_cast<unsigned>(result), camera.position.x, camera.position.y, camera.position.z);
+            spdlog::info("Exterior diagnostic forward=({:.6f},{:.6f},{:.6f})", camera.view.m[3][0],
+                         camera.view.m[3][1], camera.view.m[3][2]);
             exteriorViewCaptured = SUCCEEDED(result);
         }
         pipeline->ResetTransient();
@@ -123,6 +187,6 @@ void Renderer::Render()
     {
         return;
     }
-    pipeline->Render(scene, packet, *camera, AnimationTime());
+    pipeline->Render(scene, packet, std::span(cameras).first(stereo ? 2 : 1), AnimationTime());
 }
 } // namespace ws

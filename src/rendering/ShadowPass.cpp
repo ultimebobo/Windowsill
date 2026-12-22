@@ -93,7 +93,7 @@ bool ShadowPass::Render(const std::shared_ptr<const Frame>& packet, RenderDevice
     params.shadow.y = 1.f / shadowResolution;
     params.shadow.z = 0.00004f;
     params.previousShadowView = previousShadowView;
-    params.shadowTransition.x =
+    params.shadowBlend =
         shadowHasPrevious ? ShadowBlend(std::chrono::duration<float>(shadowNow - shadowPublished).count(),
                                         shadowBlendSeconds)
                           : 1.f;

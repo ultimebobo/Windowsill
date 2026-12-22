@@ -72,8 +72,9 @@ bool InstallSceneRenderHook()
     {
         return true;
     }
-    const auto draw = REL::RelocationID(35560, 36559).address();
-    const auto postProcess = REL::RelocationID(100430, 107148).address();
+    // The VR Address Library maps the same IDs as SE to the corresponding VR functions.
+    const auto draw = REL::RelocationID(35560, 36559, 35560).address();
+    const auto postProcess = REL::RelocationID(100430, 107148, 100430).address();
     const auto call = FindPostProcessCall(draw, postProcess);
     if (!call)
     {

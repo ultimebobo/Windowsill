@@ -41,7 +41,9 @@ cbuffer Params : register(b0)
     float4 Tint;
     float4 Detail;
     row_major float4x4 PreviousShadowView;
-    float4 ShadowTransition;
+    float ShadowBlend;
+    float SceneOriginX;
+    float2 ReservedSceneConstants;
     float4 ExteriorDepthParams;
     float4 ExteriorClipPlane;
     float4 DepthJitter;
@@ -189,7 +191,7 @@ uint2 ActiveDepthSize()
     uint width;
     uint height;
     GameDepth.GetDimensions(width, height);
-    uint2 size = uint2(width, height);
+    uint2 size = uint2(width - uint(SceneOriginX), height);
     if (all(DepthJitter.zw > 0))
     {
         size = min(size, uint2(DepthJitter.zw));
@@ -197,12 +199,19 @@ uint2 ActiveDepthSize()
     return size;
 }
 
+// Read a texel from the packed depth texture using eye-local sample coordinates.
+float ReadEyeDepth(int2 pixel)
+{
+    return GameDepth.Load(int3(pixel + int2(int(SceneOriginX), 0), 0));
+}
+
 // Read room depth at the corresponding point in the rendered region.
 float VisibleSurfaceDepth(float4 position)
 {
     uint2 size = ActiveDepthSize();
-    float2 uv = position.xy * Viewport.xy + DepthJitter.xy;
-    return GameDepth.Load(int3(min(uint2(saturate(uv) * size), size - 1), 0));
+    float2 eyePosition = position.xy - float2(SceneOriginX, 0);
+    float2 uv = eyePosition * Viewport.xy + DepthJitter.xy;
+    return ReadEyeDepth(min(uint2(saturate(uv) * size), size - 1));
 }
 
 // Keep projected-depth tolerance from admitting physically separate trim or neighboring panes.
@@ -248,7 +257,7 @@ float PaneVisibility(float4 position, float2 slope, float3 normal, float2 offset
             int2 pixel = clamp(origin + int2(x, y), int2(0, 0), int2(size) - 1);
             float2 samplePosition = ((float2(pixel) + 0.5) / size - DepthJitter.xy) / Viewport.xy;
             float paneDepth = position.z + dot(slope, samplePosition - position.xy);
-            float match = PaneDepthMatch(samplePosition, paneDepth, GameDepth.Load(int3(pixel, 0)), normal);
+            float match = PaneDepthMatch(samplePosition, paneDepth, ReadEyeDepth(pixel), normal);
             float2 weight = lerp(1 - fraction, fraction, float2(x, y));
             coverage += match * weight.x * weight.y;
         }
@@ -463,12 +472,12 @@ float SunVisibility(float3 world, float facing)
         return 1;
     }
     float current = FilterSunShadow(SunShadow, ShadowView, world, facing);
-    if (ShadowTransition.x >= 1)
+    if (ShadowBlend >= 1)
     {
         return current;
     }
     float previous = FilterSunShadow(PreviousSunShadow, PreviousShadowView, world, facing);
-    return lerp(previous, current, ShadowTransition.x);
+    return lerp(previous, current, ShadowBlend);
 }
 
 // Convert vertex alpha to opacity only for materials that use it that way.
@@ -1013,6 +1022,7 @@ float4 ParticlePS(Varying input) : SV_TARGET
 // Composite the exterior view through the visible glass.
 float4 GlassPS(Varying input) : SV_TARGET
 {
+    input.pos.x -= SceneOriginX;
     float2 uv = input.pos.xy * Viewport.xy;
     float2 uvDx = ddx(input.uv);
     float2 uvDy = ddy(input.uv);

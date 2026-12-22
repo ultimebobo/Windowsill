@@ -11,7 +11,8 @@ The installable mod ZIP carries the license notices. The separate `Windowsill-<v
 | fmt | 12.1.0 | MIT | https://github.com/fmtlib/fmt |
 | DirectXTK | October 2025 | MIT | https://github.com/microsoft/DirectXTK |
 | rapidcsv | Header supplied with the dependency install; exact file and notice included | BSD-3-Clause | https://github.com/d99kris/rapidcsv |
+| OpenVR SDK | CommonLib's pinned submodule, `60eb187801956ad277f1cae6680e3a410ee0873b` | BSD-3-Clause | https://github.com/ValveSoftware/openvr |
 
-The source build compiles CommonLib with SE and AE enabled, VR disabled, patch-safety trampoline support disabled, and no REX configuration parsers. No CommonLib source modifications are required. An optional prebuilt bundle must match the compiler toolset; building CommonLib from source avoids that mismatch.
+The source build compiles CommonLib with SE, AE, and VR enabled, patch-safety trampoline support disabled, and no REX configuration parsers. The source archive includes the OpenVR header, import library, and license from the submodule. An optional prebuilt bundle must support all three runtimes and match the compiler toolset.
 
-Windows SDK, Direct3D, the Visual C++ runtime, SKSE64 and Skyrim are external runtime/development requirements and are not redistributed here.
+The Windows SDK, Direct3D, the Visual C++ runtime, SKSE64, SKSEVR, and Skyrim are external requirements.

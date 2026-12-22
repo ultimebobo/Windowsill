@@ -1208,7 +1208,7 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
     params.lightDirection = {0, 0, -1, 0};
     const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
     Require(shadows.Render(packet, gpu, bindings, params, viewport, 0), "shadow update failed");
-    Require(params.shadow.x == 1 && params.shadowTransition.x == 1,
+    Require(params.shadow.x == 1 && params.shadowBlend == 1,
             "first completed generation was not published without interpolation");
     Require(params.view.m[0][0] == 1 && params.view.m[2][3] == 0,
             "shadow rendering changed the presentation camera");
@@ -1221,12 +1221,12 @@ void CheckShadows(RenderDevice& gpu, const Config& settings)
     const auto beforeCalibration = params.shadowView;
     Require(shadows.Render(calibrated, gpu, bindings, params, viewport, 0),
             "portal edit shadow update failed");
-    Require(params.shadow.x == 1 && params.shadowTransition.x == 1 &&
+    Require(params.shadow.x == 1 && params.shadowBlend == 1 &&
                 std::memcmp(&beforeCalibration, &params.shadowView, sizeof(Mat4)) != 0,
             "a live portal edit reused shadows from the old transform");
     packet->cell = 2;
     Require(shadows.Render(packet, gpu, bindings, params, viewport, 0), "scene switch failed");
-    Require(params.shadow.x == 1 && params.shadowTransition.x == 1,
+    Require(params.shadow.x == 1 && params.shadowBlend == 1,
             "scene switch interpolated against another cell's shadows");
     gpu.context->ClearState();
 }

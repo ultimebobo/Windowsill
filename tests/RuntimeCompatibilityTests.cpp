@@ -42,11 +42,18 @@ void CheckStoreMarkers()
     }
 }
 
-// Reject the editor, VR, and invalid runtime families before installing desktop integrations.
+// Admit the SKSEVR game runtime and reject neighboring 1.4 builds and the editor.
+void CheckVrRuntime()
+{
+    test::Require(RuntimeAdmitted(0x010400F0), "Skyrim VR 1.4.15 was rejected at plugin startup");
+    test::Require(!RuntimeAdmitted(0x010400F0, true), "the VR editor was admitted as a game runtime");
+    test::Require(!RuntimeAdmitted(0x010400E0), "an unsupported Skyrim VR runtime was admitted");
+}
+
+// Reject the editor and invalid runtime families before installing integrations.
 void CheckUnsupportedHosts()
 {
     test::Require(!RuntimeAdmitted(0x01064920, true), "the editor was admitted as a game runtime");
-    test::Require(!RuntimeAdmitted(0x010400F0), "VR was admitted as a desktop runtime");
     test::Require(!RuntimeAdmitted(0), "an unspecified runtime was admitted");
     test::Require(!RuntimeAdmitted(0x02064920), "an unknown engine generation was admitted");
 }
@@ -57,6 +64,7 @@ int main()
 {
     return test::Run({{"GOG runtime admission", CheckGogRuntimes},
                       {"desktop runtime admission", CheckDesktopRuntimes},
+                      {"VR runtime admission", CheckVrRuntime},
                       {"store-independent runtime admission", CheckStoreMarkers},
                       {"unsupported host rejection", CheckUnsupportedHosts}});
 }

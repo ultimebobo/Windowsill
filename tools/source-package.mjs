@@ -17,8 +17,9 @@ function addProjectSources(entries, root) {
 }
 // Include the dependency checkout and record its revision when Git is available.
 function addCommonLibSources(entries, commonlib) {
+  const prefix = 'external/CommonLibSSE-NG';
   if (!fs.existsSync(path.join(commonlib, '.git'))) {
-    addTree(entries, commonlib, 'external/CommonLibSSE-NG', name => name !== '.git');
+    addTree(entries, commonlib, prefix, name => name !== '.git');
     return 'see SOURCE-MANIFEST.json from original distribution';
   }
   const git = arguments_ => execFileSync('git', arguments_, {cwd : commonlib, encoding : 'utf8'});
@@ -27,7 +28,12 @@ function addCommonLibSources(entries, commonlib) {
   for (const file of files) {
     const fullPath = path.join(commonlib, file);
     if (fs.statSync(fullPath).isFile())
-      addFile(entries, `external/CommonLibSSE-NG/${file}`, fullPath);
+      addFile(entries, `${prefix}/${file}`, fullPath);
+  }
+  // The CommonLib Git tree contains only a gitlink for the OpenVR SDK.
+  for (const file of ['LICENSE', 'headers/openvr.h', 'lib/win64/openvr_api.lib']) {
+    const relative = `extern/openvr/${file}`;
+    addFile(entries, `${prefix}/${relative}`, path.join(commonlib, relative));
   }
   return revision;
 }

@@ -31,6 +31,10 @@ test('standalone source ZIP contains current project and corresponding dependenc
                      `Stale packaged source: ${name}`);
   for (const name of ['src/REL/IDDB.cpp', 'COPYING.txt', 'EXCEPTIONS.md'])
     assert.ok(entries.has(`external/CommonLibSSE-NG/${name}`), name);
+  for (const name of ['LICENSE', 'headers/openvr.h', 'lib/win64/openvr_api.lib']) {
+    const relative = `external/CommonLibSSE-NG/extern/openvr/${name}`;
+    assert.deepEqual(entries.get(relative), fs.readFileSync(path.join(projectRoot, relative)), relative);
+  }
   const manifest = JSON.parse(entries.get('SOURCE-MANIFEST.json'));
   assert.deepEqual(manifest.archives.map(archive => archive.file), dependencyArchives);
   for (const archive of manifest.archives)

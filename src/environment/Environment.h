@@ -257,7 +257,9 @@ struct alignas(16) RenderParams
     Float4 tint{1, 1, 1, 1};
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
     Mat4 previousShadowView{Mat4::Identity()};
-    Float4 shadowTransition{1, 0, 0, 0}; // completed-map interpolation, remaining slots unused
+    float shadowBlend{1};  // interpolation between completed shadow maps
+    float sceneOriginX{};  // horizontal color and depth origin for a packed stereo eye
+    float reservedSceneConstants[2]{};
     Float4 exteriorDepth{}; // near plane, reversed projection, independent exterior view, scene output
     std::array<float, 4> exteriorClipPlane{}; // room-space plane facing out from the exterior facade
     Float4 depthJitter{};   // depth UV offset and active depth width/height (zero uses the full texture)

@@ -1,6 +1,6 @@
 # Windowsill
 
-Windowsill is an SKSE plugin for Skyrim Special Edition and Anniversary Edition that lets you see outdoor scenery through supported interior windows.
+Windowsill is an SKSE plugin for Skyrim Special Edition, Anniversary Edition, and Skyrim VR that lets you see outdoor scenery through supported interior windows.
 
 It retains loaded exterior geometry before you enter a building, uses the linked entrance to identify the building and estimate window correspondence, and aligns the retained view to each discovered window facade. Moving around the room changes the view through each window, giving the scenery geometric parallax.
 
@@ -26,17 +26,18 @@ For component responsibilities, dependency contracts and the scene/render workfl
 
 ## Requirements
 
-- An x64 Skyrim Special Edition or Anniversary Edition runtime, including GOG 1.6.1179, with matching SKSE64 and Address Library.
+- Skyrim Special Edition or Anniversary Edition, including GOG 1.6.1179, with matching SKSE64 and Address Library.
+- For Skyrim VR 1.4.15, use [SKSEVR 2.0.12](https://skse.silverlock.org/) and [VR Address Library](https://www.nexusmods.com/skyrimspecialedition/mods/58101).
 - D3D11.1 support.
 - The Microsoft Visual C++ x64 runtime.
 
-Windowsill delegates individual runtime versions, addresses, and engine layouts to SKSE, Address Library, and CommonLibSSE-NG. Its [startup check](src/plugin/RuntimeCompatibility.h) admits desktop SE/AE game families independently of SKSE's store marker and rejects the editor and VR. The scene-render hook is checked against the loaded executable before patching. Windowsill composites into Skyrim's main D3D11 scene buffer before image-space effects. Upscalers and post-processors that consume this scene receive the composite through the normal rendering pipeline. Individual ENB, ReShade, Community Shaders, HDR, frame generation, and Direct3D conversion-layer setups still need in-game verification.
+Windowsill delegates individual runtime versions, addresses, and engine layouts to SKSE, Address Library, and CommonLibSSE-NG. The [startup check](src/plugin/RuntimeCompatibility.h) admits desktop SE/AE games independently of SKSE's store marker and accepts Skyrim VR 1.4.15. Windowsill checks the scene-render hook against the loaded executable before patching and composites into the main D3D11 scene before image-space effects. In VR, each eye uses its own projection and region of the game's side-by-side color and depth textures. Headset alignment, frame time, and compatibility with individual upscalers and post-processors require live verification.
 
 ## Installation
 
 1. Drag the `Windowsill-<version>.zip` release into Mod Organizer 2's mod list.
 2. Enable Windowsill in MO2's mod list. The DLL, settings, and aperture profiles install under `SKSE/Plugins`.
-3. Launch Skyrim through SKSE.
+3. Launch Skyrim through SKSE64 on desktop or SKSEVR in VR.
 4. Start outdoors, approach a building's entrance, wait at least two seconds for capture, and enter normally.
 
 When you start indoors, go outside and re-enter to capture an exterior view. To uninstall, close Skyrim and disable Windowsill in MO2's mod list.
@@ -201,7 +202,9 @@ The [offline Aperture Editor](tools/aperture-editor/README.md) opens the shipped
 
 Use Windows with Visual Studio's Desktop development with C++ workload, a Windows SDK, CMake, and Node.js. Exact compiler and language requirements are declared in [CMakeLists.txt](CMakeLists.txt).
 
-Provide a [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) source checkout at `external/CommonLibSSE-NG` and a compatible installed dependency tree containing fmt, spdlog, DirectXTK, and the rapidcsv header. [THIRD_PARTY.md](THIRD_PARTY.md) records the dependency revisions used by this project. Dependencies and local build outputs are excluded from Git.
+Provide a [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) source checkout at `external/CommonLibSSE-NG`, with its OpenVR submodule initialized, and a compatible installed dependency tree containing fmt, spdlog, DirectXTK, and the rapidcsv header. [THIRD_PARTY.md](THIRD_PARTY.md) records the dependency revisions used by this project. Dependencies and local build outputs are excluded from Git.
+
+For a Git checkout, run `git -C external/CommonLibSSE-NG submodule update --init extern/openvr` to prepare the OpenVR SDK. The corresponding-source ZIP already includes the required SDK files.
 
 Configure, compile, and run the native checks:
 

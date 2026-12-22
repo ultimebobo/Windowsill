@@ -80,7 +80,10 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
             ws::RegisterGlassConsole();
             ws::RegisterSettingsMenu();
         }
-        StartScenePump();
+        if (sceneHookInstalled || !REL::Module::IsVR())
+        {
+            StartScenePump();
+        }
         break;
     case SKSE::MessagingInterface::kPreLoadGame:
     case SKSE::MessagingInterface::kNewGame:
@@ -92,10 +95,9 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
 }
 } // namespace
 
-// Load settings and register the lifecycle listener for desktop Skyrim game runtimes.
+// Load settings and register the lifecycle listener for supported Skyrim game runtimes.
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
-    SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
     const auto directory = SKSE::log::log_directory();
     if (directory)
     {
@@ -109,9 +111,10 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
     spdlog::info("Windowsill 1.0.3; runtime {}", version.string());
     if (!ws::CanLoadRuntime(*skse))
     {
-        spdlog::error("Windowsill requires a desktop Skyrim SE/AE game runtime; refusing to install hooks");
+        spdlog::error("Windowsill requires Skyrim SE/AE or Skyrim VR 1.4.15");
         return false;
     }
+    SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
     spdlog::info("Build {}; module {}", ws::buildIdentifier, ws::profiling::ModulePath());
     ws::config.Load();
     if (directory)

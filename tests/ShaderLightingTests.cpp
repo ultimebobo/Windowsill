@@ -193,22 +193,22 @@ void ShaderFixture::CheckShadowFiltering()
     auto* oldView = shadowSRV.Get();
     context->PSSetShaderResources(15, 1, &oldView);
     context->PSSetShaderResources(12, 1, &oldView);
-    params.shadowTransition.x = 0;
+    params.shadowBlend = 0;
     const auto oldShadow = DrawLitScene();
-    params.shadowTransition.x = .25f;
+    params.shadowBlend = .25f;
     const auto quarterShadow = DrawLitScene();
-    params.shadowTransition.x = .5f;
+    params.shadowBlend = .5f;
     const auto halfShadow = DrawLitScene();
-    params.shadowTransition.x = .75f;
+    params.shadowBlend = .75f;
     const auto threeQuarterShadow = DrawLitScene();
-    params.shadowTransition.x = 1;
+    params.shadowBlend = 1;
     const auto newShadow = DrawLitScene();
     Require(oldShadow[0] > 175 && newShadow[0] < 30 && quarterShadow[0] > halfShadow[0] &&
                 halfShadow[0] > threeQuarterShadow[0] && threeQuarterShadow[0] > newShadow[0],
             "Time simulation snapped shadow maps instead of blending each presented frame");
     // Moving the previous projection back into its coverage must restore shadow.
     params.previousShadowView = Mat4::Identity();
-    params.shadowTransition.x = 0;
+    params.shadowBlend = 0;
     Require(DrawLitScene()[0] < 30, "Previous shadow generation used the new map's transform");
 }
 

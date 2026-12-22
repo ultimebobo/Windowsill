@@ -88,6 +88,14 @@ void CheckWindowVisibility()
     Require(filtered.size() == windows.size() - 3, "unlimited panes bypassed range or frustum clipping");
     Require(SelectVisibleWindows(std::span<const Window>{}, view, {}, 2, 0).empty(),
             "empty window geometry produced a visible pane");
+
+    const Window stereoWindows[]{{{{0, 0, .5f}, .01f}}, {{{1.5f, 0, .5f}, .01f}}};
+    auto otherEye = view;
+    otherEye.m[0][3] = -.7f;
+    const auto stereo = SelectVisibleWindows(std::span<const Window>(stereoWindows), view, {1, 0, 0}, 2, 1,
+                                             &otherEye);
+    Require(stereo.size() == 1 && stereo.front() == &stereoWindows[1],
+            "the shared pane budget ignored a nearer window seen only by the other eye");
 }
 
 // Check exterior clipping with an independent far plane.
@@ -167,6 +175,51 @@ void CheckSceneViewport()
                 SceneViewportExtent(720, 0, 0.f) == 720,
             "scene viewport exceeded its target or lost a valid fallback extent");
 }
+
+// Preserve each eye's asymmetric lens and world-space position through the exterior projection.
+void CheckStereoProjection()
+{
+    const Vec3 positions[]{{510, -70, 65}, {516, -70, 65}};
+    const Vec3 pane{513, -68, 105};
+    float paneScreenX[2]{};
+    for (unsigned eye = 0; eye < 2; ++eye)
+    {
+        const auto relative = ShiftProjection(RoomProjection(), eye == 0 ? .12f : -.09f, .02f);
+        float engineMatrix[4][4];
+        for (unsigned row = 0; row < 4; ++row)
+        {
+            for (unsigned column = 0; column < 4; ++column)
+            {
+                engineMatrix[column][row] = relative.m[row][column];
+            }
+        }
+        const auto absolute = AbsoluteEyeProjection(engineMatrix, positions[eye]);
+        const auto expected = Transform(relative, pane - positions[eye]);
+        Equal(Transform(absolute, pane), expected);
+        const auto exterior = ExteriorDepthProjection(absolute, 5);
+        const auto exteriorClip = Transform(exterior, pane);
+        Equal(exteriorClip.x, expected.x);
+        Equal(exteriorClip.y, expected.y);
+        Equal(exteriorClip.z, 5);
+        paneScreenX[eye] = exteriorClip.x / (pane.z - positions[eye].z);
+    }
+    Require(std::abs(paneScreenX[0] - paneScreenX[1]) > .1f, "the eyes received identical window rays");
+}
+
+// Partition the scaled stereo region without entering the unused part of the texture.
+void CheckStereoViewport()
+{
+    const auto width = SceneViewportExtent(4000, 4000, .75f);
+    const auto height = SceneViewportExtent(2200, 2200, .75f);
+    const auto left = SceneViewportForEye(width, height, 2, 0);
+    const auto right = SceneViewportForEye(width, height, 2, 1);
+    Require(left.x == 0 && left.width == 1500 && left.height == 1650 &&
+                right.x == 1500 && right.width == 1500 && right.height == 1650,
+            "the eyes did not partition the active viewport");
+    const auto oddRight = SceneViewportForEye(2999, height, 2, 1);
+    Require(oddRight.x == 1499 && oddRight.x + oddRight.width == 2999,
+            "an odd active width lost the last column");
+}
 } // namespace
 // Run the standalone projection and mapping checks.
 int main()
@@ -177,5 +230,7 @@ int main()
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},
-                      {"scene viewport", CheckSceneViewport}});
+                      {"scene viewport", CheckSceneViewport},
+                      {"stereo projection", CheckStereoProjection},
+                      {"stereo viewport", CheckStereoViewport}});
 }

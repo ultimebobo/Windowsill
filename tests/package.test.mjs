@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {readSKSEMetadata} from '../tools/skse-metadata.mjs';
+import {PEImage} from '../tools/lib/pe-image.mjs';
 import {projectRoot, modArchiveName, release} from '../tools/lib/project.mjs';
 import {unzip} from './support/package-inspection.mjs';
 
@@ -38,8 +39,9 @@ test('packaged DLL is the current x64 Release build and exports the SKSE entry p
   assert.equal(dll.readUInt32LE(pe), 0x4550);
   assert.equal(dll.readUInt16LE(pe + 4), 0x8664);
   assert.ok(dll.readUInt16LE(pe + 22) & 0x2000);
-  assert.ok(dll.includes(Buffer.from('SKSEPlugin_Load')));
-  assert.ok(dll.includes(Buffer.from('SKSEPlugin_Version')));
+  const image = new PEImage(dll);
+  for (const name of ['SKSEPlugin_Query', 'SKSEPlugin_Load', 'SKSEPlugin_Version'])
+    assert.ok(image.findExport(name), name);
 });
 test('packaged SKSE metadata passes the 1.7.104 loader structure gate', () => {
   const entries = packagedRelease();

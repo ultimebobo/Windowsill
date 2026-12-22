@@ -20,6 +20,35 @@ inline unsigned SceneViewportExtent(unsigned textureExtent, unsigned screenExten
     return std::clamp(pixels, 1u, textureExtent);
 }
 
+struct SceneViewport
+{
+    unsigned x, width, height;
+};
+
+// Divide the active scene rectangle into one desktop view or two packed VR eyes.
+inline SceneViewport SceneViewportForEye(unsigned activeWidth, unsigned activeHeight, unsigned eyeCount,
+                                         unsigned eye)
+{
+    const unsigned left = activeWidth * eye / eyeCount;
+    const unsigned right = activeWidth * (eye + 1) / eyeCount;
+    return {left, right - left, activeHeight};
+}
+
+// Convert a row-vector, eye-relative engine matrix to an absolute, column-vector projection.
+inline Mat4 AbsoluteEyeProjection(const float (&relative)[4][4], Vec3 eyePosition)
+{
+    Mat4 absolute;
+    for (unsigned row = 0; row < 4; ++row)
+    {
+        absolute.m[row][0] = relative[0][row];
+        absolute.m[row][1] = relative[1][row];
+        absolute.m[row][2] = relative[2][row];
+        absolute.m[row][3] = relative[3][row] - absolute.m[row][0] * eyePosition.x -
+                             absolute.m[row][1] * eyePosition.y - absolute.m[row][2] * eyePosition.z;
+    }
+    return absolute;
+}
+
 // Select the spatial sampling rate for Windowsill's private targets.
 inline unsigned ExteriorSampleScale(unsigned width, unsigned height, unsigned requested)
 {

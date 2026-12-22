@@ -14,6 +14,7 @@ try
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},
         {"CheckPerspectivePaneOcclusion", [&] { fixture.CheckPerspectivePaneOcclusion(); }},
         {"CheckSceneComposition", [&] { fixture.CheckSceneComposition(); }},
+        {"CheckStereoComposition", [&] { fixture.CheckStereoComposition(); }},
         {"CheckWindowBorderCoverage", [&] { fixture.CheckWindowBorderCoverage(); }},
         {"CheckProfileMasks", [&] { fixture.CheckProfileMasks(); }},
         {"CheckGlassReflections", [&] { fixture.CheckGlassReflections(); }},
