@@ -24,6 +24,8 @@ struct SceneCamera
 {
     Mat4 view;
     Vec3 position;
+    Mat4 glassView;
+    Vec3 glassOrigin;
     float nearPlane{}, farPlane{};
     bool reconstructedJitter{};
 };
@@ -62,6 +64,7 @@ class RenderPipeline final
         SceneViewport color{};
         Mat4 exteriorClip{};
         Mat4 portal{};
+        Mat4 inverseGlassView{};
         D3D11_RECT bounds{};
         std::vector<const Draw*> visiblePanes;
         double animationTime{}, animationElapsed{};
@@ -95,7 +98,7 @@ class RenderPipeline final
     // Draw exterior precipitation behind the glass.
     void RenderWeather(FrameState& state, const Frame& frame);
     // Blend the exterior and original glass into the game's frame.
-    void CompositeGlass(FrameState& state, const SceneView& scene);
+    void CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera);
     // Report per-room rendering statistics.
     void LogFrame(const FrameState& state, const Frame& frame, const SceneCamera& camera);
     Config settings;

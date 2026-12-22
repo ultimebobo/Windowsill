@@ -28,6 +28,13 @@ SceneCamera DesktopCamera(RE::NiCamera& camera, const RE::BSGraphics::State& gra
     result.position = {camera.world.translate.x, camera.world.translate.y, camera.world.translate.z};
     result.nearPlane = camera.GetNearPlane();
     result.farPlane = frustum.fFar;
+    result.glassView = result.view;
+    if (!frustum.bOrtho && std::isfinite(result.farPlane) && result.nearPlane > 0 &&
+        result.farPlane > result.nearPlane)
+    {
+        result.glassView = CameraRelativePerspective(result.view, result.nearPlane, result.farPlane);
+        result.glassOrigin = result.position;
+    }
     return result;
 }
 
@@ -47,6 +54,8 @@ bool ReadStereoCameras(std::array<SceneCamera, 2>& cameras)
         camera.position = {position.x, position.y, position.z};
         const auto view = state.cameraData.getEye(eye);
         camera.view = AbsoluteEyeProjection(view.viewProjMat.m, camera.position);
+        camera.glassView = RelativeEyeProjection(view.viewProjMat.m);
+        camera.glassOrigin = camera.position;
         camera.nearPlane = state.viewNear;
         camera.farPlane = state.viewFar;
         Mat4 inverse;

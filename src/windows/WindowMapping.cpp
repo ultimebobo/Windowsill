@@ -176,6 +176,7 @@ bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
 void WindowMapping::Reset()
 {
     InvalidatePlacement();
+    windows.clear();
     pending.clear();
     materialReadbacks.clear();
     meshes.clear();
@@ -202,7 +203,6 @@ void WindowMapping::Reset()
 void WindowMapping::InvalidatePlacement()
 {
     placementWork = {};
-    windows.clear();
     dirty = mappingDirty = true;
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
@@ -625,14 +625,31 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
-    if (nextInterior != interior || nextExterior != exterior || nextFacades != facades ||
-        nextDetails != facadeDetails || std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
+    const bool facadeChanged =
+        nextExterior != exterior || nextFacades != facades || nextDetails != facadeDetails ||
+        std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
         !SameVolume(facadeVolume, frame.hostVolume) || !SameVolume(entranceVolume, frame.entranceVolume) ||
         placementHeight.low != frame.interiorHeight.low || placementHeight.high != frame.interiorHeight.high ||
         placementHostOwners != frame.hostOwners ||
         entrance.has_value() != frame.exteriorEntrance.has_value() ||
-        (entrance && frame.exteriorEntrance && Distance2(*entrance, *frame.exteriorEntrance) > 1))
+        (entrance && frame.exteriorEntrance && Distance2(*entrance, *frame.exteriorEntrance) > 1);
+    if (facadeChanged || nextInterior != interior)
     {
+        if (facadeChanged)
+        {
+            windows.clear();
+        }
+        else
+        {
+            // A pane refresh can replace one mesh in an otherwise unchanged room.
+            // Keep the published views for the meshes still present while placement runs.
+            std::vector<bool> currentPanes(meshes.size());
+            for (const auto index : nextInterior)
+            {
+                currentPanes[index] = true;
+            }
+            std::erase_if(windows, [&](const MappedWindow& window) { return !currentPanes[window.sourceMesh]; });
+        }
         interior = std::move(nextInterior);
         exterior = std::move(nextExterior);
         facades = std::move(nextFacades);
@@ -673,6 +690,10 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 {
                     index = remap[index];
                 }
+            }
+            for (auto& window : windows)
+            {
+                window.sourceMesh = remap[window.sourceMesh];
             }
             meshes = std::move(retained);
             InvalidatePlacement();
@@ -793,6 +814,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         const bool inherited = !placements[i].matched;
         const auto portal = FacadeWindowPortal(placements[i]);
         windows.push_back({std::move(pane), portal, inherited, placements[i].estimated});
+        windows.back().sourceMesh = owners[i];
         windows.back().roomNormal = WindowUnit(inside[i].normal);
         if (inside[i].estimatedAperture)
         {

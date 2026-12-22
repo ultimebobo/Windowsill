@@ -3,7 +3,7 @@
 #include "rendering/ProjectionPolicy.h"
 namespace shader_test
 {
-// Keep shallow foreground trim and neighboring panes opaque at every camera distance.
+// Keep high-altitude panes transparent across jitter samples while respecting nearby room depth.
 void ShaderFixture::CheckPerspectivePaneOcclusion()
 {
     const auto saved = params;
@@ -17,16 +17,30 @@ void ShaderFixture::CheckPerspectivePaneOcclusion()
     params.reflection.w = 0;
     params.viewport.z = .00015f;
     params.quality.x = 3;
-    constexpr float nearPlane = 5;
-    constexpr float farPlane = 10000;
+    constexpr float nearPlane = 15;
+    constexpr float farPlane = 350000;
     const float depthScale = farPlane / (farPlane - nearPlane);
     const float depthOffset = -nearPlane * depthScale;
-    // Exercise inverse projection away from the origin, as in a real interior cell.
-    const Vec3 cameraOrigin{16384, -8192, 4096};
-    auto cameraTransform = Mat4::Identity();
-    cameraTransform.m[0][3] = -cameraOrigin.x;
-    cameraTransform.m[1][3] = -cameraOrigin.y;
-    cameraTransform.m[2][3] = -cameraOrigin.z;
+    // Exercise the precision of room depth in a high-altitude interior with a pitched camera.
+    const Vec3 cameraOrigin{-2048, 4096, 116000};
+    constexpr float pitch = .47f;
+    auto cameraToRoom = Mat4::Identity();
+    cameraToRoom.m[1][1] = cameraToRoom.m[2][2] = std::cos(pitch);
+    cameraToRoom.m[1][2] = -std::sin(pitch);
+    cameraToRoom.m[2][1] = std::sin(pitch);
+    cameraToRoom.m[0][3] = cameraOrigin.x;
+    cameraToRoom.m[1][3] = cameraOrigin.y;
+    cameraToRoom.m[2][3] = cameraOrigin.z;
+    Mat4 roomToCamera;
+    Require(Inverse(cameraToRoom, roomToCamera), "Perspective fixture camera is singular");
+    Mat4 projection;
+    projection.m[0][0] = projection.m[1][1] = 1;
+    projection.m[2][2] = depthScale;
+    projection.m[2][3] = depthOffset;
+    projection.m[3][2] = 1;
+    const auto roomProjection = projection * roomToCamera;
+    const Float4 eye{cameraOrigin.x, cameraOrigin.y, cameraOrigin.z, 0};
+    params.depthJitter = {};
     for (float distance : {80.f, 400.f, 1200.f})
     {
         for (const auto tilt : {UVPoint{0, 0}, UVPoint{.3f, -.2f}})
@@ -35,21 +49,20 @@ void ShaderFixture::CheckPerspectivePaneOcclusion()
             params.model.m[0][0] = params.model.m[1][1] = distance;
             params.model.m[2][0] = tilt.x * distance;
             params.model.m[2][1] = tilt.y * distance;
-            params.model.m[0][3] = cameraOrigin.x;
-            params.model.m[1][3] = cameraOrigin.y;
-            params.model.m[2][3] = cameraOrigin.z + distance - .5f;
-            params.view = {};
-            params.view.m[0][0] = params.view.m[1][1] = 1;
-            params.view.m[2][2] = depthScale;
-            params.view.m[2][3] = depthOffset;
-            params.view.m[3][2] = 1;
-            params.view = params.view * cameraTransform;
-            Require(Inverse(params.view, params.inverseView), "Perspective fixture projection is singular");
+            params.model.m[2][3] = distance - .5f;
+            params.model = CameraRelativeModel(cameraToRoom * params.model, cameraOrigin);
             for (unsigned resolution : {64u, 32u})
             {
-                for (const auto jitter : {UVPoint{0, 0}, UVPoint{.375f, -.4375f}})
+                for (const auto jitter : {UVPoint{0, 0}, UVPoint{.375f, -.4375f}, UVPoint{-.375f, .4375f}})
                 {
-                    params.depthJitter = {jitter.x / 64, jitter.y / 64, 0, 0};
+                    const auto jittered = ShiftProjection(roomProjection, 2 * jitter.x / 64,
+                                                          -2 * jitter.y / 64);
+                    const auto view = CameraRelativePerspective(jittered, nearPlane, farPlane);
+                    Mat4 inverse;
+                    Require(Inverse(view, inverse), "Perspective fixture projection is singular");
+                    params.camera = eye;
+                    params.apertureCenter = saved.apertureCenter;
+                    ApplyGlassProjection(params, view, inverse, cameraOrigin);
                     for (float separation : {0.f, .05f, -2.f, 2.f})
                     {
                         std::vector<float> pixels(resolution * resolution);
@@ -57,8 +70,8 @@ void ShaderFixture::CheckPerspectivePaneOcclusion()
                         {
                             for (unsigned x = 0; x < resolution; ++x)
                             {
-                                const float rayX = 2 * ((x + .5f) / resolution - params.depthJitter.x) - 1;
-                                const float rayY = 1 - 2 * ((y + .5f) / resolution - params.depthJitter.y);
+                                const float rayX = 2 * ((x + .5f) / resolution - jitter.x / 64) - 1;
+                                const float rayY = 1 - 2 * ((y + .5f) / resolution - jitter.y / 64);
                                 const float surfaceDistance =
                                     (distance + separation) / (1 - tilt.x * rayX - tilt.y * rayY);
                                 pixels[y * resolution + x] = depthScale + depthOffset / surfaceDistance;
@@ -78,6 +91,7 @@ void ShaderFixture::CheckPerspectivePaneOcclusion()
                                     "Perspective pane mismatch: distance=" + std::to_string(distance) +
                                     ", separation=" + std::to_string(separation) +
                                     ", tilt=" + std::to_string(tilt.x) +
+                                    ", jitter=" + std::to_string(jitter.x) +
                                     ", resolution=" + std::to_string(resolution) +
                                     ", x=" + std::to_string(x) + ", red=" + std::to_string(pixel[0]));
                             }

@@ -1,6 +1,7 @@
 // Size the window passes and reconstruct Skyrim's perspective projection.
 #pragma once
 #include "core/PortalMath.h"
+#include "environment/Environment.h"
 #include <algorithm>
 
 namespace ws
@@ -34,19 +35,67 @@ inline SceneViewport SceneViewportForEye(unsigned activeWidth, unsigned activeHe
     return {left, right - left, activeHeight};
 }
 
-// Convert a row-vector, eye-relative engine matrix to an absolute, column-vector projection.
-inline Mat4 AbsoluteEyeProjection(const float (&relative)[4][4], Vec3 eyePosition)
+// Convert a row-vector engine projection to the renderer's column-vector convention.
+inline Mat4 RelativeEyeProjection(const float (&relative)[4][4])
 {
-    Mat4 absolute;
+    Mat4 view;
     for (unsigned row = 0; row < 4; ++row)
     {
-        absolute.m[row][0] = relative[0][row];
-        absolute.m[row][1] = relative[1][row];
-        absolute.m[row][2] = relative[2][row];
-        absolute.m[row][3] = relative[3][row] - absolute.m[row][0] * eyePosition.x -
-                             absolute.m[row][1] * eyePosition.y - absolute.m[row][2] * eyePosition.z;
+        for (unsigned column = 0; column < 4; ++column)
+        {
+            view.m[row][column] = relative[column][row];
+        }
     }
-    return absolute;
+    return view;
+}
+
+// Convert an eye-relative projection to world coordinates for culling and scenery.
+inline Mat4 AbsoluteEyeProjection(const float (&relative)[4][4], Vec3 eyePosition)
+{
+    auto view = RelativeEyeProjection(relative);
+    for (auto& row : view.m)
+    {
+        row[3] = row[3] - row[0] * eyePosition.x - row[1] * eyePosition.y - row[2] * eyePosition.z;
+    }
+    return view;
+}
+
+// Keep the lens and jitter terms while rebuilding perspective depth at the camera origin.
+inline Mat4 CameraRelativePerspective(Mat4 view, float nearPlane, float farPlane)
+{
+    const float depthScale = farPlane / (farPlane - nearPlane);
+    for (unsigned axis = 0; axis < 3; ++axis)
+    {
+        view.m[2][axis] = depthScale * view.m[3][axis];
+    }
+    // The absolute depth row already lost precision by combining the near plane with
+    // the camera's world translation. Rebuild that term from the frustum distances.
+    view.m[0][3] = view.m[1][3] = view.m[3][3] = 0;
+    view.m[2][3] = -nearPlane * depthScale;
+    return view;
+}
+
+// Move a pane's affine transform to the origin used by the glass projection.
+inline Mat4 CameraRelativeModel(Mat4 model, Vec3 origin)
+{
+    model.m[0][3] -= origin.x;
+    model.m[1][3] -= origin.y;
+    model.m[2][3] -= origin.z;
+    return model;
+}
+
+// Put depth reconstruction, aperture coordinates, and reflection into the pane's coordinate space.
+inline void ApplyGlassProjection(RenderParams& params, const Mat4& view, const Mat4& inverseView,
+                                 Vec3 origin)
+{
+    params.view = view;
+    params.inverseView = inverseView;
+    params.camera.x -= origin.x;
+    params.camera.y -= origin.y;
+    params.camera.z -= origin.z;
+    params.apertureCenter.x -= origin.x;
+    params.apertureCenter.y -= origin.y;
+    params.apertureCenter.z -= origin.z;
 }
 
 // Select the spatial sampling rate for Windowsill's private targets.

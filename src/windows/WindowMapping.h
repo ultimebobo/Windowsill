@@ -18,6 +18,7 @@ struct MappedWindow
     Vec3 roomNormal{};
     float exteriorClearance{};
     Float4 apertureCenter{}, apertureRight{};
+    size_t sourceMesh{};
 };
 // Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
@@ -109,7 +110,7 @@ class WindowMapping
                bool facadeOnly, std::uint64_t stagingBytes);
     // Poll staged resources and extract the mesh's opening surfaces.
     bool Finish(Readback& job, RenderDevice& gpu);
-    // Invalidate placements and forget any background result from the old inputs.
+    // Queue replacement placements and forget any background result from the old inputs.
     void InvalidatePlacement();
     // Collect complete opening geometry in the order used to build the mapped draws.
     PlacementSurfaces GatherPlacementSurfaces(const Frame& frame) const;

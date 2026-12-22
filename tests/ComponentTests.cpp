@@ -2078,6 +2078,72 @@ void CheckNonBlockingPlacement(RenderDevice& gpu)
             "background placement published stale or incorrectly aligned windows");
 }
 
+// Keep unchanged panes available while another pane in the same room is recaptured.
+void CheckPaneRefreshContinuity(RenderDevice& gpu)
+{
+    LatestTaskWorker worker;
+    Config settings;
+    ApertureProfile glass;
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings, worker);
+
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {0, 100, 200}, 10, true)};
+    frame.panes = {MakeWindow(*gpu.device.Get(), {0, 120, 200}, 20),
+                   MakeWindow(*gpu.device.Get(), {200, 120, 200}, 21),
+                   MakeWindow(*gpu.device.Get(), {400, 120, 200}, 22)};
+    const auto awaitFullLayout = [&]
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (mapping.Update(frame, gpu, bindings).size() != frame.panes.size())
+        {
+            Require(std::chrono::steady_clock::now() < deadline, "pane layout did not finish");
+            CompleteMappingCopies(gpu);
+            std::this_thread::yield();
+        }
+    };
+    awaitFullLayout();
+    const Mat4 retainedPortal = mapping.Update(frame, gpu, bindings)[2].portal;
+
+    std::promise<void> resumeWorker;
+    std::promise<void> workerStarted;
+    auto holdWorker = worker.Submit([&workerStarted, release = resumeWorker.get_future()]
+                                  {
+                                      workerStarted.set_value();
+                                      release.wait();
+                                  });
+    workerStarted.get_future().get();
+    frame.panes[0] = MakeWindow(*gpu.device.Get(), {50, 120, 200}, 20);
+    frame.panes.erase(frame.panes.begin() + 1);
+    frame.panes.push_back(MakeWindow(*gpu.device.Get(), {600, 120, 200}, 23));
+    for (unsigned update = 0; update < 4; ++update)
+    {
+        const auto& visible = mapping.Update(frame, gpu, bindings);
+        Require(visible.size() == 1 && visible.front().pane.owner == 22,
+                "recapturing one pane blanked an unchanged window or drew obsolete geometry");
+        Require(std::memcmp(&visible.front().portal, &retainedPortal, sizeof(Mat4)) == 0,
+                "an unchanged pane switched views before the new layout was complete");
+        CompleteMappingCopies(gpu);
+    }
+
+    // Drop the last old pane while the first refresh still has a pending solver request.
+    frame.panes.erase(frame.panes.begin() + 1);
+    Require(mapping.Update(frame, gpu, bindings).empty(), "a second refresh retained a removed pane");
+    resumeWorker.set_value();
+    holdWorker.get();
+    awaitFullLayout();
+    const auto& updated = mapping.Update(frame, gpu, bindings);
+    Require(updated[0].pane.owner == 20 && Distance2(updated[0].pane.center, {50, 120, 200}) < .01f &&
+                updated[1].pane.owner == 23,
+            "a stale layout replaced the current pane captures");
+}
+
 // A room with many independent meshes must not wait one world frame for each mesh.
 void CheckBatchedInteriorEntry(RenderDevice& gpu)
 {
@@ -2182,6 +2248,7 @@ int main(int argc, char** argv)
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
             {"background placement keeps the render update moving", [&] { CheckNonBlockingPlacement(gpu); }},
+            {"pane refresh keeps unchanged windows transparent", [&] { CheckPaneRefreshContinuity(gpu); }},
             {"mapping diagnostics skip resource-only refresh", [&] { CheckMappingDiagnosticReuse(gpu); }},
             {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},

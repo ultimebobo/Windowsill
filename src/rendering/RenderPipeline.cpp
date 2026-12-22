@@ -259,7 +259,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         }
         RenderScenery(state, *packet);
         RenderWeather(state, *packet);
-        CompositeGlass(state, scene);
+        CompositeGlass(state, scene, camera);
     }
     if (state.replay && state.replayWindow)
     {
@@ -304,6 +304,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, const S
     state.params.depthJitter.z = float(state.color.width);
     state.params.depthJitter.w = float(state.color.height);
     if (!Inverse(state.params.view, state.params.inverseView) ||
+        !Inverse(camera.glassView, state.inverseGlassView) ||
         !Inverse(frame.portal, state.params.skyBasis))
     {
         return false;
@@ -672,10 +673,12 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
     }
 }
 // Composite the window into the active rectangle of the game's scene color.
-void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
+void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera)
 {
     gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
-    state.params.exteriorDepth.y = 0;
+    auto glassParams = state.params;
+    ApplyGlassProjection(glassParams, camera.glassView, state.inverseGlassView, camera.glassOrigin);
+    glassParams.exteriorDepth.y = 0;
     gpu.context->RSSetState(gpu.windowRaster.Get());
     // The private targets stay allocated at full size across dynamic-resolution changes.
     const auto& color = state.color;
@@ -687,9 +690,9 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
         (state.bounds.bottom * LONG(color.height) + LONG(gpu.height) - 1) / LONG(gpu.height)};
     gpu.context->RSSetViewports(1, &viewport);
     gpu.context->RSSetScissorRects(1, &bounds);
-    state.params.viewport.x = 1.f / color.width;
-    state.params.viewport.y = 1.f / color.height;
-    state.params.sceneOriginX = float(color.x);
+    glassParams.viewport.x = 1.f / color.width;
+    glassParams.viewport.y = 1.f / color.height;
+    glassParams.sceneOriginX = float(color.x);
     auto* target = scene.color;
     gpu.context->OMSetRenderTargets(1, &target, nullptr);
     gpu.context->OMSetBlendState(gpu.glassBlend.Get(), nullptr, 0xffffffff);
@@ -701,8 +704,8 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene)
     gpu.context->PSSetShaderResources(6, 1, &outdoorDepth);
     for (const auto* pane : state.visiblePanes)
     {
-        if (bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed,
-                                 DrawCoverage::Aperture))
+        if (bindings.PrepareDraw(*pane, CameraRelativeModel(pane->world, camera.glassOrigin), glassParams,
+                                 state.animationElapsed, DrawCoverage::Aperture))
         {
             if (state.measureReplayWindows)
             {
