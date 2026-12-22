@@ -7,6 +7,7 @@
 namespace ws
 {
 class DrawBindings;
+class LatestTaskWorker;
 
 struct MappedWindow
 {
@@ -47,7 +48,9 @@ class WindowMapping
 {
   public:
     // Use the active configuration for window selection and mapping diagnostics.
-    explicit WindowMapping(const Config& settings) : settings(settings) {}
+    explicit WindowMapping(const Config& settings);
+    // Supply a worker with a lifetime that covers this mapping.
+    WindowMapping(const Config& settings, LatestTaskWorker& worker);
     // Release mapped windows and pending staging resources.
     void Reset();
     // Report full diagnostic serializations for profiling repeated resource-only refreshes.
@@ -69,7 +72,7 @@ class WindowMapping
         Draw draw;
         std::vector<WindowSurface> surfaces;
         std::vector<FramedWindowCircle> framedCircles;
-        std::vector<FacadeTriangle> walls;
+        std::shared_ptr<const std::vector<FacadeTriangle>> walls;
         bool ready{};
     };
     struct Readback
@@ -88,11 +91,30 @@ class WindowMapping
         // Reuse a staging mask for independent views of the same exposed pixels.
         bool Matches(const Draw& draw) const;
     };
+    struct PlacementSurfaces
+    {
+        std::vector<WindowSurface> inside, outside;
+        std::vector<MappingSource> insideSources, outsideSources;
+        std::vector<FramedWindowCircle> framedCircles;
+        std::vector<size_t> owners;
+    };
+    struct PlacementResult
+    {
+        PlacementSurfaces surfaces;
+        std::vector<WindowPlacement> placements;
+        WindowMatchReport report;
+    };
     // Queue readback of a wall mesh or a window mesh and its aperture.
     bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool& canGenerateAperture,
                bool facadeOnly, std::uint64_t stagingBytes);
     // Poll staged resources and extract the mesh's opening surfaces.
     bool Finish(Readback& job, RenderDevice& gpu);
+    // Invalidate placements and forget any background result from the old inputs.
+    void InvalidatePlacement();
+    // Collect complete opening geometry in the order used to build the mapped draws.
+    PlacementSurfaces GatherPlacementSurfaces(const Frame& frame) const;
+    // Submit complete numeric geometry without transferring ownership of engine or GPU objects.
+    void StartPlacement(const Frame& frame, PlacementSurfaces surfaces);
     std::vector<Mesh> meshes;
     std::vector<Readback> pending;
     std::vector<MaterialReadback> materialReadbacks;
@@ -103,14 +125,18 @@ class WindowMapping
     Mat4 doorPortal{};
     HostVolume facadeVolume;
     std::optional<Vec3> entrance;
+    HostVolume entranceVolume;
+    InteriorHeightRange placementHeight;
+    std::vector<RE::FormID> placementHostOwners;
     std::optional<size_t> mappingDigest;
     std::future<bool> diagnosticWrite;
     size_t pendingMappingDigest{};
     std::size_t diagnosticSnapshotCount{};
-    std::vector<WindowPlacement> placements;
-    WindowMatchReport matchReport;
+    PlacementResult placement;
+    std::future<PlacementResult> placementWork;
     bool dirty{}, mappingDirty{true}, diagnosticsDirty{true};
     const Config& settings;
+    LatestTaskWorker& worker;
     std::array<size_t, 6> loggedCounts{SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
 };
 } // namespace ws

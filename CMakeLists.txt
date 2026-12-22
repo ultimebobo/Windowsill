@@ -134,6 +134,7 @@ add_library(Windowsill SHARED
   src/core/AssetPath.h
   src/core/GameTaskPump.h
   src/core/IncrementalTask.h
+  src/core/LatestTaskWorker.h
   src/core/DeferredReleaseQueue.h
   src/core/IncrementalHash.h
   src/core/FrameUpdateGate.h

@@ -296,7 +296,7 @@ bool RenderPipeline::PrepareFrame(FrameState& state, const Frame& frame, const S
                                   const GlassSettings& glass)
 {
     state.animationTime = animationTime;
-    state.logScenery = loggedCell != frame.cell;
+    state.logScenery = settings.diagnostics && loggedCell != frame.cell;
     state.portal = frame.portal;
     state.bounds = {0, 0, LONG(gpu.width), LONG(gpu.height)};
     state.animationElapsed = animationTime - frame.exterior->animationTime;
@@ -734,7 +734,10 @@ void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const
     if (loggedCell != frame.cell)
     {
         loggedCell = frame.cell;
-        LogSceneryDiagnostics("render", {state.diagnosedScenery.begin(), state.diagnosedScenery.end()});
+        if (state.logScenery)
+        {
+            LogSceneryDiagnostics("render", {state.diagnosedScenery.begin(), state.diagnosedScenery.end()});
+        }
         spdlog::info(
             "Composite {:08X}: {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
             "scenery clipped at exterior facade",

@@ -7,6 +7,7 @@
 #include "windows/WindowPlacementRules.h"
 #include <sstream>
 #include "core/AsyncFileWriter.h"
+#include "core/LatestTaskWorker.h"
 #include "core/ProcessLifetime.h"
 
 namespace ws
@@ -126,7 +127,41 @@ std::uint64_t StagingBytes(const Draw& draw, bool facadeOnly)
     }
     return bytes;
 }
+
+// Keep facade triangles alive for the worker without copying them on the render thread.
+struct RetainedFacadeMeshes
+{
+    std::vector<std::shared_ptr<const std::vector<FacadeTriangle>>> owners;
+    std::vector<std::span<const FacadeTriangle>> views;
+
+    // Append an immutable mesh and its view in the solver's input order.
+    void Add(const std::shared_ptr<const std::vector<FacadeTriangle>>& mesh)
+    {
+        owners.push_back(mesh);
+        views.emplace_back(*mesh);
+    }
+};
+
+// Detect changes to the oriented volumes used for facade selection and placement.
+bool SameVolume(const HostVolume& first, const HostVolume& second)
+{
+    return first.valid == second.valid &&
+           std::memcmp(&first.worldToBox, &second.worldToBox, sizeof(Mat4)) == 0;
+}
 } // namespace
+
+// Keep the runtime worker alive for the Skyrim process.
+WindowMapping::WindowMapping(const Config& settings)
+    : WindowMapping(settings, ProcessLifetime<LatestTaskWorker>())
+{
+}
+
+// Bind a worker that processes numeric placement inputs off the render thread.
+WindowMapping::WindowMapping(const Config& settings, LatestTaskWorker& worker)
+    : settings(settings), worker(worker)
+{
+}
+
 // Match all detector inputs, including the loaded texture's exposed mip.
 bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
 {
@@ -140,10 +175,10 @@ bool WindowMapping::MaterialReadback::Matches(const Draw& draw) const
 // Drop staged and matched geometry when the captured scene changes.
 void WindowMapping::Reset()
 {
+    InvalidatePlacement();
     pending.clear();
     materialReadbacks.clear();
     meshes.clear();
-    windows.clear();
     interior.clear();
     exterior.clear();
     facades.clear();
@@ -151,16 +186,24 @@ void WindowMapping::Reset()
     snapshot.reset();
     cell = host = 0;
     dirty = false;
-    mappingDirty = true;
-    placements.clear();
-    matchReport = {};
+    placement = {};
     facadeVolume = {};
     entrance.reset();
+    entranceVolume = {};
+    placementHeight = {};
+    placementHostOwners.clear();
     mappingDigest.reset();
     diagnosticWrite = {};
     diagnosticsDirty = true;
     diagnosticSnapshotCount = 0;
     loggedCounts = {SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX};
+}
+// Discard the old result without blocking on its worker.
+void WindowMapping::InvalidatePlacement()
+{
+    placementWork = {};
+    windows.clear();
+    dirty = mappingDirty = true;
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
 bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
@@ -289,7 +332,8 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
                                                            std::min(mesh.draw.count, id.ByteWidth / 2)};
             if (job.facadeOnly)
             {
-                mesh.walls = ReadFacadeTriangles(positions, triangles, mesh.draw.ranges);
+                mesh.walls = std::make_shared<const std::vector<FacadeTriangle>>(
+                    ReadFacadeTriangles(positions, triangles, mesh.draw.ranges));
             }
             const auto* profile = !mesh.draw.autoAperture && mesh.draw.aperture < settings.apertures.size()
                                       ? &settings.apertures[mesh.draw.aperture]
@@ -338,7 +382,8 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
                     if (IsOpaqueFacadeDraw(mesh.draw) && !glass.empty() && (job.mask || profile) &&
                         !(profile && profile->glassOnly))
                     {
-                        mesh.walls = ReadFacadeTriangles(positions, triangles, mesh.draw.ranges, glass);
+                        mesh.walls = std::make_shared<const std::vector<FacadeTriangle>>(
+                            ReadFacadeTriangles(positions, triangles, mesh.draw.ranges, glass));
                     }
                     auto frames = SplitWindowSurfaces(positions, triangles, mesh.draw.ranges, {}, true);
                     for (auto& pane : mesh.surfaces)
@@ -380,8 +425,103 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
         gpu.context->Unmap(job.mask.Get(), 0);
     }
     mesh.ready = true;
-    dirty = mappingDirty = true;
+    InvalidatePlacement();
     return true;
+}
+
+// Gather only numeric surfaces and material identities for the active room and exterior facade.
+WindowMapping::PlacementSurfaces WindowMapping::GatherPlacementSurfaces(const Frame& frame) const
+{
+    PlacementSurfaces surfaces;
+    // Preserve the mesh identity used for alignment diagnostics and overlay detection.
+    const auto sourceOf = [](const Draw& draw)
+    { return MappingSource{draw.owner, draw.model, draw.shape, draw.texture}; };
+    for (const auto index : interior)
+    {
+        for (const auto& surface : meshes[index].surfaces)
+        {
+            if (frame.interiorHeight.Contains(surface.center.z))
+            {
+                surfaces.inside.push_back(surface);
+                surfaces.owners.push_back(index);
+                surfaces.insideSources.push_back(sourceOf(meshes[index].draw));
+            }
+        }
+    }
+    for (const auto index : exterior)
+    {
+        surfaces.framedCircles.insert(surfaces.framedCircles.end(), meshes[index].framedCircles.begin(),
+                                      meshes[index].framedCircles.end());
+        for (const auto& surface : meshes[index].surfaces)
+        {
+            surfaces.outside.push_back(surface);
+            surfaces.outsideSources.push_back(sourceOf(meshes[index].draw));
+        }
+    }
+    return surfaces;
+}
+
+// Submit a complete, self-contained placement request after all readbacks finish.
+void WindowMapping::StartPlacement(const Frame& frame, PlacementSurfaces surfaces)
+{
+    RetainedFacadeMeshes walls, glazingWalls, entranceWalls, doorwayWalls, details;
+    // Prefer wall sections that carry the building's glazing when a view misses the wall.
+    for (const auto* list : {&facades, &exterior})
+    {
+        for (const auto index : *list)
+        {
+            const auto& mesh = meshes[index];
+            if (!mesh.walls || mesh.walls->empty())
+            {
+                continue;
+            }
+            const auto owner = mesh.draw.owner;
+            if (owner == frame.host || IsDoorwayWallContext(mesh.draw, frame))
+            {
+                doorwayWalls.Add(mesh.walls);
+            }
+            if (owner != frame.host &&
+                std::find(frame.hostOwners.begin(), frame.hostOwners.end(), owner) == frame.hostOwners.end())
+            {
+                continue;
+            }
+            walls.Add(mesh.walls);
+            if (std::any_of(surfaces.outsideSources.begin(), surfaces.outsideSources.end(),
+                            [owner](const MappingSource& source) { return source.owner == owner; }))
+            {
+                glazingWalls.Add(mesh.walls);
+            }
+            if (owner == frame.host)
+            {
+                entranceWalls.Add(mesh.walls);
+            }
+        }
+    }
+    for (const auto index : facadeDetails)
+    {
+        if (meshes[index].walls && !meshes[index].walls->empty())
+        {
+            details.Add(meshes[index].walls);
+        }
+    }
+    // Capture no frame, Draw, or D3D object. The solver can finish safely after a room change.
+    placementWork = worker.Submit(
+        [surfaces = std::move(surfaces), walls = std::move(walls),
+         preferredWalls = glazingWalls.views.empty() ? std::move(entranceWalls) : std::move(glazingWalls),
+         details = std::move(details), doorwayWalls = std::move(doorwayWalls), portal = doorPortal,
+         volume = frame.hostVolume, entry = frame.exteriorEntrance, doorway = frame.entranceVolume,
+         host = frame.host]() mutable
+        {
+            const WindowPlacementInput input{portal, volume, entry, surfaces.inside, surfaces.outside,
+                                             surfaces.insideSources, surfaces.outsideSources,
+                                             surfaces.framedCircles, doorway, host};
+            PlacementResult result;
+            result.placements =
+                PlaceWindows(input, result.report, walls.views, preferredWalls.views, details.views,
+                             doorwayWalls.views);
+            result.surfaces = std::move(surfaces);
+            return result;
+        });
 }
 // Refresh active mesh captures and publish placements after all copies complete.
 const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, RenderDevice& gpu,
@@ -487,8 +627,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     }
     if (nextInterior != interior || nextExterior != exterior || nextFacades != facades ||
         nextDetails != facadeDetails || std::memcmp(&doorPortal, &frame.portal, sizeof(Mat4)) ||
-        facadeVolume.valid != frame.hostVolume.valid ||
-        std::memcmp(&facadeVolume.worldToBox, &frame.hostVolume.worldToBox, sizeof(Mat4)) ||
+        !SameVolume(facadeVolume, frame.hostVolume) || !SameVolume(entranceVolume, frame.entranceVolume) ||
+        placementHeight.low != frame.interiorHeight.low || placementHeight.high != frame.interiorHeight.high ||
+        placementHostOwners != frame.hostOwners ||
         entrance.has_value() != frame.exteriorEntrance.has_value() ||
         (entrance && frame.exteriorEntrance && Distance2(*entrance, *frame.exteriorEntrance) > 1))
     {
@@ -499,8 +640,10 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         doorPortal = frame.portal;
         facadeVolume = frame.hostVolume;
         entrance = frame.exteriorEntrance;
-        dirty = mappingDirty = true;
-        windows.clear();
+        entranceVolume = frame.entranceVolume;
+        placementHeight = frame.interiorHeight;
+        placementHostOwners = frame.hostOwners;
+        InvalidatePlacement();
     }
     if (pending.empty())
     {
@@ -532,8 +675,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
                 }
             }
             meshes = std::move(retained);
-            windows.clear();
-            dirty = mappingDirty = true;
+            InvalidatePlacement();
         }
     }
     // Do not publish partial assignments: adding a later window must not steal
@@ -567,101 +709,32 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
             }
         }
     }
-    if (waiting)
+    if (waiting || !dirty)
     {
         return windows;
-    }
-    if (!dirty)
-    {
-        return windows;
-    }
-    dirty = false;
-    windows.clear();
-    std::vector<WindowSurface> inside, outside;
-    std::vector<FramedWindowCircle> framedCircles;
-    std::vector<size_t> owners;
-    std::vector<MappingSource> insideSources, outsideSources;
-    const auto sourceOf = [](const Draw& draw)
-    { return MappingSource{draw.owner, draw.model, draw.shape, draw.texture}; };
-    for (const auto index : interior)
-    {
-        for (const auto& surface : meshes[index].surfaces)
-        {
-            if (!frame.interiorHeight.Contains(surface.center.z))
-            {
-                continue;
-            }
-            inside.push_back(surface);
-            owners.push_back(index);
-            insideSources.push_back(sourceOf(meshes[index].draw));
-        }
-    }
-    for (const auto index : exterior)
-    {
-        framedCircles.insert(framedCircles.end(), meshes[index].framedCircles.begin(),
-                             meshes[index].framedCircles.end());
-        for (const auto& surface : meshes[index].surfaces)
-        {
-            outside.push_back(surface);
-            outsideSources.push_back(sourceOf(meshes[index].draw));
-        }
     }
     // Independent SRVs are refreshed periodically even when geometry is identical.
     // Rebind those resources without running the correspondence solver again.
     if (mappingDirty)
     {
-        matchReport = {};
-        std::vector<std::span<const FacadeTriangle>> walls, glazingWalls, entranceWalls, doorwayWalls,
-            details;
-        // If a view misses the wall entirely, prefer pieces that actually carry
-        // the building's glazing. Connected shells can include nearby city walls.
-        for (const auto* list : {&facades, &exterior})
+        if (!placementWork.valid())
         {
-            for (const auto index : *list)
-            {
-                if (!meshes[index].walls.empty())
-                {
-                    const auto& mesh = meshes[index];
-                    const auto owner = mesh.draw.owner;
-                    if (owner == frame.host || IsDoorwayWallContext(mesh.draw, frame))
-                    {
-                        doorwayWalls.emplace_back(mesh.walls);
-                    }
-                    if (owner != frame.host && std::find(frame.hostOwners.begin(), frame.hostOwners.end(),
-                                                         owner) == frame.hostOwners.end())
-                    {
-                        continue;
-                    }
-                    walls.emplace_back(mesh.walls);
-                    if (std::any_of(outsideSources.begin(), outsideSources.end(),
-                                    [&](const MappingSource& source)
-                                    { return source.owner == mesh.draw.owner; }))
-                    {
-                        glazingWalls.emplace_back(mesh.walls);
-                    }
-                    if (mesh.draw.owner == frame.host)
-                    {
-                        entranceWalls.emplace_back(mesh.walls);
-                    }
-                }
-            }
+            StartPlacement(frame, GatherPlacementSurfaces(frame));
+            return windows;
         }
-        for (const auto index : facadeDetails)
+        if (placementWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         {
-            if (!meshes[index].walls.empty())
-            {
-                details.emplace_back(meshes[index].walls);
-            }
+            return windows;
         }
-        const WindowPlacementInput input{
-            doorPortal,     frame.hostVolume, frame.exteriorEntrance, inside,    outside, insideSources,
-            outsideSources, framedCircles,    frame.entranceVolume,   frame.host};
-        placements = PlaceWindows(input, matchReport, walls,
-                                  glazingWalls.empty() ? entranceWalls : glazingWalls, details, doorwayWalls);
+        placement = placementWork.get();
         mappingDirty = false;
         diagnosticsDirty = true;
     }
-    const auto& report = matchReport;
+    dirty = false;
+    windows.clear();
+    const auto& [inside, outside, insideSources, outsideSources, framedCircles, owners] = placement.surfaces;
+    const auto& placements = placement.placements;
+    const auto& report = placement.report;
     if (diagnosticsDirty && settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
     {
         ++diagnosticSnapshotCount;

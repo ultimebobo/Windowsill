@@ -3,6 +3,7 @@
 #include "geometry/GeometryPolicy.h"
 #include "geometry/PaneCaptureCache.h"
 #include "core/AsyncFileWriter.h"
+#include "core/LatestTaskWorker.h"
 #include "core/ProcessLifetime.h"
 #include "scene/CaptureBudget.h"
 #include "rendering/DrawBindings.h"
@@ -1358,7 +1359,12 @@ void CheckMappingDiagnosticReuse(RenderDevice& gpu)
     Require(mapping.DiagnosticSnapshotCount() == 2,
             "explicit diagnostic request did not refresh its snapshot");
     frame.portal.m[0][3] += 1;
-    mapping.Update(frame, gpu, bindings);
+    Require(mapping.Update(frame, gpu, bindings).empty(), "changed portal kept obsolete placement");
+    const auto refreshDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < refreshDeadline)
+    {
+        std::this_thread::yield();
+    }
     Require(mapping.DiagnosticSnapshotCount() == 3, "changed placement inputs kept obsolete diagnostics");
     const auto output = directory / "Windowsill-mapping-00000001.json";
     // Drain queued writes through the same worker before removing this fixture's files.
@@ -1459,6 +1465,8 @@ void CheckWindowMapping(RenderDevice& gpu)
         previous = point.x;
     }
     frame.hostVolume = MakeHostVolume(Mat4::Identity(), {-300, -500, 0}, {1300, 100, 500}, 0);
+    Require(mapping.Update(frame, gpu, bindings).empty(), "changed facade bounds kept old windows visible");
+    awaitWindows();
     const auto& resized = mapping.Update(frame, gpu, bindings);
     Mat4 resizedInverse{};
     Require(resized.size() == 4 && Inverse(resized.back().portal, resizedInverse) &&
@@ -2018,6 +2026,58 @@ void CompleteMappingCopies(RenderDevice& gpu)
     }
 }
 
+// Keep original glass while the solver is busy, then publish only the current room's windows.
+void CheckNonBlockingPlacement(RenderDevice& gpu)
+{
+    LatestTaskWorker worker;
+    std::promise<void> resumeWorker;
+    std::promise<void> workerStarted;
+    auto holdWorker = worker.Submit([&workerStarted, release = resumeWorker.get_future()]
+                                  {
+                                      workerStarted.set_value();
+                                      release.wait();
+                                  });
+    workerStarted.get_future().get();
+    Config settings;
+    ApertureProfile glass;
+    glass.glassOnly = true;
+    settings.apertures.push_back(glass);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings, worker);
+
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    auto snapshot = std::make_shared<Snapshot>();
+    frame.exterior = snapshot;
+    snapshot->geometry = {MakeWindow(*gpu.device.Get(), {0, 100, 200}, 10, true)};
+    frame.panes = {MakeWindow(*gpu.device.Get(), {0, 120, 200}, 20),
+                   MakeWindow(*gpu.device.Get(), {200, 120, 200}, 21)};
+    Require(mapping.Update(frame, gpu, bindings).empty(), "initial GPU readbacks revealed windows");
+    CompleteMappingCopies(gpu);
+    for (unsigned update = 0; update < 3; ++update)
+    {
+        Require(mapping.Update(frame, gpu, bindings).empty(), "pending placement replaced original glass");
+    }
+
+    ++frame.cell;
+    frame.panes = {MakeWindow(*gpu.device.Get(), {0, 140, 200}, 30)};
+    Require(mapping.Update(frame, gpu, bindings).empty(), "changing rooms exposed the previous panes");
+    CompleteMappingCopies(gpu);
+    Require(mapping.Update(frame, gpu, bindings).empty(), "replacement room waited for a busy solver");
+    resumeWorker.set_value();
+    holdWorker.get();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu, bindings);
+    Require(windows.size() == 1 && windows.front().pane.owner == 30 && !windows.front().inferred &&
+                Distance2(Transform(windows.front().portal, {0, 100, 200}), frame.panes.front().center) < .01f,
+            "background placement published stale or incorrectly aligned windows");
+}
+
 // A room with many independent meshes must not wait one world frame for each mesh.
 void CheckBatchedInteriorEntry(RenderDevice& gpu)
 {
@@ -2036,8 +2096,8 @@ void CheckBatchedInteriorEntry(RenderDevice& gpu)
     frame.panes.push_back(MakeWindow(*gpu.device.Get(), {0, 120, 200}, 20));
     Require(mapping.Update(frame, gpu, bindings).empty(), "initial readback published unfinished geometry");
     CompleteMappingCopies(gpu);
-    Require(mapping.Update(frame, gpu, bindings).size() == 1,
-            "a small interior did not become ready on the next frame after GPU completion");
+    Require(mapping.Update(frame, gpu, bindings).empty(),
+            "the readback completion frame did not leave placement to the background worker");
     mapping.Reset();
     // Distinct transforms force real readbacks, even though the source buffers are shared.
     auto wall = snapshot->geometry.front();
@@ -2065,6 +2125,7 @@ void CheckBatchedInteriorEntry(RenderDevice& gpu)
             break;
         }
         CompleteMappingCopies(gpu);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     std::cout << "Interior entry: " << frames << " world frames for 130 supported meshes, "
               << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
@@ -2120,6 +2181,7 @@ int main(int argc, char** argv)
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"background placement keeps the render update moving", [&] { CheckNonBlockingPlacement(gpu); }},
             {"mapping diagnostics skip resource-only refresh", [&] { CheckMappingDiagnosticReuse(gpu); }},
             {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},
