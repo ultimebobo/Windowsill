@@ -4,7 +4,6 @@
 #include "core/PerformanceProfiler.h"
 #include "BuildIdentity.h"
 #include "plugin/GlassTuning.h"
-#include "plugin/RuntimeCompatibility.h"
 #include "rendering/SceneRenderHook.h"
 
 SKSEPluginInfo(.Version = {1, 0, 3, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
@@ -95,7 +94,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* message)
 }
 } // namespace
 
-// Load settings and register the lifecycle listener for supported Skyrim game runtimes.
+// Load settings and register the SKSE lifecycle listener for the game.
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
     const auto directory = SKSE::log::log_directory();
@@ -107,13 +106,13 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
         spdlog::set_level(spdlog::level::info);
         spdlog::flush_on(spdlog::level::info);
     }
-    const auto version = skse->RuntimeVersion();
-    spdlog::info("Windowsill 1.0.3; runtime {}", version.string());
-    if (!ws::CanLoadRuntime(*skse))
+    if (skse->IsEditor())
     {
-        spdlog::error("Windowsill requires Skyrim SE/AE or Skyrim VR 1.4.15");
+        spdlog::error("Windowsill runs in the game and cannot load in the editor");
         return false;
     }
+    const auto runtimeVersion = skse->RuntimeVersion().string();
+    spdlog::info("Windowsill 1.0.3; runtime {}", runtimeVersion);
     SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
     spdlog::info("Build {}; module {}", ws::buildIdentifier, ws::profiling::ModulePath());
     ws::config.Load();
@@ -123,7 +122,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
     }
     if (ws::config.performanceProfiling && directory)
     {
-        const auto trace = ws::profiling::Start(*directory, ws::buildIdentifier, version.string());
+        const auto trace = ws::profiling::Start(*directory, ws::buildIdentifier, runtimeVersion);
         spdlog::info("Gameplay profiling configured: {} (world callback cadence, not DXGI Present)",
                      trace.string());
     }

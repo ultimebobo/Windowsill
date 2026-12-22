@@ -31,7 +31,7 @@ For component responsibilities, dependency contracts and the scene/render workfl
 - D3D11.1 support.
 - The Microsoft Visual C++ x64 runtime.
 
-Windowsill delegates individual runtime versions, addresses, and engine layouts to SKSE, Address Library, and CommonLibSSE-NG. The [startup check](src/plugin/RuntimeCompatibility.h) admits desktop SE/AE games independently of SKSE's store marker and accepts Skyrim VR 1.4.15. Windowsill checks the scene-render hook against the loaded executable before patching and composites into the main D3D11 scene before image-space effects. In VR, each eye uses its own projection and region of the game's side-by-side color and depth textures. Headset alignment, frame time, and compatibility with individual upscalers and post-processors require live verification.
+Windowsill relies on SKSE, Address Library, and CommonLibSSE-NG for runtime version compatibility, addresses, and engine layouts. Windowsill checks the scene-render hook against the loaded executable before patching and composites into the main D3D11 scene before image-space effects. In VR, each eye uses its own projection and region of the game's side-by-side color and depth textures. Headset alignment, frame time, and compatibility with individual upscalers and post-processors require live verification.
 
 ## Installation
 

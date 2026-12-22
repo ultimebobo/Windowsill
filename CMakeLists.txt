@@ -182,7 +182,6 @@ add_library(Windowsill SHARED
   src/plugin/SettingsMenu.cpp
   src/plugin/SettingsMenuHelp.h
   src/plugin/Plugin.cpp
-  src/plugin/RuntimeCompatibility.h
   src/plugin/Windowsill.h
   src/rendering/D3DHelpers.h
   src/rendering/DrawBindings.cpp
@@ -278,6 +277,8 @@ target_link_libraries(WindowsillTextureTool PRIVATE WindowsillShaderSources Micr
 set_target_properties(WindowsillTextureTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(BUILD_TESTING)
   find_program(NODE_EXECUTABLE node REQUIRED)
+  add_test(NAME plugin_version_regression COMMAND "${NODE_EXECUTABLE}"
+    "${CMAKE_SOURCE_DIR}/tests/version.test.mjs")
   add_test(NAME runtime_shader_compilation_regression COMMAND "${NODE_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/runtime-shaders.test.mjs" "$<TARGET_FILE:Windowsill>"
     "$<TARGET_FILE:WindowsillShaderCompiler>")
@@ -324,11 +325,6 @@ if(BUILD_TESTING)
   target_include_directories(WindowsillAppearanceTests PRIVATE src)
   add_test(NAME appearance_environment_and_apertures COMMAND WindowsillAppearanceTests "${CMAKE_SOURCE_DIR}/config/Windowsill.apertures")
   if(COMMONLIB_SOURCE)
-    add_executable(WindowsillRuntimeCompatibilityTests tests/RuntimeCompatibilityTests.cpp)
-    target_include_directories(WindowsillRuntimeCompatibilityTests PRIVATE src)
-    target_compile_options(WindowsillRuntimeCompatibilityTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
-    target_link_libraries(WindowsillRuntimeCompatibilityTests PRIVATE CommonLibSSE::CommonLibSSE)
-    add_test(NAME desktop_runtime_compatibility COMMAND WindowsillRuntimeCompatibilityTests)
     add_executable(WindowsillLoadingPerformanceTests tests/LoadingPerformanceTests.cpp src/rendering/RenderDevice.cpp)
     target_include_directories(WindowsillLoadingPerformanceTests PRIVATE src)
     target_compile_definitions(WindowsillLoadingPerformanceTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
