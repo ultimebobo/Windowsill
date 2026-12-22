@@ -3,7 +3,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const version = '1.0.3';
+const version = '1.1.0';
 export const release = Object.freeze({
   version,
   commonLibVersion : '15.2.0'

@@ -6,7 +6,7 @@
 #include "plugin/GlassTuning.h"
 #include "rendering/SceneRenderHook.h"
 
-SKSEPluginInfo(.Version = {1, 0, 3, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
+SKSEPluginInfo(.Version = {1, 1, 0, 0}, .Name = "Windowsill"sv, .Author = "ultimebobo"sv,
                // CommonLibSSE-NG selects engine layouts for each runtime. Declaring this Dependent
                // without the post-629 flag makes SKSE reject the DLL before SKSEPlugin_Load is called.
                .StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -112,7 +112,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse)
         return false;
     }
     const auto runtimeVersion = skse->RuntimeVersion().string();
-    spdlog::info("Windowsill 1.0.3; runtime {}", runtimeVersion);
+    spdlog::info("Windowsill 1.1.0; runtime {}", runtimeVersion);
     SKSE::Init(skse, SKSE::InitInfo{.log = false, .trampoline = true, .trampolineSize = 32});
     spdlog::info("Build {}; module {}", ws::buildIdentifier, ws::profiling::ModulePath());
     ws::config.Load();
