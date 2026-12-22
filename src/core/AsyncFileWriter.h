@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -14,7 +15,7 @@ namespace ws
 class AsyncFileWriter
 {
   public:
-    // Start a worker that owns only file paths and text, never engine or graphics resources.
+    // Start a worker that owns file paths and plain diagnostic data.
     AsyncFileWriter() : worker([this] { Run(); }) {}
     // Drain the latest pending output and join outside production DLL teardown.
     ~AsyncFileWriter()
@@ -29,7 +30,14 @@ class AsyncFileWriter
     // Replace queued stale output without blocking a producer on disk I/O.
     std::future<bool> Submit(std::filesystem::path path, std::string content)
     {
-        Job job{std::move(path), std::move(content), {}};
+        return Submit(std::move(path), [content = std::move(content)]() mutable { return std::move(content); });
+    }
+
+    // Defer formatting as well as writing. The formatter must own all its inputs.
+    std::future<bool> Submit(std::filesystem::path path, std::function<std::string()> format,
+                             bool skipIdentical = false)
+    {
+        Job job{std::move(path), std::move(format), skipIdentical, {}};
         auto result = job.completed.get_future();
         {
             std::scoped_lock lock(mutex);
@@ -47,12 +55,14 @@ class AsyncFileWriter
     struct Job
     {
         std::filesystem::path path;
-        std::string content;
+        std::function<std::string()> format;
+        bool skipIdentical;
         std::promise<bool> completed;
     };
     // Publish completion after the entire file is written, then accept the newest queued snapshot.
     void Run()
     {
+        std::optional<std::pair<std::filesystem::path, std::size_t>> lastWrite;
         for (;;)
         {
             std::optional<Job> job;
@@ -69,10 +79,25 @@ class AsyncFileWriter
             bool success = false;
             try
             {
-                std::ofstream file(job->path, std::ios::binary | std::ios::trunc);
-                file.write(job->content.data(), static_cast<std::streamsize>(job->content.size()));
-                file.flush();
-                success = static_cast<bool>(file);
+                const auto content = job->format();
+                const auto digest = job->skipIdentical ? std::hash<std::string>{}(content) : 0;
+                if (job->skipIdentical && lastWrite && lastWrite->first == job->path &&
+                    lastWrite->second == digest)
+                {
+                    success = true;
+                }
+                else
+                {
+                    lastWrite.reset();
+                    std::ofstream file(job->path, std::ios::binary | std::ios::trunc);
+                    file.write(content.data(), static_cast<std::streamsize>(content.size()));
+                    file.flush();
+                    success = static_cast<bool>(file);
+                    if (success && job->skipIdentical)
+                    {
+                        lastWrite.emplace(std::move(job->path), digest);
+                    }
+                }
             }
             catch (...)
             {

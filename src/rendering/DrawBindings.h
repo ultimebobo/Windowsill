@@ -2,6 +2,7 @@
 #pragma once
 #include "rendering/RenderDevice.h"
 #include "rendering/RetainedTexture.h"
+#include "core/IncrementalTask.h"
 
 namespace ws
 {
@@ -17,15 +18,17 @@ class DrawBindings final
   public:
     // Use the render pipeline's device and aperture settings.
     DrawBindings(RenderDevice& gpu, const Config& settings) : gpu(gpu), settings(settings) {}
-    // Populate the next missing aperture and glass category for this frame.
+    // Advance one active material job or start the next interior material.
     bool PrepareApertures(const std::vector<Draw>& panes);
     // Find a generated or failed result for a captured material.
-    std::optional<ID3D11ShaderResourceView*> FindAutomaticAperture(const Draw& draw) const;
-    // Release cached material masks and glass categories when the interior closes.
-    void ClearApertures()
-    {
-        textureMasks.clear();
-    }
+    std::optional<ID3D11ShaderResourceView*> FindAutomaticAperture(const Draw& draw,
+                                                                   bool includeExterior = false) const;
+    // Request a mask for a facade material after interior work has gone idle.
+    void RequestExteriorAperture(const Draw& draw);
+    // Cancel facade work when the retained exterior or its entrance changes.
+    void ClearExteriorAperture();
+    // Release cached material masks and cancel outstanding analysis when a room closes.
+    void ClearApertures();
     // Upload frame and material constants for the next draw.
     bool Upload(const RenderParams& params);
     // Bind a positioned capture, requiring aperture resources only for room-window passes.
@@ -69,6 +72,20 @@ class DrawBindings final
             return aperture == d.aperture && automatic == d.autoAperture && MatchesMaterial(d);
         }
     };
+    struct ApertureJob
+    {
+        TextureMask material;
+        std::string texture;
+        HRESULT result{E_FAIL};
+        bool exterior{};
+        IncrementalTask task;
+    };
+    // Start analysis with retained inputs so an SRV refresh cannot invalidate a suspended job.
+    void StartAperture(const Draw& draw, bool exterior);
+    // Cache the result and schedule the glass palette after aperture generation is complete.
+    void PublishAperture();
     std::vector<TextureMask> textureMasks;
+    std::optional<TextureMask> exteriorMask;
+    std::unique_ptr<ApertureJob> apertureJob;
 };
 } // namespace ws

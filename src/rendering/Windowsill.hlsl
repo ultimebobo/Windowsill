@@ -1088,5 +1088,5 @@ float4 GlassPS(Varying input) : SV_TARGET
     // surface instead of replacing it with a tinted hole. Keep aperture coverage
     // independent so entry/depth masks and diagnostic views stay unchanged.
     float opacity = StainedGlassMaterial.Load(int3(0, 0, 0)) != 0 ? StainedGlass.x : Reflection.w;
-    return float4(Display(color), aperture * (1 - saturate(opacity)));
+    return float4(Display(color), aperture * (1 - saturate(opacity)) * StainedGlass.y);
 }

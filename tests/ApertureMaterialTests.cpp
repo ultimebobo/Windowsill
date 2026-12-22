@@ -9,11 +9,11 @@ using Microsoft::WRL::ComPtr;
 namespace
 {
 // Compare real GPU decisions with independent CPU traversal, including clamped neighbors and partial dispatch
-// groups.
+// groups and the seam between two runtime dispatches.
 void CheckMaterialDecisions()
 {
     test::SoftwareDevice fixture;
-    constexpr unsigned width = 17, height = 13;
+    constexpr unsigned width = 129, height = 137;
     std::vector<ws::ApertureDescriptor> features(width * height);
     for (unsigned pixel = 0; pixel < features.size(); ++pixel)
     {
@@ -32,8 +32,15 @@ void CheckMaterialDecisions()
     ComPtr<ID3D11UnorderedAccessView> target;
     test::CheckD3D(fixture.device->CreateTexture2D(&description, nullptr, &texture));
     test::CheckD3D(fixture.device->CreateUnorderedAccessView(texture.Get(), nullptr, &target));
-    test::CheckD3D(ws::MakeApertureMaterialMask(fixture.device.Get(), fixture.context.Get(), features, width,
-                                                height, target.Get()));
+    HRESULT result = E_FAIL;
+    auto task = ws::MakeApertureMaterialMaskIncrementally(
+        fixture.device.Get(), fixture.context.Get(), features, width, height, target.Get(), true, result);
+    test::Require(task.Resume(), "the evidence upload ran the classifier in the same frame");
+    fixture.context->ClearState();
+    test::Require(task.Resume(), "the material classifier submitted the entire atlas in one frame");
+    fixture.context->ClearState();
+    test::Require(!task.Resume(), "the last classifier strip did not complete");
+    test::CheckD3D(result);
     description.Usage = D3D11_USAGE_STAGING;
     description.BindFlags = 0;
     description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;

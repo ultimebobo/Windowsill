@@ -118,22 +118,31 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     const auto visible = SelectVisibleWindows(std::span<const MappedWindow>(windows), cameras.front().view,
                                               packet->playerPosition, settings.paneRange, settings.maxPanes,
                                               stereo ? &cameras.back().view : nullptr);
-    if (visible.empty())
+    if (revealedCell != packet->cell || revealedSnapshot.lock() != packet->exterior)
+    {
+        windowReveal.Reset();
+        revealedSnapshot = packet->exterior;
+        revealedCell = packet->cell;
+    }
+    const auto revealed = windowReveal.Advance(std::span<const MappedWindow* const>(visible),
+                                                packet->playerPosition, WindowReveal::Clock::now());
+    if (revealed.empty())
     {
         return;
     }
     const auto& glass = snapshot.EffectiveGlass();
+    const bool readyForReplay = visible.size() == revealed.size();
     std::optional<RenderParams> shadowParams;
     for (unsigned eye = 0; eye < eyeCount; ++eye)
     {
-        RenderView(scene, packet, visible, cameras[eye], SceneViewportForEye(activeWidth, activeHeight, eyeCount, eye),
-                   colorView.Format, animationTime, glass, eye == 0, shadowParams);
+        RenderView(scene, packet, revealed, cameras[eye], SceneViewportForEye(activeWidth, activeHeight, eyeCount, eye),
+                   colorView.Format, animationTime, glass, readyForReplay && eye == 0, shadowParams);
     }
 }
 
 // Draw a single eye, keeping screen-space work local until the final scene composite.
 void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
-                                std::span<const MappedWindow* const> windows, const SceneCamera& camera,
+                                std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
                                 SceneViewport color, DXGI_FORMAT colorFormat, double animationTime,
                                 const GlassSettings& glass, bool captureDiagnostics,
                                 std::optional<RenderParams>& shadowParams)
@@ -172,9 +181,9 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         }
     }
     const SphereFrustum frustum(camera.view);
-    for (const auto* visible : windows)
+    for (const auto& visible : windows)
     {
-        const auto& window = *visible;
+        const auto& window = *visible.window;
         if (!frustum.Visible(window.pane.center, window.pane.radius))
         {
             continue;
@@ -185,6 +194,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
             state.replayKey = {window.pane.center, window.portal};
         }
         state.params = baseline;
+        state.params.stainedGlass.y = visible.opacity;
         state.params.exteriorDepth.z = 1;
         state.portal = window.portal;
         state.params.exteriorClipPlane = WindowExteriorClipPlane(

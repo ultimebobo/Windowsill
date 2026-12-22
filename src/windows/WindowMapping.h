@@ -19,6 +19,7 @@ struct MappedWindow
     float exteriorClearance{};
     Float4 apertureCenter{}, apertureRight{};
     size_t sourceMesh{};
+    std::uint64_t revealId{};
 };
 // Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)
@@ -54,7 +55,7 @@ class WindowMapping
     WindowMapping(const Config& settings, LatestTaskWorker& worker);
     // Release mapped windows and pending staging resources.
     void Reset();
-    // Report full diagnostic serializations for profiling repeated resource-only refreshes.
+    // Report scheduled diagnostic snapshots for profiling repeated resource-only refreshes.
     std::size_t DiagnosticSnapshotCount() const
     {
         return diagnosticSnapshotCount;
@@ -74,6 +75,7 @@ class WindowMapping
         std::vector<WindowSurface> surfaces;
         std::vector<FramedWindowCircle> framedCircles;
         std::shared_ptr<const std::vector<FacadeTriangle>> walls;
+        std::uint64_t firstRevealId{};
         bool ready{};
     };
     struct Readback
@@ -98,6 +100,7 @@ class WindowMapping
         std::vector<MappingSource> insideSources, outsideSources;
         std::vector<FramedWindowCircle> framedCircles;
         std::vector<size_t> owners;
+        std::vector<std::uint64_t> revealIds;
     };
     struct PlacementResult
     {
@@ -106,7 +109,7 @@ class WindowMapping
         WindowMatchReport report;
     };
     // Queue readback of a wall mesh or a window mesh and its aperture.
-    bool Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings, bool& canGenerateAperture,
+    bool Start(size_t index, RenderDevice& gpu, DrawBindings& bindings, bool& canGenerateAperture,
                bool facadeOnly, std::uint64_t stagingBytes);
     // Poll staged resources and extract the mesh's opening surfaces.
     bool Finish(Readback& job, RenderDevice& gpu);
@@ -116,10 +119,13 @@ class WindowMapping
     PlacementSurfaces GatherPlacementSurfaces(const Frame& frame) const;
     // Submit complete numeric geometry without transferring ownership of engine or GPU objects.
     void StartPlacement(const Frame& frame, PlacementSurfaces surfaces);
+    // Queue background formatting and writing of a numeric mapping snapshot.
+    void QueueDiagnostics(const Frame& frame);
     std::vector<Mesh> meshes;
     std::vector<Readback> pending;
     std::vector<MaterialReadback> materialReadbacks;
     std::vector<MappedWindow> windows;
+    std::uint64_t nextRevealId{};
     std::weak_ptr<const Snapshot> snapshot;
     RE::FormID cell{}, host{};
     std::vector<size_t> interior, exterior, facades, facadeDetails;
@@ -129,11 +135,9 @@ class WindowMapping
     HostVolume entranceVolume;
     InteriorHeightRange placementHeight;
     std::vector<RE::FormID> placementHostOwners;
-    std::optional<size_t> mappingDigest;
     std::future<bool> diagnosticWrite;
-    size_t pendingMappingDigest{};
     std::size_t diagnosticSnapshotCount{};
-    PlacementResult placement;
+    std::shared_ptr<const PlacementResult> placement;
     std::future<PlacementResult> placementWork;
     bool dirty{}, mappingDirty{true}, diagnosticsDirty{true};
     const Config& settings;

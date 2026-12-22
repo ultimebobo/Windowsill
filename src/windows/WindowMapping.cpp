@@ -2,7 +2,6 @@
 #include "windows/WindowMapping.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/RetainedTexture.h"
-#include "windows/TextureAperture.h"
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementRules.h"
 #include <sstream>
@@ -193,7 +192,6 @@ void WindowMapping::Reset()
     entranceVolume = {};
     placementHeight = {};
     placementHostOwners.clear();
-    mappingDigest.reset();
     diagnosticWrite = {};
     diagnosticsDirty = true;
     diagnosticSnapshotCount = 0;
@@ -206,7 +204,7 @@ void WindowMapping::InvalidatePlacement()
     dirty = mappingDirty = true;
 }
 // Queue staging copies and reuse the exact mask that the draw passes will bind.
-bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& bindings,
+bool WindowMapping::Start(size_t index, RenderDevice& gpu, DrawBindings& bindings,
                           bool& canGenerateAperture, bool facadeOnly, std::uint64_t stagingBytes)
 {
     Readback job;
@@ -226,7 +224,7 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
     else if (!facadeOnly && draw.autoAperture && draw.hasUV)
     {
         ComPtr<ID3D11ShaderResourceView> mask;
-        if (const auto prepared = bindings.FindAutomaticAperture(draw))
+        if (const auto prepared = bindings.FindAutomaticAperture(draw, !isInterior))
         {
             mask = *prepared;
         }
@@ -234,15 +232,12 @@ bool WindowMapping::Start(size_t index, RenderDevice& gpu, const DrawBindings& b
         {
             // The interior pass owns its masks. Exterior-only materials can
             // spend this frame's budget once the interior generation is idle.
-            if (!canGenerateAperture || isInterior)
+            if (canGenerateAperture && !isInterior)
             {
-                return false;
+                canGenerateAperture = false;
+                bindings.RequestExteriorAperture(draw);
             }
-            canGenerateAperture = false;
-            MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), draw.diffuse.Get(),
-                                draw.normal.Get(), draw.diffuseSRGB, &mask, gpu.apertureAtlasCS.Get(),
-                                draw.apertureEnvironmentMask.Get(), draw.apertureGlow.Get(),
-                                draw.apertureMaterialMask.Get());
+            return false;
         }
         valid = static_cast<bool>(mask);
         if (valid)
@@ -425,6 +420,8 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
         gpu.context->Unmap(job.mask.Get(), 0);
     }
     mesh.ready = true;
+    mesh.firstRevealId = nextRevealId;
+    nextRevealId += mesh.surfaces.size();
     InvalidatePlacement();
     return true;
 }
@@ -438,13 +435,16 @@ WindowMapping::PlacementSurfaces WindowMapping::GatherPlacementSurfaces(const Fr
     { return MappingSource{draw.owner, draw.model, draw.shape, draw.texture}; };
     for (const auto index : interior)
     {
-        for (const auto& surface : meshes[index].surfaces)
+        const auto& mesh = meshes[index];
+        for (size_t surfaceIndex = 0; surfaceIndex < mesh.surfaces.size(); ++surfaceIndex)
         {
+            const auto& surface = mesh.surfaces[surfaceIndex];
             if (frame.interiorHeight.Contains(surface.center.z))
             {
                 surfaces.inside.push_back(surface);
                 surfaces.owners.push_back(index);
-                surfaces.insideSources.push_back(sourceOf(meshes[index].draw));
+                surfaces.revealIds.push_back(mesh.firstRevealId + surfaceIndex);
+                surfaces.insideSources.push_back(sourceOf(mesh.draw));
             }
         }
     }
@@ -523,26 +523,67 @@ void WindowMapping::StartPlacement(const Frame& frame, PlacementSurfaces surface
             return result;
         });
 }
+// Snapshot plain geometry and report data for formatting and disk writes on the diagnostic worker.
+void WindowMapping::QueueDiagnostics(const Frame& frame)
+{
+    ++diagnosticSnapshotCount;
+    diagnosticsDirty = false;
+    std::vector<MappingShell> shells;
+    std::vector<MappingEntrance> entrances;
+    for (const auto& shell : frame.exterior->shells)
+    {
+        shells.push_back({shell.owner, shell.volume, shell.center, shell.radius});
+    }
+    for (const auto* list : {&frame.exterior->buildingEntrances, &frame.exterior->doors})
+    {
+        for (const auto& door : *list)
+        {
+            if (std::none_of(entrances.begin(), entrances.end(),
+                             [&](const MappingEntrance& entry) { return entry.exterior == door.exterior; }))
+            {
+                entrances.push_back({door.exterior, door.host, door.cell, door.outside, door.outsideYaw});
+            }
+        }
+    }
+    const auto path = settings.mappingLogDirectory / fmt::format("Windowsill-mapping-{:08X}.json", cell);
+    // The writer holds no Draw, frame, or scene snapshot and can finish after the room closes.
+    diagnosticWrite = ProcessLifetime<AsyncFileWriter>().Submit(
+        path,
+        [placement = placement, cell = cell, host = host, portal = doorPortal, volume = frame.hostVolume,
+         entrance = frame.exteriorEntrance, owners = frame.hostOwners, shells = std::move(shells),
+         entrances = std::move(entrances)]
+        {
+            const auto& surfaces = placement->surfaces;
+            std::ostringstream data;
+            WriteMappingSnapshot(data, cell, host, portal, volume, entrance, surfaces.inside, surfaces.outside,
+                                 surfaces.insideSources, surfaces.outsideSources, placement->placements,
+                                 placement->report, owners, shells, entrances);
+            return std::move(data).str();
+        },
+        true);
+    const auto& report = placement->report;
+    spdlog::info("Queued window mapping snapshot: {} ({} interior levels/{} rows, {} exterior levels/{} rows)",
+                 path.string(), report.interiorLevels.size(), report.interiorRows.size(),
+                 report.exteriorLevels.size(), report.exteriorRows.size());
+}
+
 // Refresh active mesh captures and publish placements after all copies complete.
 const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, RenderDevice& gpu,
                                                        DrawBindings& bindings)
 {
-    bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
     if (snapshot.lock() != frame.exterior || cell != frame.cell || host != frame.host)
     {
         Reset();
+        bindings.ClearExteriorAperture();
         snapshot = frame.exterior;
         cell = frame.cell;
         host = frame.host;
     }
+    bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
     if (diagnosticWrite.valid() &&
         diagnosticWrite.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
-        if (diagnosticWrite.get())
-        {
-            mappingDigest = pendingMappingDigest;
-        }
-        else
+        if (!diagnosticWrite.get())
         {
             spdlog::warn("Could not write window mapping snapshot for {:08X}", cell);
             dirty = diagnosticsDirty = true;
@@ -747,54 +788,22 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         {
             return windows;
         }
-        placement = placementWork.get();
+        placement = std::make_shared<const PlacementResult>(placementWork.get());
         mappingDirty = false;
         diagnosticsDirty = true;
     }
     dirty = false;
     windows.clear();
-    const auto& [inside, outside, insideSources, outsideSources, framedCircles, owners] = placement.surfaces;
-    const auto& placements = placement.placements;
-    const auto& report = placement.report;
     if (diagnosticsDirty && settings.mappingDiagnostics && !settings.mappingLogDirectory.empty())
     {
-        ++diagnosticSnapshotCount;
-        std::vector<MappingShell> shells;
-        std::vector<MappingEntrance> entrances;
-        for (const auto& shell : frame.exterior->shells)
-        {
-            shells.push_back({shell.owner, shell.volume, shell.center, shell.radius});
-        }
-        for (const auto* list : {&frame.exterior->buildingEntrances, &frame.exterior->doors})
-        {
-            for (const auto& door : *list)
-            {
-                if (std::none_of(entrances.begin(), entrances.end(),
-                                 [&](const MappingEntrance& e) { return e.exterior == door.exterior; }))
-                {
-                    entrances.push_back({door.exterior, door.host, door.cell, door.outside, door.outsideYaw});
-                }
-            }
-        }
-        std::ostringstream data;
-        WriteMappingSnapshot(data, cell, host, doorPortal, frame.hostVolume, frame.exteriorEntrance, inside,
-                             outside, insideSources, outsideSources, placements, report, frame.hostOwners,
-                             shells, entrances);
-        auto content = data.str();
-        const auto digest = std::hash<std::string>{}(content);
-        diagnosticsDirty = false;
-        if (mappingDigest != digest || diagnosticWrite.valid())
-        {
-            const auto path =
-                settings.mappingLogDirectory / fmt::format("Windowsill-mapping-{:08X}.json", cell);
-            pendingMappingDigest = digest;
-            diagnosticWrite = ProcessLifetime<AsyncFileWriter>().Submit(path, std::move(content));
-            spdlog::info(
-                "Queued window mapping snapshot: {} ({} interior levels/{} rows, {} exterior levels/{} rows)",
-                path.string(), report.interiorLevels.size(), report.interiorRows.size(),
-                report.exteriorLevels.size(), report.exteriorRows.size());
-        }
+        QueueDiagnostics(frame);
     }
+    const auto& surfaces = placement->surfaces;
+    const auto& inside = surfaces.inside;
+    const auto& outside = surfaces.outside;
+    const auto& owners = surfaces.owners;
+    const auto& revealIds = surfaces.revealIds;
+    const auto& placements = placement->placements;
     size_t paired = 0, estimated = 0, unsupportedFacades = 0;
     for (size_t i = 0; i < placements.size(); ++i)
     {
@@ -815,6 +824,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         const auto portal = FacadeWindowPortal(placements[i]);
         windows.push_back({std::move(pane), portal, inherited, placements[i].estimated});
         windows.back().sourceMesh = owners[i];
+        windows.back().revealId = revealIds[i];
         windows.back().roomNormal = WindowUnit(inside[i].normal);
         if (inside[i].estimatedAperture)
         {

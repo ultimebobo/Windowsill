@@ -12,7 +12,7 @@ StructuredBuffer<uint> Roots : register(t2);
 RWTexture2D<float> Mask : register(u0);
 cbuffer Parameters : register(b0)
 {
-    uint Width, Height, TreeCount, Unused;
+    uint Width, Height, TreeCount, FirstRow;
 };
 
 // Read one quantized source statistic from the packed material buffer.
@@ -41,6 +41,7 @@ uint MaterialFeature(uint2 pixel, uint feature)
 // Sum the learned image-feature decisions and classify the glass logit at its shared zero threshold.
 [numthreads(8, 8, 1)] void ClassifyMaterial(uint3 id : SV_DispatchThreadID)
 {
+    id.y += FirstRow;
     if (id.x >= Width || id.y >= Height)
     {
         return;

@@ -396,7 +396,21 @@ void CheckCancelledPaneRetirement(ID3D11Device& device)
                 std::all_of(leases.begin(), leases.end(), [](const auto& lease) { return lease.expired(); }),
             "pane cache retirement leaked GPU leases or ignored its slice limit");
 }
-// Verify material binding, generated masks, and cache lifetime.
+// Advance real material preparation across simulated frames until the requested pane is ready.
+void WaitForAperture(RenderDevice& gpu, DrawBindings& bindings, const std::vector<Draw>& panes,
+                     const Draw& expected)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do
+    {
+        bindings.PrepareApertures(panes);
+        gpu.context->Flush();
+        std::this_thread::yield();
+    } while (!bindings.FindAutomaticAperture(expected) && std::chrono::steady_clock::now() < deadline);
+    Require(bindings.FindAutomaticAperture(expected).has_value(), "aperture preparation did not finish");
+}
+
+// Verify ordinary and aperture draws with the retained GPU inputs.
 void CheckBindings(RenderDevice& gpu, const Config& settings)
 {
     DrawBindings bindings(gpu, settings);
@@ -434,6 +448,9 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(!bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture),
             "pending mask replaced the original window");
     bindings.PrepareApertures({draw, second});
+    Require(!bindings.FindAutomaticAperture(draw),
+            "first aperture submission waited for a GPU readback in the same frame");
+    WaitForAperture(gpu, bindings, {draw, second}, draw);
     Require(bindings.PrepareDraw(draw, model, params, 0, DrawCoverage::Aperture),
             "first generated mask was not available");
     ComPtr<ID3D11ShaderResourceView> firstMaterial;
@@ -448,9 +465,9 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     Require(sharedMaterial == firstMaterial, "Aliased diffuse views did not reuse the glass classification");
     Require(!bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
             "more than one mask was generated per frame");
-    bindings.PrepareApertures({draw, second});
+    WaitForAperture(gpu, bindings, {draw, second}, second);
     Require(bindings.PrepareDraw(second, model, params, 0, DrawCoverage::Aperture),
-            "second frame did not generate the next mask");
+            "the next material never completed");
     // A changed pane can retain a fresh SRV during a fallback discovery scan.
     // Shared pixels must keep their masks through all of those view changes.
     for (unsigned scan = 0; scan < 3; ++scan)
@@ -471,7 +488,7 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     auto withGlow = second;
     withGlow.apertureGlow = MakeDraw(*gpu.device.Get()).diffuse;
     Require(!bindings.FindAutomaticAperture(withGlow), "different glow inputs reused the cached mask");
-    bindings.PrepareApertures({second, withGlow});
+    WaitForAperture(gpu, bindings, {second, withGlow}, withGlow);
     Require(bindings.FindAutomaticAperture(withGlow).value_or(nullptr),
             "the draw path did not prepare a mask for the changed glow input");
     auto sameGlow = withGlow;
@@ -482,7 +499,7 @@ void CheckBindings(RenderDevice& gpu, const Config& settings)
     withMaterialMask.apertureMaterialMask = MakeDraw(*gpu.device.Get()).diffuse;
     Require(!bindings.FindAutomaticAperture(withMaterialMask),
             "different material evidence reused the cached mask");
-    bindings.PrepareApertures({second, withMaterialMask});
+    WaitForAperture(gpu, bindings, {second, withMaterialMask}, withMaterialMask);
     Require(bindings.FindAutomaticAperture(withMaterialMask).value_or(nullptr),
             "the draw path did not prepare a mask for changed material evidence");
     auto estimated = second;
@@ -882,7 +899,7 @@ void CheckExteriorWindowMaterials(RenderDevice& gpu, const Config& settings)
         {
             if (cached)
             {
-                bindings.PrepareApertures({window});
+                WaitForAperture(gpu, bindings, {window}, window);
                 Require(bindings.PrepareDraw(window, window.world, params, 0, DrawCoverage::Aperture),
                         "the room aperture fixture did not bind its coverage resources");
             }
@@ -1346,14 +1363,18 @@ void CheckMappingDiagnosticReuse(RenderDevice& gpu)
         std::this_thread::yield();
     }
     Require(mapping.DiagnosticSnapshotCount() == 1,
-            "initial placement did not serialize exactly one diagnostic snapshot");
+            "initial placement did not schedule exactly one diagnostic snapshot");
+    const auto& initialWindows = mapping.Update(frame, gpu, bindings);
+    Require(initialWindows.size() == 1, "the initial diagnostic did not accompany a mapped pane");
+    const auto revealId = initialWindows.front().revealId;
     for (unsigned scan = 0; scan < 5; ++scan)
     {
         frame.panes.front().diffuse = RetainTextureView(frame.panes.front().diffuse.Get());
-        Require(mapping.Update(frame, gpu, bindings).size() == 1,
-                "pane resource refresh lost the completed mapping");
+        const auto& refreshed = mapping.Update(frame, gpu, bindings);
+        Require(refreshed.size() == 1 && refreshed.front().revealId == revealId,
+                "pane resource refresh lost the completed mapping or restarted the reveal");
     }
-    Require(mapping.DiagnosticSnapshotCount() == 1, "view-only rediscovery serialized mapping JSON again");
+    Require(mapping.DiagnosticSnapshotCount() == 1, "view-only rediscovery scheduled mapping JSON again");
     mapping.RequestDiagnostics();
     mapping.Update(frame, gpu, bindings);
     Require(mapping.DiagnosticSnapshotCount() == 2,
@@ -1366,6 +1387,9 @@ void CheckMappingDiagnosticReuse(RenderDevice& gpu)
         std::this_thread::yield();
     }
     Require(mapping.DiagnosticSnapshotCount() == 3, "changed placement inputs kept obsolete diagnostics");
+    const auto& remapped = mapping.Update(frame, gpu, bindings);
+    Require(remapped.size() == 1 && remapped.front().revealId == revealId,
+            "a portal-only update restarted the reveal for unchanged window geometry");
     const auto output = directory / "Windowsill-mapping-00000001.json";
     // Drain queued writes through the same worker before removing this fixture's files.
     auto drain = ProcessLifetime<AsyncFileWriter>().Submit(output, "fixture complete");

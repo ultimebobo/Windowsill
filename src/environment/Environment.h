@@ -269,7 +269,7 @@ struct alignas(16) RenderParams
     Float4 apertureRight{};  // Room-space tangent and estimated aperture half width.
     Float4 waterDeep{}, waterShallow{}, waterReflection{}, waterLighting{};
     std::array<Float4, 3> waterLayers{}; // frequency, normal strength, wrapped scroll x/y
-    Float4 stainedGlass{0.75f, 0, 0, 0}; // original stained-glass opacity; remaining slots unused
+    Float4 stainedGlass{0.75f, 1, 0, 0}; // original stained glass opacity, room reveal blend
     Float4 landscapeLayers{};            // enabled, diffuse slots, sRGB slots, normal slots
     Mat4 terrainLODWorld{Mat4::Identity()}; // original outdoor model transform, before window mapping
     Float4 terrainLODRange{};               // captured outdoor loaded-region center XY and half extents

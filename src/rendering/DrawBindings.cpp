@@ -2,6 +2,7 @@
 #include "rendering/DrawBindings.h"
 #include "rendering/D3DHelpers.h"
 #include "windows/TextureAperture.h"
+#include "core/ProcessLifetime.h"
 
 namespace ws
 {
@@ -146,83 +147,157 @@ ID3D11ShaderResourceView* DrawBindings::ProfileAperture(unsigned index)
     return it->second.Get();
 }
 
+namespace
+{
+// Keep aperture refinement independent of room correspondence work.
+struct ApertureCpuWorker : LatestTaskWorker
+{
+};
+} // namespace
+
 // Distinguish a pending material from a cached result, including failed generation.
-std::optional<ID3D11ShaderResourceView*> DrawBindings::FindAutomaticAperture(const Draw& draw) const
+std::optional<ID3D11ShaderResourceView*> DrawBindings::FindAutomaticAperture(const Draw& draw,
+                                                                           bool includeExterior) const
 {
     const auto found = std::find_if(textureMasks.begin(), textureMasks.end(),
                                     [&](const auto& item) { return item.Matches(draw); });
-    if (found == textureMasks.end())
+    if (found != textureMasks.end())
     {
-        return std::nullopt;
+        return found->mask.Get();
     }
-    return found->mask.Get();
+    if (includeExterior && exteriorMask && exteriorMask->Matches(draw))
+    {
+        return exteriorMask->mask.Get();
+    }
+    return std::nullopt;
 }
 
-// Prepare at most one new interior material and report whether it used this frame's budget.
+// Cancel the outgoing facade analysis without waiting for any submitted GPU or CPU work.
+void DrawBindings::ClearExteriorAperture()
+{
+    exteriorMask.reset();
+    if (apertureJob && apertureJob->exterior)
+    {
+        apertureJob.reset();
+    }
+}
+
+// Release all material inputs when the renderer leaves the room.
+void DrawBindings::ClearApertures()
+{
+    apertureJob.reset();
+    textureMasks.clear();
+    exteriorMask.reset();
+}
+
+// Give interior materials first use of the shared aperture job and advance it once per world frame.
 bool DrawBindings::PrepareApertures(const std::vector<Draw>& panes)
 {
-    // Keep only resources used by this interior. Bound generation work to one
-    // new material per Present; subsequent draws reuse its texture-space mask.
-    std::erase_if(textureMasks,
-                  [&](const auto& item)
-                  {
-                      return std::none_of(panes.begin(), panes.end(),
-                                          [&](const Draw& pane) { return pane.hasUV && item.Matches(pane); });
-                  });
-    for (const auto& pane : panes)
+    // Match retained pixel inputs, including exposed mips, across pane refreshes.
+    const auto inUse = [&](const TextureMask& item)
     {
-        if (pane.hasUV && !FindAutomaticAperture(pane))
+        return std::any_of(panes.begin(), panes.end(),
+                           [&](const Draw& pane) { return pane.hasUV && item.Matches(pane); });
+    };
+    std::erase_if(textureMasks, [&](const TextureMask& item) { return !inUse(item); });
+    if (apertureJob && !apertureJob->exterior && !inUse(apertureJob->material))
+    {
+        apertureJob.reset();
+    }
+    if (!apertureJob)
+    {
+        const auto missing = std::find_if(panes.begin(), panes.end(), [&](const Draw& pane)
         {
-            TextureMask item{pane.diffuse,
-                             pane.normal,
-                             pane.apertureEnvironmentMask,
-                             pane.apertureGlow,
-                             pane.apertureMaterialMask,
-                             {},
-                             {},
-                             pane.diffuseSRGB,
-                             pane.autoAperture,
-                             pane.aperture};
-            HRESULT hr = S_FALSE;
-            if (pane.autoAperture)
-            {
-                hr = MakeTextureAperture(gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(),
-                                         pane.diffuse.Get(), pane.normal.Get(), pane.diffuseSRGB, &item.mask,
-                                         gpu.apertureAtlasCS.Get(), pane.apertureEnvironmentMask.Get(),
-                                         pane.apertureGlow.Get(), pane.apertureMaterialMask.Get());
-            }
-            if (FAILED(hr))
-            {
-                spdlog::warn("Texture aperture generation failed: {} ({:08X})", pane.texture,
-                             static_cast<unsigned>(hr));
-            }
-            else if (pane.autoAperture && settings.diagnostics)
-            {
-                spdlog::info(
-                    "Generated texture aperture: {} (environment mask {}, glow {}, material mask {})",
-                    pane.texture, pane.apertureEnvironmentMask ? "available" : "absent",
-                    pane.apertureGlow ? "available" : "absent",
-                    pane.apertureMaterialMask ? "available" : "absent");
-            }
-            auto* classificationMask = item.mask.Get();
-            if (!pane.autoAperture && pane.aperture < settings.apertures.size() &&
-                !settings.apertures[pane.aperture].glassOnly)
-            {
-                classificationMask = ProfileAperture(pane.aperture);
-            }
-            const auto classified = MakeStainedGlassMaterial(
-                gpu.device.Get(), gpu.context.Get(), gpu.stainedGlassCS.Get(), pane.diffuse.Get(),
-                pane.diffuseSRGB, classificationMask, &item.stainedGlass);
-            if (FAILED(classified))
-            {
-                spdlog::warn("Stained-glass classification failed: {} ({:08X})", pane.texture,
-                             static_cast<unsigned>(classified));
-            }
-            textureMasks.push_back(std::move(item));
-            return true;
+            return pane.hasUV && std::none_of(textureMasks.begin(), textureMasks.end(),
+                                             [&](const TextureMask& item) { return item.Matches(pane); });
+        });
+        if (missing == panes.end())
+        {
+            return false;
+        }
+        StartAperture(*missing, false);
+    }
+    try
+    {
+        if (!apertureJob->task || !apertureJob->task.Resume())
+        {
+            PublishAperture();
         }
     }
-    return false;
+    catch (...)
+    {
+        apertureJob.reset();
+        throw;
+    }
+    return true;
+}
+
+// Queue one exterior material. The next frame advances it in the same isolated D3D state.
+void DrawBindings::RequestExteriorAperture(const Draw& draw)
+{
+    if (!apertureJob)
+    {
+        StartAperture(draw, true);
+    }
+}
+
+// Hold input views and result storage for the lifetime of the suspended detector.
+void DrawBindings::StartAperture(const Draw& draw, bool exterior)
+{
+    auto job = std::make_unique<ApertureJob>();
+    job->material = {draw.diffuse, draw.normal, draw.apertureEnvironmentMask, draw.apertureGlow,
+                     draw.apertureMaterialMask, {}, {}, draw.diffuseSRGB, draw.autoAperture, draw.aperture};
+    job->texture = draw.texture;
+    job->exterior = exterior;
+    job->result = S_FALSE;
+    if (draw.autoAperture)
+    {
+        auto& material = job->material;
+        job->task = MakeTextureApertureIncrementally(
+            gpu.device.Get(), gpu.context.Get(), gpu.apertureCS.Get(), material.diffuse.Get(),
+            material.normal.Get(), material.srgb, material.mask.GetAddressOf(), gpu.apertureAtlasCS.Get(),
+            material.environmentMask.Get(), material.glow.Get(), material.materialMask.Get(), nullptr,
+            nullptr, &ProcessLifetime<ApertureCpuWorker>(), job->result);
+    }
+    apertureJob = std::move(job);
+}
+
+// Publish coverage only after all readbacks, fitting, and final GPU passes have been submitted.
+void DrawBindings::PublishAperture()
+{
+    auto job = std::move(apertureJob);
+    auto& material = job->material;
+    if (FAILED(job->result))
+    {
+        spdlog::warn("Texture aperture generation failed: {} ({:08X})", job->texture,
+                     static_cast<unsigned>(job->result));
+    }
+    if (job->exterior)
+    {
+        exteriorMask = std::move(material);
+        return;
+    }
+    if (SUCCEEDED(job->result) && material.automatic && settings.diagnostics)
+    {
+        spdlog::info("Generated texture aperture: {} (environment mask {}, glow {}, material mask {})",
+                     job->texture, material.environmentMask ? "available" : "absent",
+                     material.glow ? "available" : "absent", material.materialMask ? "available" : "absent");
+    }
+    auto* classificationMask = material.mask.Get();
+    if (!material.automatic && material.aperture < settings.apertures.size() &&
+        !settings.apertures[material.aperture].glassOnly)
+    {
+        classificationMask = ProfileAperture(material.aperture);
+    }
+    const auto classified = MakeStainedGlassMaterial(
+        gpu.device.Get(), gpu.context.Get(), gpu.stainedGlassCS.Get(), material.diffuse.Get(),
+        material.srgb, classificationMask, &material.stainedGlass);
+    if (FAILED(classified))
+    {
+        spdlog::warn("Stained-glass classification failed: {} ({:08X})", job->texture,
+                     static_cast<unsigned>(classified));
+    }
+    textureMasks.push_back(std::move(material));
 }
 // Upload constants for the next draw.
 bool DrawBindings::Upload(const RenderParams& params)

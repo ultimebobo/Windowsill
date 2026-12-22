@@ -88,8 +88,14 @@ class TextureMaskFixture final : public test::SoftwareDevice
         CheckD3D(ws::MakeTextureAperture(device.Get(), context.Get(), shader.Get(), color, normal, srgb,
                                          &output, atlasClassifier.Get(), environmentMask, glow,
                                          materialMask));
+        return ReadMask(*output.Get());
+    }
+
+    // Copy a finished mask so the fixture can compare both execution paths byte for byte.
+    std::vector<std::uint8_t> ReadMask(ID3D11ShaderResourceView& view)
+    {
         ComPtr<ID3D11Resource> resource;
-        output->GetResource(&resource);
+        view.GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture;
         CheckD3D(resource.As(&texture));
         D3D11_TEXTURE2D_DESC d{};
@@ -1686,6 +1692,58 @@ void CheckInvalidInput(TextureMaskFixture& fixture)
         "Invalid texture did not preserve the original window");
 }
 
+// The runtime detector must let frames continue while its CPU worker is busy.
+void CheckResumableAperture(TextureMaskFixture& fixture)
+{
+    std::vector<std::uint32_t> pixels(w * h, 0xff080808);
+    for (unsigned y = 4; y < 28; ++y)
+    {
+        for (unsigned x = 4; x < 60; ++x)
+        {
+            pixels[y * w + x] = x < 24 ? 0x00404040 : x < 32 ? 0xff080808 : x < 48 ? 0xffb0b0b0 : 0xff204080;
+        }
+    }
+    const auto diffuse = fixture.MakeTexture(w, h, pixels);
+    const auto expected = fixture.GenerateMask(diffuse.Get());
+    Require(expected[16 * w + 12] > 250 && expected[16 * w + 28] < 5,
+            "resumable aperture fixture did not distinguish glass and leading");
+
+    ws::LatestTaskWorker worker;
+    std::promise<void> releaseWorker, workerStarted;
+    auto holdWorker = worker.Submit([&workerStarted, release = releaseWorker.get_future()]
+                                  {
+                                      workerStarted.set_value();
+                                      release.wait();
+                                  });
+    workerStarted.get_future().get();
+    HRESULT result = E_FAIL;
+    ComPtr<ID3D11ShaderResourceView> mask;
+    auto task = ws::MakeTextureApertureIncrementally(
+        fixture.device.Get(), fixture.context.Get(), fixture.shader.Get(), diffuse.Get(), nullptr, false,
+        mask.GetAddressOf(), fixture.atlasClassifier.Get(), nullptr, nullptr, nullptr, nullptr, nullptr,
+        &worker, result);
+    for (unsigned frame = 0; frame < 20; ++frame)
+    {
+        // Simulate the engine restoring its own state between world frames.
+        fixture.context->ClearState();
+        Require(task.Resume() && !mask, "runtime aperture finished before the worker became available");
+        fixture.context->Flush();
+    }
+    releaseWorker.set_value();
+    holdWorker.get();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (task && std::chrono::steady_clock::now() < deadline)
+    {
+        fixture.context->ClearState();
+        task.Resume();
+        fixture.context->Flush();
+        std::this_thread::yield();
+    }
+    CheckD3D(result);
+    Require(mask && !task && fixture.ReadMask(*mask.Get()) == expected,
+            "yielding to world frames changed the completed aperture");
+}
+
 // Cached bytecode must create independent feature shaders for each graphics device.
 void CheckFeatureShaderDevices(TextureMaskFixture& fixture)
 {
@@ -1762,6 +1820,7 @@ int main()
 {
     TextureMaskFixture fixture;
     return test::Run({
+        {"background aperture generation", [&] { CheckResumableAperture(fixture); }},
         {"CheckStainedGlassClassification", [&] { CheckStainedGlassClassification(fixture); }},
         {"CheckMutedStainedGlassClassification", [&] { CheckMutedStainedGlassClassification(fixture); }},
         {"CheckGlassClassification", [&] { CheckGlassClassification(fixture); }},

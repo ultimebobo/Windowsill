@@ -192,6 +192,7 @@ add_library(Windowsill SHARED
   src/rendering/SceneRenderHook.h
   src/rendering/ProjectionPolicy.h
   src/rendering/WindowVisibility.h
+  src/rendering/WindowReveal.h
   src/rendering/RenderDevice.cpp
   src/rendering/RenderDevice.h
   src/rendering/RenderPipeline.cpp

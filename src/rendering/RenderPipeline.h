@@ -6,6 +6,7 @@
 #include "core/AsyncFileWriter.h"
 #include "rendering/SceneryReplayWindow.h"
 #include "rendering/ProjectionPolicy.h"
+#include "rendering/WindowReveal.h"
 #include "windows/WindowMapping.h"
 
 namespace ws
@@ -45,6 +46,9 @@ class RenderPipeline final
         bindings.ClearApertures();
         windowMapping.Reset();
         replayWindow.Reset();
+        windowReveal.Reset();
+        revealedSnapshot.reset();
+        revealedCell = 0;
     }
     // Arm an exact-view capture after the user enables diagnostics at the affected window.
     void RequestSceneryReplay()
@@ -79,7 +83,8 @@ class RenderPipeline final
     };
     // Render one view with private targets reused between eyes and one shared shadow update.
     void RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
-                    std::span<const MappedWindow* const> windows, const SceneCamera& camera, SceneViewport color,
+                    std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
+                    SceneViewport color,
                     DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass,
                     bool captureDiagnostics, std::optional<RenderParams>& shadowParams);
     // Initialize camera and shader constants using this frame's glass settings.
@@ -108,6 +113,9 @@ class RenderPipeline final
     DrawBindings bindings;
     ShadowPass shadows;
     WindowMapping windowMapping;
+    WindowReveal windowReveal;
+    std::weak_ptr<const Snapshot> revealedSnapshot;
+    RE::FormID revealedCell{};
     bool failed{};
     RE::FormID loggedCell{};
     bool replayCaptured{};

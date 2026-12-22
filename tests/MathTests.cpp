@@ -3,6 +3,7 @@
 #include "core/PortalMath.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/WindowVisibility.h"
+#include "rendering/WindowReveal.h"
 using namespace ws;
 using test::Require;
 namespace
@@ -96,6 +97,54 @@ void CheckWindowVisibility()
                                              &otherEye);
     Require(stereo.size() == 1 && stereo.front() == &stereoWindows[1],
             "the shared pane budget ignored a nearer window seen only by the other eye");
+}
+
+// Reveal a room full of eligible panes gradually and keep previously revealed panes stable.
+void CheckWindowReveal()
+{
+    using namespace std::chrono_literals;
+    struct Window
+    {
+        struct Bounds
+        {
+            Vec3 center;
+        } pane;
+        std::uint64_t revealId;
+    };
+    std::vector<Window> windows;
+    for (unsigned index = 0; index < 29; ++index)
+    {
+        windows.push_back({{{float(29 - index), 0, 0}}, index});
+    }
+    std::vector<const Window*> visible;
+    for (const auto& window : windows)
+    {
+        visible.push_back(&window);
+    }
+    const auto selected = std::span<const Window* const>(visible);
+    WindowReveal reveal;
+    const WindowReveal::Clock::time_point start{};
+    Require(reveal.Advance(selected, {}, start).empty(), "first frame submitted the room's exterior views");
+    const auto first = reveal.Advance(selected, {}, start + 16ms);
+    Require(first.size() == 1 && first.front().window == &windows.back() &&
+                first.front().opacity > 0 && first.front().opacity < 0.1f,
+            "first visible pane did not start a gentle blend");
+    for (unsigned frame = 2; frame <= windows.size(); ++frame)
+    {
+        Require(reveal.Advance(selected, {}, start + 16ms * frame).size() == frame,
+                "reveal submitted more than one new exterior view in a frame or dropped an eligible pane");
+    }
+    const auto complete = reveal.Advance(selected, {}, start + 1s);
+    Require(complete.size() == windows.size() &&
+                std::all_of(complete.begin(), complete.end(), [](const auto& pane) { return pane.opacity == 1; }),
+            "pane opacity did not converge to its full configured transparency");
+    std::reverse(visible.begin(), visible.end());
+    const auto reordered = reveal.Advance(selected, {}, start + 2s);
+    Require(reordered.size() == windows.size() && reordered.front().window == &windows.back() &&
+                reordered.front().opacity == 1,
+            "visible order or camera motion restarted the fade");
+    reveal.Reset();
+    Require(reveal.Advance(selected, {}, start + 3s).empty(), "entering a room reused its previous reveal");
 }
 
 // Check exterior clipping with an independent far plane.
@@ -227,6 +276,7 @@ int main()
     return test::Run({{"portal mapping", CheckPortalMapping},
                       {"frustum clipping", CheckFrustum},
                       {"unlimited and budgeted window visibility", CheckWindowVisibility},
+                      {"paced window reveal", CheckWindowReveal},
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},

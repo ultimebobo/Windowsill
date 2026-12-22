@@ -349,6 +349,23 @@ void CheckDiagnosticWrites(const std::filesystem::path& root)
         std::string content;
         file >> content;
         Require(content == "99", "stale queued diagnostics overwrote the latest mapping");
+        file.close();
+        const auto producer = std::this_thread::get_id();
+        // A numeric mapping snapshot must be formatted on the writer and skipped when identical.
+        const auto format = [producer]
+        {
+            Require(std::this_thread::get_id() != producer, "snapshot formatting blocked the producer");
+            return std::string{"formatted mapping"};
+        };
+        auto formatted = writer.Submit(output, format, true);
+        Require(formatted.wait_for(std::chrono::seconds(5)) == std::future_status::ready && formatted.get(),
+                "deferred diagnostic formatting failed");
+        std::filesystem::last_write_time(output, std::filesystem::last_write_time(output) - std::chrono::hours(1));
+        const auto timestamp = std::filesystem::last_write_time(output);
+        auto identical = writer.Submit(output, format, true);
+        Require(identical.wait_for(std::chrono::seconds(5)) == std::future_status::ready && identical.get() &&
+                    std::filesystem::last_write_time(output) == timestamp,
+                "unchanged diagnostic snapshot was rewritten");
         auto failure = writer.Submit(directory / "missing" / "mapping.json", "fixture");
         Require(failure.wait_for(std::chrono::seconds(5)) == std::future_status::ready && !failure.get(),
                 "failed diagnostic output was reported as successful");

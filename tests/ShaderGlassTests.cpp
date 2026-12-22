@@ -897,6 +897,17 @@ void ShaderFixture::CheckGlassColorAndRetention()
                 retainedLight[2] > retainedDark[2] + 25,
             "Original glass texture vanished against black scenery or opacity blended incorrectly");
     params.reflection.w = 0;
+    params.stainedGlass.y = 0;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(ReadPixel(10)[0] == 32, "the unrevealed window did not preserve the game glass");
+    params.stainedGlass.y = .5f;
+    UploadParameters();
+    restoreGlass();
+    Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
+    Require(std::abs(int(ReadPixel(10)[0]) - 16) <= 1, "the reveal did not blend over the original glass");
+    params.stainedGlass.y = 1;
     UploadParameters();
     restoreGlass();
     Composite(coloredGlass.srv.Get(), depthMatch.srv.Get(), true);
