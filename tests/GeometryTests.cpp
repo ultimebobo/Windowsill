@@ -4,6 +4,7 @@
 #include "geometry/GeometryPolicy.h"
 #include "geometry/HostGeometry.h"
 #include "geometry/GeometryRanges.h"
+#include "scene/ExteriorLODGlobals.h"
 #include "scene/SceneVisibility.h"
 #include "scene/ExteriorLODRoots.h"
 #include "geometry/TreeInstance.h"
@@ -40,6 +41,43 @@ void CheckIndependentLODRoots()
     Require(ws::ExteriorLODRoots(std::array{&terrain, &managerTerrain, &objects, &trees, &master}).size() ==
                 5,
             "a separate terrain-manager or master LOD branch was omitted");
+}
+
+// Prefer mapped VR terrain slots and supply the upstream master root offset for its matching runtime.
+void CheckOptionalVRTerrainLODGlobals()
+{
+    std::array<ws::TerrainLODRoot, 5> image{};
+    const auto base = reinterpret_cast<std::uintptr_t>(image.data());
+    constexpr auto slotSize = sizeof(ws::TerrainLODRoot);
+    constexpr REL::Version supportedVR{1, 4, 15, 0};
+    constexpr REL::Version otherVR{1, 4, 16, 0};
+    auto* const masterRoot = reinterpret_cast<ws::TerrainLODRoot*>(base + 0x2FE8D90);
+
+    const std::array incomplete{
+        REL::IDDB::mapping_t{516174, slotSize}, REL::IDDB::mapping_t{516170, 2 * slotSize},
+        REL::IDDB::mapping_t{516173, 3 * slotSize}, REL::IDDB::mapping_t{516171, 4 * slotSize}};
+    Require(ws::FindVRTerrainLODGlobals(incomplete, base, supportedVR) ==
+                ws::TerrainLODGlobals{&image[3], &image[1], &image[2], masterRoot},
+            "Skyrim VR 1.4.15 must use the upstream master root when ID 516172 is missing");
+    Require(ws::FindVRTerrainLODGlobals(incomplete, base, otherVR) ==
+                ws::TerrainLODGlobals{&image[3], &image[1], &image[2], nullptr},
+            "the fallback master root offset must only be used on its matching VR runtime");
+
+    auto complete = incomplete;
+    complete.back().id = 516172;
+    Require(ws::FindVRTerrainLODGlobals(complete, base, supportedVR) ==
+                ws::TerrainLODGlobals{&image[3], &image[1], &image[2], &image[4]},
+            "a mapped VR master root must take precedence over the fallback offset");
+
+    const std::array unavailable{REL::IDDB::mapping_t{516172, 0}, REL::IDDB::mapping_t{516171, slotSize}};
+    Require(ws::FindVRTerrainLODGlobals(unavailable, base, supportedVR) ==
+                ws::TerrainLODGlobals{nullptr, nullptr, nullptr, masterRoot},
+            "a zero offset must be treated as an unavailable mapping");
+    Require(ws::FindVRTerrainLODGlobals(unavailable, base, otherVR) == ws::TerrainLODGlobals{},
+            "absent or zero-offset VR globals must leave all terrain-manager slots empty");
+    int localLand = 1;
+    Require(ws::ExteriorLODRoots(std::array<int*, 5>{&localLand}) == std::vector<int*>{&localLand},
+            "local landscape must still be visited when no terrain-manager roots are available");
 }
 
 // Match the native distant-tree shader's packed translation, rotation, scale and visibility.
@@ -473,6 +511,7 @@ int main()
         {"reference geometry eligibility", CheckReferenceGeometryEligibility},
         {"editor marker flags", CheckEditorMarkers},
         {"independent terrain, object and tree LOD roots", CheckIndependentLODRoots},
+        {"optional VR terrain-manager LOD globals", CheckOptionalVRTerrainLODGlobals},
         {"packed distant-tree instance transforms", CheckDistantTreeInstances},
         {"app culling and animated static roots", CheckExteriorDetailVisibility},
         {"unsupported atmospheric fades and supported flames", CheckUnsupportedEffectFades},

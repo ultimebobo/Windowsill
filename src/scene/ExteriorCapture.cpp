@@ -6,12 +6,42 @@
 #include "scene/SceneTraversal.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/MotionCapture.h"
+#include "scene/ExteriorLODGlobals.h"
 #include "scene/ExteriorLODRoots.h"
+#include <REL/Offset2ID.h>
 
 namespace ws
 {
 namespace
 {
+// Retain the current exterior LOD branches while the capture coroutine is suspended.
+std::array<TerrainLODRoot, 5> RetainExteriorLODRoots(RE::TES& tes)
+{
+    if (!REL::Module::IsVR())
+    {
+        return {TerrainLODRoot{tes.lodLandRoot}, RE::BGSTerrainManager::GetLODLandRoot(),
+                RE::BGSTerrainManager::GetLODObjectRoot(), RE::BGSTerrainManager::GetTreeNode(),
+                RE::BGSTerrainManager::GetLODRoot()};
+    }
+
+    // Cache the global slots, whose current scene nodes can change between captures.
+    static const auto globals = []
+    {
+        const REL::Offset2ID mappings;
+        const auto& module = REL::Module::get();
+        return FindVRTerrainLODGlobals({mappings.begin(), mappings.end()}, module.base(), module.version());
+    }();
+    std::array<TerrainLODRoot, 5> roots{TerrainLODRoot{tes.lodLandRoot}};
+    for (std::size_t index = 0; index < globals.size(); ++index)
+    {
+        if (const auto* global = globals[index])
+        {
+            roots[index + 1] = *global;
+        }
+    }
+    return roots;
+}
+
 // Label resumed work without measuring wall time while its coroutine is suspended.
 void SetCaptureStage(ExteriorCapture& capture, profiling::CaptureStage stage)
 {
@@ -150,10 +180,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     // clutter can exhaust either the candidate limit or the retention budget.
     const auto collectLOD = [&](RE::BSGeometry* geometry, RE::FormID owner)
     { return collect(geometry, owner, true, false); };
-    const std::array<RE::NiPointer<RE::NiNode>, 5> rootOwners{
-        RE::NiPointer<RE::NiNode>{tes.lodLandRoot}, RE::BGSTerrainManager::GetLODLandRoot(),
-        RE::BGSTerrainManager::GetLODObjectRoot(), RE::BGSTerrainManager::GetTreeNode(),
-        RE::BGSTerrainManager::GetLODRoot()};
+    const auto rootOwners = RetainExteriorLODRoots(tes);
     const std::array<RE::NiNode*, 5> sourceRoots{rootOwners[0].get(), rootOwners[1].get(),
                                                  rootOwners[2].get(), rootOwners[3].get(),
                                                  rootOwners[4].get()};
