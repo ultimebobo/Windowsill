@@ -3,6 +3,7 @@
 #include "scene/SceneTypes.h"
 #include "scene/SceneVisibility.h"
 #include "core/AssetPath.h"
+#include "core/EngineClass.h"
 #include "core/IncrementalTask.h"
 #include "core/PerformanceProfiler.h"
 #include <type_traits>
@@ -65,27 +66,34 @@ inline std::string ModelName(RE::TESBoundObject* base)
     }
     return {};
 }
-// Read the winning diffuse texture name from a lighting material.
-inline std::string TextureName(RE::BSGeometry* geometry)
+// Verify the material's lighting base before accessing its common fields.
+inline const RE::BSLightingShaderMaterialBase* GeometryLightingMaterial(RE::BSGeometry* geometry)
 {
-    auto* property = geometry->lightingShaderProp_cast();
-    if (!property || !property->material)
+    const auto* property =
+        CheckedEngineCast<RE::BSLightingShaderProperty>(geometry->GetGeometryRuntimeData().shaderProperty.get());
+    return property ? CheckedEngineCast<RE::BSLightingShaderMaterialBase>(property->material) : nullptr;
+}
+// Read the winning diffuse texture name from a lighting material.
+inline std::string TextureName(const RE::BSLightingShaderMaterialBase& material)
+{
+    if (material.diffuseTexture && !material.diffuseTexture->name.empty())
     {
-        return {};
+        return Lowercase(material.diffuseTexture->name.c_str());
     }
-    auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(property->material);
-    if (material->diffuseTexture && !material->diffuseTexture->name.empty())
+    if (material.textureSet)
     {
-        return Lowercase(material->diffuseTexture->name.c_str());
-    }
-    if (material->textureSet)
-    {
-        if (const auto* name = material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse))
+        if (const auto* name = material.textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse))
         {
             return Lowercase(name);
         }
     }
     return {};
+}
+// Resolve a geometry's verified lighting material to its diffuse texture name.
+inline std::string TextureName(RE::BSGeometry* geometry)
+{
+    const auto* material = GeometryLightingMaterial(geometry);
+    return material ? TextureName(*material) : std::string{};
 }
 // Exclude editor markers regardless of the visibility policy of the current walk.
 inline bool IsEditorMarker(const RE::TESBoundObject* base)

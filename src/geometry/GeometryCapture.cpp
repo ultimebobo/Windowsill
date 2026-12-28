@@ -10,12 +10,12 @@
 #include "geometry/GeometryPolicy.h"
 #include "geometry/SurfacePolicy.h"
 #include "geometry/MotionCapture.h"
+#include "geometry/ShaderMaterialTextures.h"
 #include "rendering/RetainedTexture.h"
 #include <RE/N/NiInterpController.h>
 #include <RE/N/NiBillboardNode.h>
 #include <RE/B/BSDismemberSkinInstance.h>
-#include <RE/B/BSLightingShaderMaterialGlowmap.h>
-#include <RE/B/BSLightingShaderMaterialMultiLayerParallax.h>
+#include <RE/B/BSLightingShaderMaterialLandscape.h>
 
 namespace ws
 {
@@ -238,16 +238,15 @@ std::vector<EffectCurve> CaptureEffectAnimation(RE::BSShaderProperty* property)
 }
 
 // Copy stable inputs from the outdoor water shader, including authored ripple textures.
-bool CaptureWater(RE::BSShaderProperty& property, Draw& draw, const RE::TESWaterForm* type,
-                  RetainedTextureCache* textures)
+bool CaptureWater(const RE::BSWaterShaderProperty& property, const RE::BSWaterShaderMaterial& source,
+                  Draw& draw, const RE::TESWaterForm* type, RetainedTextureCache* textures)
 {
     using Flag = RE::BSWaterShaderProperty::WaterFlag;
-    const auto& flags = static_cast<RE::BSWaterShaderProperty&>(property).waterFlags;
+    const auto& flags = property.waterFlags;
     if (flags.any(Flag::kDisplacement, Flag::kUnderwater))
     {
         return false;
     }
-    const auto& source = static_cast<const RE::BSWaterShaderMaterial&>(*property.material);
     auto water = std::make_shared<WaterSurface>();
     auto& material = water->material;
     const auto color = [](const auto& value, float extra)
@@ -363,15 +362,23 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         draw.shaderFlags = property->flags.underlying();
         return true;
     }
-    if (!property->material)
+    const auto* material = property->material;
+    if (!material)
     {
         return false;
     }
-    if (property->GetMaterialType() == RE::BSShaderMaterial::Type::kWater)
+    using MaterialType = RE::BSShaderMaterial::Type;
+    const auto propertyType = property->GetMaterialType();
+    if (propertyType == MaterialType::kWater)
     {
-        return use == GeometryUse::Exterior &&
-               property->material->GetType() == RE::BSShaderMaterial::Type::kWater &&
-               CaptureWater(*property, draw, waterType, textures);
+        if (use != GeometryUse::Exterior || material->GetType() != MaterialType::kWater)
+        {
+            return false;
+        }
+        const auto* waterProperty = CheckedEngineCast<RE::BSWaterShaderProperty>(property);
+        const auto* waterMaterial = CheckedEngineCast<RE::BSWaterShaderMaterial>(material);
+        return waterProperty && waterMaterial &&
+               CaptureWater(*waterProperty, *waterMaterial, draw, waterType, textures);
     }
     using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
     if (UnsupportedRefraction(property->flags.any(Flag::kRefraction),
@@ -383,8 +390,8 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         }
         return {};
     }
-    auto* lighting = geometry->lightingShaderProp_cast();
-    const bool isEffect = property->GetMaterialType() == RE::BSShaderMaterial::Type::kEffect;
+    const auto* lighting = CheckedEngineCast<RE::BSLightingShaderProperty>(property);
+    const bool isEffect = propertyType == MaterialType::kEffect;
     if (UnsupportedEffectFades(isEffect, property->flags.any(Flag::kFalloff),
                                property->flags.any(Flag::kSoftEffect)))
     {
@@ -394,17 +401,28 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         }
         return {};
     }
-    if (!lighting && !isEffect)
+    const auto* lightingMaterial =
+        lighting ? CheckedEngineCast<RE::BSLightingShaderMaterialBase>(material) : nullptr;
+    const auto* effect = isEffect ? CheckedEngineCast<RE::BSEffectShaderMaterial>(material) : nullptr;
+    if (!lightingMaterial && !effect)
     {
         return {};
     }
-    auto* lightingMaterial =
-        lighting ? static_cast<RE::BSLightingShaderMaterialBase*>(property->material) : nullptr;
-    auto* effect = isEffect ? static_cast<RE::BSEffectShaderMaterial*>(property->material) : nullptr;
-    auto* material = property->material;
-    auto* diffuse = lightingMaterial ? lightingMaterial->diffuseTexture.get() : effect->sourceTexture.get();
     using MaterialFeature = RE::BSShaderMaterial::Feature;
     const auto feature = material->GetFeature();
+    const bool layeredLand =
+        feature == MaterialFeature::kMultiTexLand || feature == MaterialFeature::kMultiTexLandLODBlend;
+    const RE::BSLightingShaderMaterialLandscape* landscape = nullptr;
+    if (lightingMaterial && layeredLand)
+    {
+        // Custom landscape materials can report either feature with a different texture layout.
+        landscape = CheckedEngineCast<RE::BSLightingShaderMaterialLandscape>(material);
+        if (!landscape)
+        {
+            return false;
+        }
+    }
+    auto* diffuse = lightingMaterial ? lightingMaterial->diffuseTexture.get() : effect->sourceTexture.get();
     draw.materialFeature = static_cast<std::int32_t>(feature);
     draw.shaderFlags = property->flags.underlying();
     draw.diffuseRenderTarget = lightingMaterial ? lightingMaterial->diffuseRenderTargetSourceIndex : -1;
@@ -412,13 +430,10 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     {
         ++selection->renderTargetMaterials;
     }
-    const bool layeredLand =
-        feature == MaterialFeature::kMultiTexLand || feature == MaterialFeature::kMultiTexLandLODBlend;
-    if (lightingMaterial && layeredLand)
+    if (landscape)
     {
-        const auto& land = *static_cast<RE::BSLightingShaderMaterialLandscape*>(lightingMaterial);
         draw.landscapeLayers = std::make_shared<LandscapeSurface>(CaptureLandscapeLayers(
-            land, [&](RE::NiSourceTexture* texture) { return TextureView(texture, draw, textures); }));
+            *landscape, [&](RE::NiSourceTexture* texture) { return TextureView(texture, draw, textures); }));
         const auto first =
             std::find_if(draw.landscapeLayers->diffuse.begin(), draw.landscapeLayers->diffuse.end(),
                          [](const auto& texture) { return texture != nullptr; });
@@ -450,34 +465,13 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         {
             draw.normalOwner = RE::NiPointer<RE::NiSourceTexture>{normal};
         }
-        using MaterialFeature = RE::BSShaderMaterial::Feature;
-        const auto feature = lightingMaterial->GetFeature();
-        if (feature == MaterialFeature::kGlowMap)
-        {
-            draw.apertureGlow = TextureView(
-                static_cast<RE::BSLightingShaderMaterialGlowmap*>(lightingMaterial)->glowTexture.get(), draw,
-                textures);
-        }
-        else if (feature == MaterialFeature::kEnvironmentMap)
-        {
-            draw.apertureEnvironmentMask = TextureView(
-                static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envMaskTexture.get(),
-                draw, textures);
-        }
-        else if (feature == MaterialFeature::kMultilayerParallax)
-        {
-            draw.apertureEnvironmentMask =
-                TextureView(static_cast<RE::BSLightingShaderMaterialMultiLayerParallax*>(lightingMaterial)
-                                ->envMaskTexture.get(),
-                            draw, textures);
-        }
-    }
-    if (use == GeometryUse::InteriorGlass && lightingMaterial &&
-        lightingMaterial->GetFeature() == RE::BSShaderMaterial::Feature::kEnvironmentMap)
-    {
+        const auto optionalTextures =
+            ReadLightingMaterialTextures(*lightingMaterial, feature, use == GeometryUse::InteriorGlass);
+        draw.apertureGlow = TextureView(optionalTextures.glow, draw, textures);
+        draw.apertureEnvironmentMask = TextureView(optionalTextures.environmentMask, draw, textures);
         draw.environment =
-            TextureView(static_cast<RE::BSLightingShaderMaterialEnvmap*>(lightingMaterial)->envTexture.get(),
-                        draw, textures, D3D11_SRV_DIMENSION_TEXTURECUBE);
+            TextureView(optionalTextures.environment, draw, textures, D3D11_SRV_DIMENSION_TEXTURECUBE);
+        draw.terrainNoise = TextureView(optionalTextures.terrainNoise, draw, textures);
     }
     draw.uvTransform = MaterialUVTransform(
         *material, RE::BSShaderManager::State::GetSingleton().textureTransformCurrentBuffer);
@@ -520,12 +514,12 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
         draw.surface = {data.alphaProperty->alphaThreshold / 255.0f,
                         static_cast<float>((data.alphaProperty->alphaFlags >> 10) & 7), draw.surface.z, 0};
     }
-    draw.texture = effect ? NormalizeAssetPath(effect->sourceTexturePath.c_str()) : TextureName(geometry);
+    draw.texture = lightingMaterial ? TextureName(*lightingMaterial)
+                                    : NormalizeAssetPath(effect->sourceTexturePath.c_str());
     draw.shape = geometry->name.empty() ? "" : Lowercase(geometry->name.c_str());
     const bool landLOD = property->flags.any(Flag::kLODLandscape) || feature == MaterialFeature::kLODLand ||
                          feature == MaterialFeature::kLODLandNoise;
-    draw.landscape = landLOD || feature == MaterialFeature::kMultiTexLand ||
-                     feature == MaterialFeature::kMultiTexLandLODBlend;
+    draw.landscape = landLOD || layeredLand;
     if (landLOD)
     {
         const auto& range = RE::BSShaderManager::State::GetSingleton().loadedRange;
@@ -533,14 +527,7 @@ bool CaptureMaterial(RE::BSGeometry* geometry, Draw& draw, GeometryUse use, Sele
     }
     draw.detail.x = property->flags.any(Flag::kModelSpaceNormals) || landLOD ? 1.f : 0.f;
     draw.detail.y = landLOD ? 1.f : 0.f;
-    if (lightingMaterial && feature == MaterialFeature::kLODLandNoise)
-    {
-        draw.terrainNoise =
-            TextureView(static_cast<RE::BSLightingShaderMaterialLODLandscape*>(lightingMaterial)
-                            ->landscapeNoiseTexture.get(),
-                        draw, textures);
-        draw.detail.z = draw.terrainNoise ? 1.f : 0.f;
-    }
+    draw.detail.z = draw.terrainNoise ? 1.f : 0.f;
     const bool objectLOD = property->flags.any(Flag::kLODObjects, Flag::kHDLODObjects) ||
                            feature == MaterialFeature::kLODObjectsHD;
     draw.distant = landLOD || objectLOD;
@@ -634,9 +621,22 @@ std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const st
     auto* triangles = geometry.AsTriShape();
     const auto& data = geometry.GetGeometryRuntimeData();
     auto* buffers = data.rendererData;
-    auto* property = geometry.lightingShaderProp_cast();
+    const auto* property = CheckedEngineCast<RE::BSLightingShaderProperty>(data.shaderProperty.get());
     if (!triangles || !buffers || !buffers->vertexBuffer || !buffers->indexBuffer || data.skinInstance ||
         !property || !property->material || geometry.HasAnimation())
+    {
+        return {};
+    }
+    const auto* lighting = CheckedEngineCast<RE::BSLightingShaderMaterialBase>(property->material);
+    if (!lighting)
+    {
+        return {};
+    }
+    const auto& material = *lighting;
+    using Feature = RE::BSShaderMaterial::Feature;
+    const auto feature = material.GetFeature();
+    // Layered terrain depends on inputs outside the rigid pane cache key.
+    if (feature == Feature::kMultiTexLand || feature == Feature::kMultiTexLandLODBlend)
     {
         return {};
     }
@@ -682,8 +682,6 @@ std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const st
     append(geometry.worldBound.center);
     append(geometry.worldBound.radius);
     append(property->flags.underlying());
-    const auto& material = *static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
-    const auto feature = material.GetFeature();
     append(feature);
     const auto uv = MaterialUVTransform(
         material, RE::BSShaderManager::State::GetSingleton().textureTransformCurrentBuffer);
@@ -710,25 +708,14 @@ std::string PaneFingerprint(RE::BSGeometry& geometry, RE::FormID owner, const st
     };
     texture(material.diffuseTexture.get());
     texture(material.normalTexture.get());
-    using Feature = RE::BSShaderMaterial::Feature;
-    if (feature == Feature::kGlowMap)
-    {
-        texture(static_cast<const RE::BSLightingShaderMaterialGlowmap&>(material).glowTexture.get());
-    }
-    if (feature == Feature::kEnvironmentMap)
-    {
-        const auto& environment = static_cast<const RE::BSLightingShaderMaterialEnvmap&>(material);
-        texture(environment.envMaskTexture.get());
-        texture(environment.envTexture.get());
-    }
-    if (feature == Feature::kMultilayerParallax)
-    {
-        texture(static_cast<const RE::BSLightingShaderMaterialMultiLayerParallax&>(material)
-                    .envMaskTexture.get());
-    }
+    const auto optionalTextures = ReadLightingMaterialTextures(material, feature, true);
+    texture(optionalTextures.glow);
+    texture(optionalTextures.environmentMask);
+    texture(optionalTextures.environment);
+    texture(optionalTextures.terrainNoise);
     key.append(model);
     key.push_back('\0');
-    key.append(TextureName(&geometry));
+    key.append(TextureName(material));
     key.push_back('\0');
     key.append(geometry.name.empty() ? "" : geometry.name.c_str());
     return key;

@@ -13,11 +13,8 @@ namespace
 // Use the material's active diffuse texture when verifying authored coverage.
 RE::NiSourceTexture* WindowDiffuse(RE::BSGeometry* geometry)
 {
-    const auto* property = geometry->lightingShaderProp_cast();
-    return property && property->material
-               ? static_cast<const RE::BSLightingShaderMaterialBase*>(property->material)
-                     ->diffuseTexture.get()
-               : nullptr;
+    const auto* material = GeometryLightingMaterial(geometry);
+    return material ? material->diffuseTexture.get() : nullptr;
 }
 
 // Keep the same verified aperture selection for rendering and geometry analysis.

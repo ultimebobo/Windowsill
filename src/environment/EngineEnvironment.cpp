@@ -1,5 +1,7 @@
+// Read outdoor weather, lighting, and precipitation from the live scene.
 #include "environment/EngineEnvironment.h"
 #include "environment/EngineColors.h"
+#include "core/EngineClass.h"
 #include "core/ProcessLifetime.h"
 #include <RE/B/BSParticleShaderProperty.h>
 #include <RE/B/BSParticleShaderCubeEmitter.h>
@@ -110,6 +112,7 @@ Environment EvaluateWeatherRecord(RE::TESWeather* weather, float hour, const std
     return environment;
 }
 
+// Use live wind from a compatible rain or snow emitter when one is present.
 std::optional<Float4> ReadPrecipitationWind(RE::Sky* sky)
 {
     if (!sky || !sky->precip || !sky->precip->currentPrecip)
@@ -131,7 +134,12 @@ std::optional<Float4> ReadPrecipitationWind(RE::Sky* sky)
         {
             continue;
         }
-        const auto wind = static_cast<RE::BSParticleShaderCubeEmitter*>(emitter.get())->windVelocity;
+        const auto* cubeEmitter = CheckedEngineCast<RE::BSParticleShaderCubeEmitter>(emitter.get());
+        if (!cubeEmitter)
+        {
+            continue;
+        }
+        const auto wind = cubeEmitter->windVelocity;
         if (std::isfinite(wind.x) && std::isfinite(wind.y) && std::isfinite(wind.z))
         {
             return Float4{wind.x, wind.y, wind.z, 0};

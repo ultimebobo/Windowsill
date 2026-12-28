@@ -1,6 +1,7 @@
 // Replay captured terrain materials through production bindings and scenery shaders on WARP.
 #include "TestSupport.h"
 #include "geometry/LandscapeMaterial.h"
+#include "geometry/ShaderMaterialTextures.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/VertexLayout.h"
 #include "geometry/TerrainLOD.h"
@@ -42,6 +43,73 @@ struct MaterialFixture
     std::array<FixtureTexture, 5> landscapeDiffuseTexture, landscapeNormalTexture;
     unsigned numLandscapeTextures{5};
 };
+
+struct ReplacementLightingMaterialFixture final : RE::BSLightingShaderMaterialBase
+{
+    std::array<std::uintptr_t, 16> nonTextureFields{};
+    Feature feature{};
+
+    // Let one replacement layout report different stock shader features.
+    Feature GetFeature() const override
+    {
+        return feature;
+    }
+
+    // The test only reads the existing material.
+    RE::BSShaderMaterial* Create() override
+    {
+        return nullptr;
+    }
+};
+
+struct IncompatibleShaderMaterialFixture final : RE::BSShaderMaterial
+{
+    Type type{};
+
+    // Report the shader category without supplying its engine subclass layout.
+    Type GetType() const override
+    {
+        return type;
+    }
+};
+
+// Exercise the checked casts and shared texture reader with replacement engine materials.
+void CheckShaderMaterialLayouts()
+{
+    using Feature = RE::BSShaderMaterial::Feature;
+    using Type = RE::BSShaderMaterial::Type;
+    ReplacementLightingMaterialFixture replacement;
+    replacement.nonTextureFields.fill(1);
+    const RE::BSShaderMaterial* material = &replacement;
+    Require(CheckedEngineCast<RE::BSLightingShaderMaterialBase>(material) == &replacement,
+            "a compatible lighting subclass lost access to common textures");
+    for (const auto feature : {Feature::kMultiTexLand, Feature::kMultiTexLandLODBlend})
+    {
+        replacement.feature = feature;
+        Require(!CheckedEngineCast<RE::BSLightingShaderMaterialLandscape>(material),
+                "a replacement material with a native landscape feature passed the capture guard");
+    }
+    for (const auto feature : {Feature::kGlowMap, Feature::kEnvironmentMap,
+                               Feature::kMultilayerParallax, Feature::kLODLandNoise})
+    {
+        replacement.feature = feature;
+        const auto textures = ReadLightingMaterialTextures(replacement, material->GetFeature(), true);
+        Require(!textures.glow && !textures.environmentMask && !textures.environment && !textures.terrainNoise,
+                "the optional texture reader accepted a mismatched lighting layout");
+    }
+    IncompatibleShaderMaterialFixture incompatible;
+    material = &incompatible;
+    incompatible.type = Type::kLighting;
+    Require(material->GetType() == Type::kLighting &&
+                !CheckedEngineCast<RE::BSLightingShaderMaterialBase>(material),
+            "a matching category allowed an incompatible lighting layout");
+    incompatible.type = Type::kEffect;
+    Require(material->GetType() == Type::kEffect && !CheckedEngineCast<RE::BSEffectShaderMaterial>(material),
+            "a matching category allowed an incompatible effect layout");
+    incompatible.type = Type::kWater;
+    Require(material->GetType() == Type::kWater && !CheckedEngineCast<RE::BSWaterShaderMaterial>(material),
+            "a matching category allowed an incompatible water layout");
+}
 
 struct PreferenceFixture
 {
@@ -599,6 +667,7 @@ void CheckSceneryDiagnostics(ws::RenderDevice& gpu)
 void CheckLandscapeRendering(ws::RenderDevice& gpu, const ws::Config& settings)
 {
     using namespace ws;
+    CheckShaderMaterialLayouts();
     gpu.context->ClearState();
     Require(gpu.Resize(64, 64, 1), "terrain targets unavailable");
     MaterialFixture source;
