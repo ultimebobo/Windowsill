@@ -239,6 +239,62 @@ void CheckRetention(ID3D11Device& device)
                         sizeof(TransformTrack) + track->samples.capacity() * sizeof(TransformSample),
             "a retained skin group failed to share its sampled animation track");
 }
+// Keep nearby building surfaces when layered terrain competes for the exterior budget.
+void CheckTerrainAndStructureRetention(ID3D11Device& device)
+{
+    auto skyline = MakeDraw(device);
+    skyline.distant = true;
+    skyline.landscape = true;
+    auto window = MakeDraw(device);
+    window.windowCandidate = true;
+    std::vector<Draw> candidates{skyline, window};
+
+    D3D11_TEXTURE2D_DESC layerDescription{};
+    layerDescription.Width = layerDescription.Height = 256;
+    layerDescription.MipLevels = layerDescription.ArraySize = layerDescription.SampleDesc.Count = 1;
+    layerDescription.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    layerDescription.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    for (unsigned tile = 0; tile < 4; ++tile)
+    {
+        auto terrain = MakeDraw(device);
+        terrain.landscape = true;
+        auto layers = std::make_shared<LandscapeSurface>();
+        layers->diffuse[0] = terrain.diffuse;
+        ComPtr<ID3D11Texture2D> texture;
+        RequireD3D(device.CreateTexture2D(&layerDescription, nullptr, &texture));
+        RequireD3D(device.CreateShaderResourceView(texture.Get(), nullptr, &layers->normal[0]));
+        terrain.landscapeLayers = std::move(layers);
+        candidates.push_back(std::move(terrain));
+    }
+    for (const RE::FormID owner : {1u, 2u})
+    {
+        auto wall = MakeDraw(device);
+        wall.structure = true;
+        wall.owner = owner;
+        wall.vertices = MakeBuffer(device, 192 * 1024, D3D11_BIND_VERTEX_BUFFER);
+        candidates.push_back(std::move(wall));
+    }
+
+    // Exercise the same selection with the resource limit and the draw limit independently.
+    for (const auto& [maxDraws, maxMiB] : {std::pair{12u, 1u}, std::pair{5u, 4u}})
+    {
+        Config settings;
+        settings.maxDraws = maxDraws;
+        settings.maxRetainedMiB = maxMiB;
+        Snapshot snapshot;
+        snapshot.geometry = candidates;
+        RetainWithinBudget(snapshot, settings);
+        Require(snapshot.supportedStructures == 2 && snapshot.retainedStructures == 2,
+                "layered terrain left windows and skyline visible but starved both buildings");
+        const auto count = [&](auto predicate) { return std::ranges::count_if(snapshot.geometry, predicate); };
+        Require(count([](const Draw& draw) { return draw.distant; }) == 1 &&
+                    count([](const Draw& draw) { return draw.windowCandidate; }) == 1 &&
+                    count([](const Draw& draw) { return draw.landscapeLayers != nullptr; }) >= 1,
+                "building coverage displaced the skyline, window, or all layered terrain");
+        Require(snapshot.geometry.size() <= maxDraws && snapshot.retainedBytes <= maxMiB * 1024 * 1024,
+                "scenery coverage exceeded the capture budget");
+    }
+}
 // Check the production budgeting coroutine yields before processing a large candidate set.
 void CheckIncrementalRetention(ID3D11Device& device)
 {
@@ -2237,6 +2293,7 @@ int main(int argc, char** argv)
         RequireD3D(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                      &device, nullptr, nullptr));
         CheckRetention(*device.Get());
+        CheckTerrainAndStructureRetention(*device.Get());
         CheckIncrementalRetention(*device.Get());
         CheckPaneCaptureReuse(*device.Get());
         CheckCancelledPaneRetirement(*device.Get());

@@ -322,13 +322,20 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     co_await retainPass([](const Draw& draw) { return draw.distant && draw.water; },
                         std::max(1u, settings.maxDraws / 16), limit / 16);
     co_await retainPass(distant, settings.maxDraws / 4, limit / 4);
-    co_await retainPass([](const Draw& draw)
-                        { return !draw.distant && (draw.windowCandidate || draw.landscape || draw.water); },
-                        settings.maxDraws, limit);
-    // A building's first broad opaque surface gets a chance before other
-    // references can spend the budget on all of their material groups.
-    co_await retainPass([&](const Draw& draw) { return draw.structure && !covered.contains(draw.owner); },
-                        settings.maxDraws, limit);
+    // Keep facade windows and nearby terrain and water ahead of ordinary detail.
+    const auto localEssential = [](const Draw& draw)
+    { return !draw.distant && (draw.windowCandidate || draw.landscape || draw.water); };
+    if (!supported.empty())
+    {
+        // Share the remaining capacity with buildings before layered terrain can fill it.
+        const auto firstDrawLimit = retained.size() + (settings.maxDraws - retained.size()) / 2;
+        const auto firstByteLimit = snapshot.retainedBytes + (limit - snapshot.retainedBytes) / 2;
+        co_await retainPass(localEssential, static_cast<unsigned>(firstDrawLimit), firstByteLimit);
+        // Give each building a broad opaque surface before keeping additional material groups.
+        co_await retainPass([&](const Draw& draw) { return draw.structure && !covered.contains(draw.owner); },
+                            settings.maxDraws, limit);
+    }
+    co_await retainPass(localEssential, settings.maxDraws, limit);
     // Small moving features can still be prominent through a window. Give the
     // closest ones a bounded share of the space left after static essentials.
     const auto motionDrawLimit =
