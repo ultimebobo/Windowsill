@@ -383,6 +383,18 @@ bool RenderDevice::Resize(unsigned colorWidth, unsigned colorHeight, unsigned sa
     return true;
 }
 
+// Fill sky pixels left by the solid exterior passes inside the active window scissor.
+void RenderDevice::DrawExteriorSky()
+{
+    context->OMSetDepthStencilState(exteriorDepthRead.Get(), 0);
+    context->OMSetBlendState(opaque.Get(), nullptr, ~0u);
+    context->RSSetState(windowRaster.Get());
+    context->IASetInputLayout(nullptr);
+    context->VSSetShader(skyVS.Get(), nullptr, 0);
+    context->PSSetShader(skyPS.Get(), nullptr, 0);
+    context->Draw(3, 0);
+}
+
 // Allocate sampleable depth for passes that also write to the exterior depth buffer.
 bool RenderDevice::PrepareSceneryDepthCopy()
 {

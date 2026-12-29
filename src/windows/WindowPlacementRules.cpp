@@ -58,6 +58,201 @@ std::vector<std::uint8_t> InteriorWindowOverlays(std::span<const WindowSurface> 
     return ignored;
 }
 
+// Remove copies of surrounding buildings when their glazing is outside the linked shell.
+void IgnoreExteriorSetDressing(const WindowPlacementInput& input, std::vector<std::uint8_t>& ignored)
+{
+    Mat4 toExterior{};
+    if (!input.hostVolume.valid || input.insideSources.size() != input.inside.size() ||
+        input.surroundingModels.empty() || !Inverse(input.doorPortal, toExterior))
+    {
+        return;
+    }
+
+    struct Reference
+    {
+        std::string_view model;
+        std::vector<size_t> panes;
+        bool reachesHost{};
+    };
+    std::map<std::uint32_t, Reference> references;
+    const float scale = std::sqrt(Distance2(TransformDirection(toExterior, {1, 0, 0}), {}));
+    for (size_t index = 0; index < input.inside.size(); ++index)
+    {
+        const auto& pane = input.inside[index];
+        const auto& source = input.insideSources[index];
+        if (!source.owner || !ValidWindowSurface(pane))
+        {
+            continue;
+        }
+        auto& reference = references[source.owner];
+        reference.model = source.model;
+        reference.panes.push_back(index);
+        const float allowance = .2f * std::min(pane.width, pane.height) * scale;
+        reference.reachesHost |=
+            input.hostVolume.DistanceSquared(Transform(toExterior, pane.center)) <= allowance * allowance;
+    }
+
+    std::vector<const Reference*> scenery;
+    std::string_view firstModel;
+    bool multipleModels = false;
+    unsigned localReferences = 0;
+    for (const auto& [owner, reference] : references)
+    {
+        if (reference.reachesHost)
+        {
+            ++localReferences;
+        }
+        else if (!reference.model.empty() && std::ranges::contains(input.surroundingModels, reference.model))
+        {
+            multipleModels |= !firstModel.empty() && firstModel != reference.model;
+            firstModel = reference.model;
+            scenery.push_back(&reference);
+        }
+    }
+    // A single reused model or one local pane does not establish a copied district.
+    if (!multipleModels || localReferences < 2)
+    {
+        return;
+    }
+    ignored.resize(input.inside.size());
+    for (const auto* reference : scenery)
+    {
+        for (const auto index : reference->panes)
+        {
+            ignored[index] = 1;
+        }
+    }
+}
+
+// Register nearby copies of glazing using the doorway pose and the spacing between openings.
+void MatchAttachedGlazing(const WindowPlacementInput& input, const WindowMatchReport& report,
+                          std::span<WindowPlacement> placements)
+{
+    Mat4 toExterior{};
+    if (!input.entrance || input.insideSources.size() != input.inside.size() ||
+        input.outsideSources.size() != input.outside.size() ||
+        !std::ranges::any_of(input.outsideSources, &MappingSource::attached) ||
+        !Inverse(input.doorPortal, toExterior))
+    {
+        return;
+    }
+    struct Choice
+    {
+        size_t index{SIZE_MAX};
+        float distance{INFINITY};
+        bool corroborated{}, unique{};
+
+        // Keep only an unambiguous closest opening.
+        void Consider(size_t candidate, float separation, bool supported)
+        {
+            if (supported != corroborated)
+            {
+                if (supported)
+                {
+                    *this = {candidate, separation, true, true};
+                }
+            }
+            else if (separation < distance)
+            {
+                *this = {candidate, separation, supported, distance - separation > 1.f};
+            }
+            else if (separation - distance <= 1.f)
+            {
+                unique = false;
+            }
+        }
+    };
+    struct Candidate
+    {
+        size_t source, target;
+        Vec3 offset;
+    };
+    std::vector<Candidate> candidates;
+    for (size_t target = 0; target < report.exteriorOpenings.size(); ++target)
+    {
+        const auto& outside = report.exteriorOpenings[target];
+        const auto& tag = input.outsideSources[outside.pieces.front()];
+        if (!tag.attached || tag.model.empty() ||
+            !std::ranges::all_of(outside.pieces, [&](size_t piece)
+                                 { return input.outsideSources[piece].owner == tag.owner; }))
+        {
+            continue;
+        }
+        const auto& wall = outside.surface;
+        const Vec3 tangent{-wall.normal.y, wall.normal.x, 0};
+        for (size_t source = 0; source < report.interiorOpenings.size(); ++source)
+        {
+            const auto& inside = report.interiorOpenings[source];
+            const auto& pane = inside.surface;
+            const auto facing = WindowUnit(TransformDirection(toExterior, {-pane.normal.x, -pane.normal.y, 0}));
+            if (input.insideSources[inside.pieces.front()].model != tag.model ||
+                WindowDot(facing, wall.normal) < .965f || WindowShapeDifference(pane, wall) > .25f)
+            {
+                continue;
+            }
+            const auto offset = Transform(toExterior, pane.center) - wall.center;
+            if (std::abs(offset.z) > .65f * wall.height ||
+                std::abs(WindowDot(offset, tangent)) > 1.5f * wall.width ||
+                std::abs(WindowDot(offset, wall.normal)) > wall.width)
+            {
+                continue;
+            }
+            candidates.push_back({source, target, offset});
+        }
+    }
+    std::vector<Choice> nearestOutside(report.interiorOpenings.size());
+    std::vector<Choice> nearestInside(report.exteriorOpenings.size());
+    for (const auto& candidate : candidates)
+    {
+        const auto& wall = report.exteriorOpenings[candidate.target].surface;
+        const bool supported = std::ranges::any_of(candidates, [&](const Candidate& other)
+        {
+            if (other.source == candidate.source || other.target == candidate.target)
+            {
+                return false;
+            }
+            const auto& neighbor = report.exteriorOpenings[other.target].surface;
+            const auto span = neighbor.center - wall.center;
+            const float width = std::min(wall.width, neighbor.width);
+            const float tolerance = .3f * width;
+            return WindowDot(wall.normal, neighbor.normal) >= .985f && std::abs(span.z) <= tolerance &&
+                   std::abs(WindowDot(span, wall.normal)) <= tolerance &&
+                   Distance2(wall.center, neighbor.center) >= width * width &&
+                   Distance2(candidate.offset, other.offset) <= tolerance * tolerance;
+        });
+        const float distance = WindowDot(candidate.offset, candidate.offset);
+        nearestOutside[candidate.source].Consider(candidate.target, distance, supported);
+        nearestInside[candidate.target].Consider(candidate.source, distance, supported);
+    }
+
+    auto views = CurrentWindowViews(report, placements);
+    for (size_t source = 0; source < nearestOutside.size(); ++source)
+    {
+        const auto candidate = nearestOutside[source];
+        if (!candidate.unique || !nearestInside[candidate.index].unique ||
+            nearestInside[candidate.index].index != source)
+        {
+            continue;
+        }
+        const auto& wall = report.exteriorOpenings[candidate.index].surface;
+        const auto& pane = report.interiorOpenings[source].surface;
+        for (size_t other = 0; other < views.size(); ++other)
+        {
+            if (other != source && views[other].target == static_cast<int>(candidate.index))
+            {
+                for (const auto piece : report.interiorOpenings[other].pieces)
+                {
+                    placements[piece].valid = false;
+                }
+            }
+        }
+        const WindowView view{wall.center, wall.normal, WindowOpeningScale(pane, wall),
+                              static_cast<int>(candidate.index), true};
+        StoreRefinedWindowView(source, view, report, placements, WindowPlacementMethod::Registration, true);
+        views[source] = view;
+    }
+}
+
 // Test whether two similar openings form consecutive lights on the same wall.
 bool AdjacentWindowLight(const WindowSurface& a, const WindowSurface& b)
 {
@@ -542,23 +737,28 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
                                           FacadeMeshes walls, FacadeMeshes preferredWalls,
                                           FacadeMeshes facadeDetails, FacadeMeshes entranceWalls)
 {
-    std::vector<std::uint32_t> exteriorOwners;
+    std::vector<std::uint32_t> exteriorOwners, attachedOwners;
     if (input.outsideSources.size() == input.outside.size())
     {
         exteriorOwners.reserve(input.outsideSources.size());
+        attachedOwners.reserve(input.outsideSources.size());
         for (const auto& source : input.outsideSources)
         {
             exteriorOwners.push_back(source.owner);
+            attachedOwners.push_back(source.attached ? source.owner : 0);
         }
     }
-    const auto overlays = InteriorWindowOverlays(input.inside, input.insideSources);
+    auto ignored = InteriorWindowOverlays(input.inside, input.insideSources);
+    IgnoreExteriorSetDressing(input, ignored);
     auto placements = AlignWindows(input.inside, input.outside, input.doorPortal, input.hostVolume,
-                                   input.entrance, &report, input.framedCircles, exteriorOwners, overlays);
+                                   input.entrance, &report, input.framedCircles, exteriorOwners, ignored,
+                                   attachedOwners);
     CompleteWindowLightPairs(report, placements);
     CompleteEstimatedWindowPairs(report, placements);
     CompleteNeighborWindowPairs(report, placements);
     RegisterWindowLayout(report, placements);
     RepairDoorwayLevel(input, report, entranceWalls, placements);
+    MatchAttachedGlazing(input, report, placements);
     ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);
     return placements;
 }

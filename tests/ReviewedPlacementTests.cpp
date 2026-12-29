@@ -67,6 +67,7 @@ struct PlacementCapture
 #include "fixtures/DoorwayLevelPlacementCapture.h"
 #include "fixtures/CathedralPlacementCapture.h"
 #include "fixtures/CathedralEntrancePlacementCapture.h"
+#include "fixtures/StreetWingPlacementCapture.h"
 
 struct ReplayPanes
 {
@@ -1066,6 +1067,44 @@ void CheckCollegeFacades()
     }
 }
 
+// Replay the two street-facing openings against the actual mounted window geometry.
+void CheckStreetWingMountedWindows()
+{
+    const std::array<std::string, 2> surroundings{"exterior replica a", "exterior replica b"};
+    for (const bool reverse : {false, true})
+    {
+        const auto inside = ReadPanes(streetWingInterior, streetWingMeshes, reverse);
+        auto outside = ReadPanes(streetWingExterior, streetWingMeshes, reverse);
+        for (auto& source : outside.sources)
+        {
+            source.attached = source.model == "mounted arch";
+        }
+        const WindowPlacementInput input{streetWingPortal, streetWingVolume, streetWingEntrance,
+                                         inside.surfaces, outside.surfaces, inside.sources, outside.sources,
+                                         {}, streetWingVolume, 14, surroundings};
+        WindowMatchReport report;
+        const auto placement = PlaceWindows(input, report, {});
+        Require(report.interiorOpenings.size() == 2 && report.exteriorOpenings.size() == 5,
+                "replica buildings competed for placement or separately mounted window bays merged");
+        for (size_t piece = 0; piece < std::size(streetWingInterior); ++piece)
+        {
+            const auto& view = placement[ReplayIndex(piece, std::size(streetWingInterior), reverse)];
+            if (piece >= 4)
+            {
+                Require(!view.valid, "a copy of an exterior building received a window render");
+                continue;
+            }
+            Require(view.valid && view.matched && view.registeredFacade &&
+                        outside.sources[view.exterior].owner == 11 + piece / 2,
+                    "the pane did not register to its measured street-facing bay");
+            Mat4 inverse{};
+            Require(Inverse(FacadeWindowPortal(view), inverse) &&
+                        WindowDot(WindowUnit(TransformDirection(inverse, {0, -1, 0})), streetWingFacing) > .999f,
+                    "the rendered portal does not look out through the exterior opening");
+        }
+    }
+}
+
 } // namespace
 
 // Run the reviewed placement captures.
@@ -1090,5 +1129,6 @@ int main()
                       {"Rotated inn matches every measured opening", [] { CheckCapture(rotatedInnCapture); }},
                       {"A scaled corner registers across different storeys and doorway poses", CheckOffsetCornerLayout},
                       {"Repeated exterior layouts do not force a registration", CheckRepeatedMeasuredLayouts},
-                      {"College curved windows and wall obstructions", CheckCollegeFacades}});
+                      {"College curved windows and wall obstructions", CheckCollegeFacades},
+                      {"Street-wing mounted windows use the measured bays", CheckStreetWingMountedWindows}});
 }

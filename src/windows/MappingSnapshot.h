@@ -250,6 +250,10 @@ inline void WriteMappingSnapshot(
                 MappingString(out, source.shape);
                 out << ",\"texture\":";
                 MappingString(out, source.texture);
+                if (source.attached)
+                {
+                    out << ",\"attached\":true";
+                }
             }
             out << '}';
         }

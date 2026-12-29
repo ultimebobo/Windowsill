@@ -1,5 +1,6 @@
 // Exercise window correspondence, facade estimates, and their render transforms.
 #include "TestSupport.h"
+#include "rendering/WindowRenderBounds.h"
 #include "windows/FacadeMapping.h"
 #include "windows/WindowFacadeClamp.h"
 #include "fixtures/CurvedGlassGeometry.h"
@@ -1196,6 +1197,52 @@ void CheckWindowCulling()
                 SphereVisible(window, {-.39f, 0, .5f}, .02f),
             "per-window culling submitted another opening's scenery or lost a crossing surface");
 }
+
+// Verify the production crop preserves glazing and rejects scenery beside a narrow street-facing window.
+void CheckProjectedWindowBounds()
+{
+    Mat4 projection{};
+    projection.m[0][0] = 1;
+    projection.m[1][2] = 1;
+    projection.m[2][1] = projection.m[3][1] = 1;
+    projection.m[2][3] = -1;
+    constexpr unsigned width = 800, height = 600;
+    constexpr float padding = 6;
+    constexpr WindowPaneSize tall{1, 6, .05f};
+    const auto bounds = ProjectWindowBounds(projection, {0, 10, 0}, {0, -1, 0}, tall, width, height, padding);
+    Require(bounds.left <= 374 && bounds.right >= 426 && bounds.top <= 204 && bounds.bottom >= 396 &&
+                bounds.right - bounds.left < 56,
+            "a tall pane cropped away glass or used the width of its bounding sphere");
+    const auto crop =
+        CropWindowClip(ExteriorDepthProjection(projection, 1), 2.f * bounds.left / width - 1,
+                       1 - 2.f * bounds.bottom / height, 2.f * bounds.right / width - 1,
+                       1 - 2.f * bounds.top / height);
+    Require(SphereVisible(crop, {0, 100, 0}, 1) && !SphereVisible(crop, {15, 100, 0}, 1) &&
+                SphereVisible(crop, {6, 100, 0}, 1),
+            "the crop still submitted nearby clutter or discarded scenery within the distortion margin");
+}
+
+// Check the projected crop at the near plane and in each eye of an oblique view.
+void CheckProjectedWindowNearPlane()
+{
+    // The real glass lies in the XZ plane and the viewer is angled along the window.
+    Mat4 view{};
+    view.m[0][1] = 1;
+    view.m[1][2] = 1;
+    view.m[2][0] = view.m[3][0] = 1;
+    view.m[2][3] = -1;
+    constexpr WindowPaneSize pane{3, 1, .1f};
+    constexpr unsigned width = 800, height = 600;
+    const auto leftEye = ProjectWindowBounds(view, {1, .35f, 0}, {0, 1, 0}, pane, width, height, 2);
+    const auto rightEye = ProjectWindowBounds(view, {1, .55f, 0}, {0, 1, 0}, pane, width, height, 2);
+    // The visible segment runs from X=1 at the near plane to X=2.5 at the far edge.
+    Require(leftEye.left <= 438 && leftEye.right >= 584 && leftEye.top <= 148 && leftEye.bottom >= 452 &&
+                leftEye.right < 600 && rightEye.left > leftEye.left && rightEye.right > leftEye.right,
+            "near-plane crossing expanded to the whole eye or lost the pane's clipped edge");
+    const auto hidden = ProjectWindowBounds(view, {-2, .35f, 0}, {0, 1, 0}, pane, width, height, 2);
+    Require(hidden.left == hidden.right && hidden.top == hidden.bottom,
+            "a pane entirely behind the near plane requested exterior rendering");
+}
 } // namespace
 // Run the window geometry and correspondence cases.
 int main()
@@ -1225,5 +1272,7 @@ int main()
          {"independent refinements preserve facade order", CheckFinalFacadeOrder},
          {"shared openings keep evenly spaced nonoverlapping views", CheckSharedCornerSlots},
          {"wall geometry clamps all pieces of a window", CheckFacadeClamp},
-         {"window frustum culling", CheckWindowCulling}});
+         {"window frustum culling", CheckWindowCulling},
+         {"narrow glass bounds limit street scenery", CheckProjectedWindowBounds},
+         {"near-plane clipping and per-eye window bounds", CheckProjectedWindowNearPlane}});
 }

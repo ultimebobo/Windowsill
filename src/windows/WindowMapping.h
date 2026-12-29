@@ -1,6 +1,7 @@
 // Analyze window meshes and match their interior and exterior surfaces.
 #pragma once
 #include "rendering/RenderDevice.h"
+#include "rendering/WindowRenderBounds.h"
 #include "windows/WindowFacadeClamp.h"
 #include <future>
 
@@ -20,6 +21,7 @@ struct MappedWindow
     Float4 apertureCenter{}, apertureRight{};
     size_t sourceMesh{};
     std::uint64_t revealId{};
+    WindowPaneSize renderSize{};
 };
 // Transform scene and light parameters from the door to this window.
 inline bool AlignWindowParameters(RenderParams& params, const Mat4& doorPortal, const Mat4& windowPortal)

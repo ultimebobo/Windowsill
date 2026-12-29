@@ -36,6 +36,76 @@ void ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Co
         draw.apertureMaterialMask = ResolveApertureMaterialMask(draw.diffuse.Get(), draw.texture);
     }
 }
+
+using RetainedGeometryIndex = std::unordered_multimap<ID3D11Buffer*, std::size_t>;
+
+// Retain verified glazing even if the outdoor camera culled its part of the building.
+IncrementalTask DiscoverExteriorGlazing(RE::NiPointer<RE::NiAVObject> root, RE::FormID owner,
+                                        RE::FormID glazingHost, const std::string& model, bool& glass,
+                                        Snapshot& snapshot, RetainedGeometryIndex& geometryByBuffer,
+                                        const Config& settings, RetainedTextureCache* textures)
+{
+    co_await VisitGeometryIncrementally(
+        std::move(root), owner,
+        [&](RE::BSGeometry* geometry, RE::FormID) -> IncrementalTask
+        {
+            RE::NiPointer<RE::NiSourceTexture> diffuse{WindowDiffuse(geometry)};
+            const auto property = geometry->GetGeometryRuntimeData().shaderProperty;
+            const auto textureName = TextureName(geometry);
+            std::optional<TextureDigest> digest;
+            co_await IdentifyDiffuseTexture(digest, diffuse, settings.apertures);
+            if (diffuse.get() != WindowDiffuse(geometry) || textureName != TextureName(geometry) ||
+                property != geometry->GetGeometryRuntimeData().shaderProperty)
+            {
+                co_return;
+            }
+            const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
+            const auto selected = SelectWindow(settings.apertures, textureName, digest, model, shape,
+                                               settings.include, settings.exclude);
+            if (!selected.candidate)
+            {
+                co_return;
+            }
+            glass = true;
+            auto* data = geometry->GetGeometryRuntimeData().rendererData;
+            auto* view = diffuse && diffuse->rendererTexture
+                             ? reinterpret_cast<ID3D11ShaderResourceView*>(diffuse->rendererTexture->resourceView)
+                             : nullptr;
+            const auto world = ToMatrix(geometry->world);
+            if (data)
+            {
+                const auto [begin, end] =
+                    geometryByBuffer.equal_range(reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer));
+                for (auto item = begin; item != end; ++item)
+                {
+                    auto& candidate = snapshot.geometry[item->second];
+                    if (candidate.owner == owner && candidate.shape == shape &&
+                        candidate.indices.Get() == reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
+                        std::memcmp(&candidate.world, &world, sizeof(Mat4)) == 0 &&
+                        SameTexture2DView(candidate.diffuse.Get(), view))
+                    {
+                        ApplyWindowSelection(candidate, selected, settings);
+                        candidate.model = model;
+                        candidate.glazingHost = glazingHost;
+                        co_return;
+                    }
+                }
+            }
+            if (snapshot.geometry.size() < settings.maxDraws * 4)
+            {
+                if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, nullptr, nullptr,
+                                                nullptr, nullptr, textures))
+                {
+                    ApplyWindowSelection(*draw, selected, settings);
+                    draw->model = model;
+                    draw->glazingHost = glazingHost;
+                    geometryByBuffer.emplace(draw->vertices.Get(), snapshot.geometry.size());
+                    snapshot.geometry.push_back(std::move(*draw));
+                }
+            }
+        },
+        GeometryVisibility::IncludeCulled);
+}
 } // namespace
 
 // Read the interior destination and transforms of an exterior load door.
@@ -86,7 +156,8 @@ IncrementalTask DiscoverShells(Snapshot& snapshot,
     // Prefer shells with glass. Keep bounded architecture as a fallback for
     // buildings whose exterior has no recognized window material at all.
     std::vector<Snapshot::Shell> fallbackShells;
-    DeferredContainer<std::unordered_multimap<ID3D11Buffer*, std::size_t>> retainedIndex(&retirement);
+    std::vector<RE::TESObjectREFR*> attachments;
+    DeferredContainer<RetainedGeometryIndex> retainedIndex(&retirement);
     auto& geometryByBuffer = retainedIndex.Get();
     for (std::size_t index = 0; index < snapshot.geometry.size(); ++index)
     {
@@ -108,81 +179,19 @@ IncrementalTask DiscoverShells(Snapshot& snapshot,
         }
         RE::NiPointer<RE::NiAVObject> root{ref->Get3D()};
         auto* base = ref->GetBaseObject();
-        if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base) ||
-            root->worldBound.radius < 250)
+        if (!root || !base || !base->Is(RE::FormType::Static) || IsEditorMarker(base))
         {
+            continue;
+        }
+        if (root->worldBound.radius < 250)
+        {
+            attachments.push_back(ref);
             continue;
         }
         const auto model = ModelName(base);
         bool glass = false;
-        co_await VisitGeometryIncrementally(
-            RE::NiPointer<RE::NiAVObject>{root}, ref->GetFormID(),
-            [&](RE::BSGeometry* geometry, RE::FormID) -> IncrementalTask
-            {
-                RE::NiPointer<RE::NiSourceTexture> diffuse{WindowDiffuse(geometry)};
-                const auto property = geometry->GetGeometryRuntimeData().shaderProperty;
-                const auto textureName = TextureName(geometry);
-                std::optional<TextureDigest> digest;
-                co_await IdentifyDiffuseTexture(digest, diffuse, settings.apertures);
-                if (diffuse.get() != WindowDiffuse(geometry) || textureName != TextureName(geometry) ||
-                    property != geometry->GetGeometryRuntimeData().shaderProperty)
-                {
-                    co_return;
-                }
-                const auto shape = geometry->name.empty() ? std::string{} : Lowercase(geometry->name.c_str());
-                const auto selected = SelectWindow(settings.apertures, textureName, digest, model, shape,
-                                                   settings.include, settings.exclude);
-                if (selected.candidate)
-                {
-                    glass = true;
-                    // Preserve the actual exterior openings even when their
-                    // side of the facade was camera/occlusion culled. These
-                    // draws pass through the ordinary retention budget.
-                    auto* data = geometry->GetGeometryRuntimeData().rendererData;
-                    auto* view = diffuse && diffuse->rendererTexture
-                                     ? reinterpret_cast<ID3D11ShaderResourceView*>(
-                                           diffuse->rendererTexture->resourceView)
-                                     : nullptr;
-                    const auto world = ToMatrix(geometry->world);
-                    auto found = snapshot.geometry.end();
-                    if (data)
-                    {
-                        const auto [begin, end] =
-                            geometryByBuffer.equal_range(reinterpret_cast<ID3D11Buffer*>(data->vertexBuffer));
-                        for (auto item = begin; item != end; ++item)
-                        {
-                            auto candidate = snapshot.geometry.begin() + item->second;
-                            if (candidate->owner == ref->GetFormID() && candidate->shape == shape &&
-                                candidate->indices.Get() ==
-                                    reinterpret_cast<ID3D11Buffer*>(data->indexBuffer) &&
-                                std::memcmp(&candidate->world, &world, sizeof(Mat4)) == 0 &&
-                                SameTexture2DView(candidate->diffuse.Get(), view))
-                            {
-                                found = candidate;
-                                break;
-                            }
-                        }
-                    }
-                    if (found != snapshot.geometry.end())
-                    {
-                        ApplyWindowSelection(*found, selected, settings);
-                        found->model = model;
-                    }
-                    else if (snapshot.geometry.size() < settings.maxDraws * 4)
-                    {
-                        if (auto draw = CaptureGeometry(geometry, ref->GetFormID(), GeometryUse::Exterior,
-                                                        nullptr, nullptr, nullptr, nullptr, textures))
-                        {
-                            ApplyWindowSelection(*draw, selected, settings);
-                            draw->model = model;
-                            geometryByBuffer.emplace(draw->vertices.Get(), snapshot.geometry.size());
-                            snapshot.geometry.push_back(std::move(*draw));
-                        }
-                    }
-                }
-            },
-            GeometryVisibility::IncludeCulled); // Shell identity must not depend on outdoor
-                                                // camera/occlusion culling.
+        co_await DiscoverExteriorGlazing(root, ref->GetFormID(), 0, model, glass, snapshot, geometryByBuffer,
+                                         settings, textures);
         if (glass || model.starts_with("architecture/") || model.starts_with("meshes/architecture/"))
         {
             const auto& bounds = base->boundData;
@@ -240,6 +249,26 @@ IncrementalTask DiscoverShells(Snapshot& snapshot,
                         [&](const auto& door) { return door.host == shell.owner; }))
         {
             snapshot.shells.push_back(shell);
+        }
+    }
+    // A window can be a separate static mounted inside the bounds of a much larger shell.
+    for (auto* ref : attachments)
+    {
+        co_await IncrementalTask::Pause{};
+        RE::NiPointer<RE::NiAVObject> root{ref->Get3D()};
+        auto* base = ref->GetBaseObject();
+        if (!root || !base)
+        {
+            continue;
+        }
+        const auto host = FindHost(std::span<const Snapshot::Shell>(snapshot.shells),
+                                   ToVector(root->worldBound.center));
+        if (host)
+        {
+            const auto model = ModelName(base);
+            bool glass = false;
+            co_await DiscoverExteriorGlazing(std::move(root), ref->GetFormID(), host, model, glass, snapshot,
+                                             geometryByBuffer, settings, textures);
         }
     }
 }

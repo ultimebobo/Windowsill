@@ -14,6 +14,7 @@ struct WindowPlacementInput
     std::span<const FramedWindowCircle> framedCircles;
     HostVolume entranceVolume{};
     std::uint32_t entranceOwner{};
+    std::span<const std::string> surroundingModels{};
 };
 
 // Infer window correspondence and resolve facade clearance.

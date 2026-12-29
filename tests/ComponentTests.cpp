@@ -795,7 +795,7 @@ void CheckWaterRendering(RenderDevice& gpu, const Config& settings)
     gpu.context->ClearState();
 }
 
-// Replay overlapping detail and LOD using the same scissored depth copy as the compositor.
+// Replay detailed scenery, neighboring LOD, and sky in the production exterior depth target.
 void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
 {
     gpu.context->ClearState();
@@ -828,7 +828,8 @@ void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
     params.viewport = {1.f / 64, 1.f / 64, 0, 0};
     params.exteriorDepth = {15, 1, 1, 0};
 
-    const auto render = [&](bool resolveLOD, float worldScale, float shift, float lodOffset)
+    const auto render = [&](bool resolveLOD, float worldScale, float shift, float lodOffset,
+                            float lodRight = 1.f)
     {
         auto* color = gpu.sceneRTV.Get();
         const float clear[4]{};
@@ -854,8 +855,8 @@ void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
         gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
         gpu.context->PSSetShader(resolveLOD ? gpu.lodScenePS.Get() : gpu.scenePS.Get(), nullptr, 0);
         gpu.context->PSSetShaderResources(6, 1, &detail);
-        model.m[0][0] = distance;
-        model.m[0][3] = 0;
+        model.m[0][0] = distance * .5f * (lodRight + 1);
+        model.m[0][3] = distance * .5f * (lodRight - 1);
         model.m[2][0] = 4 * worldScale;
         model.m[2][3] += lodOffset * worldScale;
         params.ambient = {0, 1, 0, 0};
@@ -863,6 +864,9 @@ void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
         bindings.DrawRanges(quad);
         ID3D11ShaderResourceView* empty = nullptr;
         gpu.context->PSSetShaderResources(6, 1, &empty);
+        params.upper = params.skyMiddle = params.lower = {0, 0, 1, 0};
+        Require(bindings.Upload(params), "sky constants were unavailable");
+        gpu.DrawExteriorSky();
         gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
     };
     render(false, 1, 0, 1);
@@ -881,6 +885,10 @@ void CheckExteriorLODDepth(RenderDevice& gpu, const Config& settings)
         render(true, scale, 0, -20);
         Require(ReadExteriorColor(gpu, 12, 32).y > .4f, "genuinely nearer scenery failed the LOD depth test");
     }
+    render(true, 1, 0, 1, .25f);
+    Require(ReadExteriorColor(gpu, 12, 32).x > .4f && ReadExteriorColor(gpu, 36, 32).y > .4f &&
+                ReadExteriorColor(gpu, 48, 32).z > .9f && ReadExteriorColor(gpu, 4, 32).w == 0,
+            "sky missed a gap, overwrote solid scenery, or escaped the window scissor");
     gpu.context->ClearState();
 }
 
@@ -2191,6 +2199,12 @@ void CheckPaneRefreshContinuity(RenderDevice& gpu)
     awaitFullLayout();
     const Mat4 retainedPortal = mapping.Update(frame, gpu, bindings)[2].portal;
 
+    std::ranges::reverse(frame.panes);
+    auto& reordered = mapping.Update(frame, gpu, bindings);
+    Require(reordered.size() == 3 && reordered[0].pane.owner == 20 && reordered[2].pane.owner == 22,
+            "reordered pane discovery changed the published window layout");
+    std::ranges::reverse(frame.panes);
+
     std::promise<void> resumeWorker;
     std::promise<void> workerStarted;
     auto holdWorker = worker.Submit([&workerStarted, release = resumeWorker.get_future()]
@@ -2222,6 +2236,60 @@ void CheckPaneRefreshContinuity(RenderDevice& gpu)
     Require(updated[0].pane.owner == 20 && Distance2(updated[0].pane.center, {50, 120, 200}) < .01f &&
                 updated[1].pane.owner == 23,
             "a stale layout replaced the current pane captures");
+}
+
+// Exercise separately mounted exterior glazing and the shared pass for two interior glass islands.
+void CheckMountedWindowRenderDraw(RenderDevice& gpu)
+{
+    Config settings;
+    ApertureProfile profile;
+    profile.glassOnly = true;
+    settings.apertures.push_back(profile);
+    auto snapshot = std::make_shared<Snapshot>();
+    auto mounted = MakeWindow(*gpu.device.Get(), {0, 100, 220}, 12, true);
+    mounted.model = "mounted glazing";
+    mounted.glazingHost = 10;
+    auto neighbor = MakeWindow(*gpu.device.Get(), {0, 120, 220}, 13, true);
+    neighbor.model = mounted.model;
+    neighbor.glazingHost = 11;
+    snapshot->geometry = {neighbor, mounted};
+
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    frame.exterior = snapshot;
+    frame.exteriorEntrance = Vec3{0, 100, 160};
+    auto interior = MakeWindow(*gpu.device.Get(), {0, 120, 220}, 20);
+    interior.model = mounted.model;
+    const Vec3 positions[]{{-42, 0, -100}, {-2, 0, -100}, {-2, 0, 100}, {-42, 0, 100},
+                           {2, 0, -100},   {42, 0, -100}, {42, 0, 100}, {2, 0, 100}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    interior.vertices = MakeBuffer(*gpu.device.Get(), sizeof(positions), D3D11_BIND_VERTEX_BUFFER);
+    interior.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(interior.vertices.Get(), 0, nullptr, positions, 0, 0);
+    gpu.context->UpdateSubresource(interior.indices.Get(), 0, nullptr, indices, 0, 0);
+    interior.count = std::size(indices);
+    interior.ranges = {{0, interior.count}};
+    frame.panes.push_back(std::move(interior));
+
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty())
+    {
+        Require(std::chrono::steady_clock::now() < deadline, "mounted window mapping did not finish");
+        CompleteMappingCopies(gpu);
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu, bindings);
+    Require(windows.size() == 1 && !windows.front().inferred && windows.front().pane.ranges.size() == 2 &&
+                std::abs(windows.front().renderSize.width - 84) < .01f,
+            "the two glass islands lost their mounted match or required separate exterior passes");
+    Mat4 inverse{};
+    Require(Inverse(windows.front().portal, inverse) &&
+                Distance2(Transform(inverse, windows.front().pane.center), mounted.center) < .01f,
+            "the renderer used the neighboring building's mounted window");
+    gpu.context->ClearState();
 }
 
 // A room with many independent meshes must not wait one world frame for each mesh.
@@ -2330,6 +2398,7 @@ int main(int argc, char** argv)
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
             {"background placement keeps the render update moving", [&] { CheckNonBlockingPlacement(gpu); }},
             {"pane refresh keeps unchanged windows transparent", [&] { CheckPaneRefreshContinuity(gpu); }},
+            {"mounted glazing shares a single exterior draw", [&] { CheckMountedWindowRenderDraw(gpu); }},
             {"mapping diagnostics skip resource-only refresh", [&] { CheckMappingDiagnosticReuse(gpu); }},
             {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},

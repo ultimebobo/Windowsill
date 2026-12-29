@@ -147,6 +147,61 @@ bool SameVolume(const HostVolume& first, const HostVolume& second)
     return first.valid == second.valid &&
            std::memcmp(&first.worldToBox, &second.worldToBox, sizeof(Mat4)) == 0;
 }
+
+// Share one exterior pass among coplanar pieces with the same mesh and portal.
+std::vector<const WindowOpening*> SharedWindowDraws(std::span<const WindowOpening> openings,
+                                                    std::span<const WindowSurface> panes,
+                                                    std::span<const size_t> owners,
+                                                    std::span<const WindowPlacement> placements)
+{
+    std::vector<const WindowOpening*> groups(panes.size());
+    for (const auto& opening : openings)
+    {
+        const auto first = opening.pieces.front();
+        if (opening.pieces.size() < 2 || !placements[first].valid || panes[first].estimatedAperture)
+        {
+            continue;
+        }
+        const auto firstPortal = FacadeWindowPortal(placements[first]);
+        const auto& pane = panes[first];
+        if (std::ranges::all_of(opening.pieces, [&](size_t piece)
+        {
+            const auto& member = panes[piece];
+            const auto portal = FacadeWindowPortal(placements[piece]);
+            return owners[piece] == owners[first] && placements[piece].valid && !member.estimatedAperture &&
+                   placements[piece].exterior == placements[first].exterior &&
+                   placements[piece].facadeClearance == placements[first].facadeClearance &&
+                   Distance2(member.normal, pane.normal) <= 1e-8f &&
+                   std::abs(WindowDot(member.center - pane.center, pane.normal)) <= .01f &&
+                   std::memcmp(&firstPortal, &portal, sizeof(Mat4)) == 0;
+        }))
+        {
+            for (const auto piece : opening.pieces)
+            {
+                groups[piece] = &opening;
+            }
+        }
+    }
+    return groups;
+}
+
+// Accumulate the retained index ranges and depth of one opening's mesh pieces.
+WindowSurface CombineWindowDraw(const WindowOpening& opening, std::span<const WindowSurface> panes)
+{
+    auto combined = opening.surface;
+    combined.ranges.clear();
+    combined.frontDepth = 0;
+    for (const auto piece : opening.pieces)
+    {
+        const auto& member = panes[piece];
+        combined.ranges.insert(combined.ranges.end(), member.ranges.begin(), member.ranges.end());
+        const float setback = std::abs(WindowDot(member.center - combined.center, combined.normal));
+        combined.frontDepth = std::max(combined.frontDepth, member.frontDepth + setback);
+    }
+    std::ranges::sort(combined.ranges, {}, &IndexRange::first);
+    combined.radius = std::hypot(.5f * combined.width, .5f * combined.height, combined.frontDepth);
+    return combined;
+}
 } // namespace
 
 // Keep the runtime worker alive for the Skyrim process.
@@ -432,7 +487,7 @@ WindowMapping::PlacementSurfaces WindowMapping::GatherPlacementSurfaces(const Fr
     PlacementSurfaces surfaces;
     // Preserve the mesh identity used for alignment diagnostics and overlay detection.
     const auto sourceOf = [](const Draw& draw)
-    { return MappingSource{draw.owner, draw.model, draw.shape, draw.texture}; };
+    { return MappingSource{draw.owner, draw.model, draw.shape, draw.texture, draw.glazingHost != 0}; };
     for (const auto index : interior)
     {
         const auto& mesh = meshes[index];
@@ -465,6 +520,19 @@ WindowMapping::PlacementSurfaces WindowMapping::GatherPlacementSurfaces(const Fr
 void WindowMapping::StartPlacement(const Frame& frame, PlacementSurfaces surfaces)
 {
     RetainedFacadeMeshes walls, glazingWalls, entranceWalls, doorwayWalls, details;
+    std::vector<std::string> surroundingModels;
+    for (const auto& draw : frame.exterior->geometry)
+    {
+        if (draw.windowCandidate && !draw.model.empty() && draw.owner != frame.host &&
+            !std::ranges::contains(frame.hostOwners, draw.owner) &&
+            (!draw.glazingHost || (draw.glazingHost != frame.host &&
+                                  !std::ranges::contains(frame.hostOwners, draw.glazingHost))))
+        {
+            surroundingModels.push_back(draw.model);
+        }
+    }
+    std::ranges::sort(surroundingModels);
+    surroundingModels.erase(std::ranges::unique(surroundingModels).begin(), surroundingModels.end());
     // Prefer wall sections that carry the building's glazing when a view misses the wall.
     for (const auto* list : {&facades, &exterior})
     {
@@ -510,11 +578,11 @@ void WindowMapping::StartPlacement(const Frame& frame, PlacementSurfaces surface
          preferredWalls = glazingWalls.views.empty() ? std::move(entranceWalls) : std::move(glazingWalls),
          details = std::move(details), doorwayWalls = std::move(doorwayWalls), portal = doorPortal,
          volume = frame.hostVolume, entry = frame.exteriorEntrance, doorway = frame.entranceVolume,
-         host = frame.host]() mutable
+         host = frame.host, surroundingModels = std::move(surroundingModels)]() mutable
         {
             const WindowPlacementInput input{portal, volume, entry, surfaces.inside, surfaces.outside,
                                              surfaces.insideSources, surfaces.outsideSources,
-                                             surfaces.framedCircles, doorway, host};
+                                             surfaces.framedCircles, doorway, host, surroundingModels};
             PlacementResult result;
             result.placements =
                 PlaceWindows(input, result.report, walls.views, preferredWalls.views, details.views,
@@ -617,12 +685,16 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         nextInterior.push_back(obtain(draw));
     }
+    // Enumeration order is transient. Existing mesh identities keep their order between scans.
+    std::ranges::sort(nextInterior);
     if (frame.host)
     {
         for (const auto& draw : frame.exterior->geometry)
         {
-            const auto owner = std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner);
-            if (draw.owner != frame.host && owner == frame.hostOwners.end())
+            const bool attached = draw.glazingHost &&
+                                  (draw.glazingHost == frame.host ||
+                                   std::ranges::contains(frame.hostOwners, draw.glazingHost));
+            if (!attached && draw.owner != frame.host && !std::ranges::contains(frame.hostOwners, draw.owner))
             {
                 if (IsDoorwayWallContext(draw, frame))
                 {
@@ -646,7 +718,8 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     {
         for (const auto& draw : frame.exterior->geometry)
         {
-            if (!draw.facadeDetail || draw.radius > 256 || !draw.fullPrecision || draw.owner == frame.host ||
+            if (!draw.facadeDetail || draw.windowCandidate || draw.radius > 256 || !draw.fullPrecision ||
+                draw.owner == frame.host ||
                 std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner) !=
                     frame.hostOwners.end())
             {
@@ -804,6 +877,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     const auto& owners = surfaces.owners;
     const auto& revealIds = surfaces.revealIds;
     const auto& placements = placement->placements;
+    const auto groups = SharedWindowDraws(placement->report.interiorOpenings, inside, owners, placements);
     size_t paired = 0, estimated = 0, unsupportedFacades = 0;
     for (size_t i = 0; i < placements.size(); ++i)
     {
@@ -811,11 +885,20 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         {
             continue;
         }
+        paired += placements[i].matched;
+        estimated += placements[i].estimated;
+        unsupportedFacades += !placements[i].facadeSupported;
+        const auto* group = groups[i];
+        if (group && group->pieces.front() != i)
+        {
+            continue;
+        }
+        const auto surface = group ? CombineWindowDraw(*group, inside) : inside[i];
         auto pane = meshes[owners[i]].draw;
-        pane.center = inside[i].center;
-        pane.radius = inside[i].radius;
-        pane.ranges = inside[i].ranges;
-        if (inside[i].estimatedAperture)
+        pane.center = surface.center;
+        pane.radius = surface.radius;
+        pane.ranges = surface.ranges;
+        if (surface.estimatedAperture)
         {
             pane.autoAperture = false;
             pane.aperture = UINT_MAX;
@@ -825,23 +908,21 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         windows.push_back({std::move(pane), portal, inherited, placements[i].estimated});
         windows.back().sourceMesh = owners[i];
         windows.back().revealId = revealIds[i];
-        windows.back().roomNormal = WindowUnit(inside[i].normal);
-        if (inside[i].estimatedAperture)
+        windows.back().roomNormal = WindowUnit(surface.normal);
+        windows.back().renderSize = {surface.width, surface.height, surface.frontDepth};
+        if (surface.estimatedAperture)
         {
             // Inset each edge by one eighth of the surface's size to retain the border.
-            const auto center = inside[i].center;
+            const auto center = surface.center;
             const auto normal = windows.back().roomNormal;
-            windows.back().apertureCenter = {center.x, center.y, center.z, .375f * inside[i].height};
-            windows.back().apertureRight = {-normal.y, normal.x, 0, .375f * inside[i].width};
+            windows.back().apertureCenter = {center.x, center.y, center.z, .375f * surface.height};
+            windows.back().apertureRight = {-normal.y, normal.x, 0, .375f * surface.width};
         }
         const auto exteriorIndex = static_cast<size_t>(placements[i].exterior);
         const float frameDepth =
             placements[i].matched && exteriorIndex < outside.size() ? outside[exteriorIndex].frontDepth : 0.f;
         windows.back().exteriorClearance =
             ExteriorGlazingClearance(placements[i], portal, windows.back().roomNormal, frameDepth);
-        paired += placements[i].matched;
-        estimated += placements[i].estimated;
-        unsupportedFacades += !placements[i].facadeSupported;
         if (settings.diagnostics)
         {
             Mat4 inverse{};

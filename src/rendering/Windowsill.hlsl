@@ -883,7 +883,8 @@ float4 WaterPS(Varying input) : SV_TARGET
 // Generate a full-screen triangle for the exterior sky pass.
 float4 SkyVS(uint id : SV_VertexID) : SV_POSITION
 {
-    return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 1, 1);
+    // Zero is the far plane of the private reversed-depth target.
+    return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 
 // Derive a repeatable pseudorandom value from a two-dimensional seed.
@@ -900,6 +901,7 @@ float3 Cloud(float3 sky, float4 tex, float4 params, float4 color, float horizon)
 }
 
 // Render exterior sky gradients, the sun, and retained cloud layers.
+[earlydepthstencil]
 float4 SkyPS(float4 position : SV_POSITION) : SV_TARGET
 {
     float2 uv = position.xy * Viewport.xy;

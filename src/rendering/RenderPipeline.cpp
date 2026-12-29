@@ -171,6 +171,8 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         shadowParams = state.params;
     }
     const auto baseline = state.params;
+    const bool hasPrecipitation = std::any_of(packet->particles.begin(), packet->particles.end(),
+                                              [](const auto& layer) { return layer.texture && layer.count; });
     if (captureDiagnostics && settings.diagnostics && !replayCaptured)
     {
         replayWindow.Poll(*gpu.context.Get());
@@ -210,42 +212,13 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         state.exteriorClip =
             ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * state.portal;
         state.visiblePanes = {&window.pane};
-        // A conservative projected sphere bounds all the split pane's vertices.
-        // Keep a full target rectangle if it crosses the camera's near plane.
-        state.bounds = {0, 0, LONG(gpu.width), LONG(gpu.height)};
-        float left = float(gpu.width), top = float(gpu.height), right = 0, bottom = 0;
-        bool crossesEye = false;
-        for (unsigned corner = 0; corner < 8; ++corner)
-        {
-            const auto center = window.pane.center;
-            const float r = window.pane.radius;
-            const Vec3 p{center.x + (corner & 1 ? r : -r), center.y + (corner & 2 ? r : -r),
-                         center.z + (corner & 4 ? r : -r)};
-            const auto clip = Transform(state.params.view, p);
-            const auto& w = state.params.view.m[3];
-            const float depth = w[0] * p.x + w[1] * p.y + w[2] * p.z + w[3];
-            if (depth <= .001f)
-            {
-                crossesEye = true;
-                break;
-            }
-            const float x = (clip.x / depth * .5f + .5f) * gpu.width;
-            const float y = (-clip.y / depth * .5f + .5f) * gpu.height;
-            left = std::min(left, x);
-            right = std::max(right, x);
-            top = std::min(top, y);
-            bottom = std::max(bottom, y);
-        }
         const float privatePixelsPerScenePixel = std::max(float(gpu.width) / state.color.width,
                                                           float(gpu.height) / state.color.height);
         const float padding = std::ceil((glass.distortionPixels + 2) * privatePixelsPerScenePixel);
-        if (!crossesEye)
-        {
-            state.bounds = {LONG(std::clamp(std::floor(left) - padding, 0.f, float(gpu.width))),
-                            LONG(std::clamp(std::floor(top) - padding, 0.f, float(gpu.height))),
-                            LONG(std::clamp(std::ceil(right) + padding, 0.f, float(gpu.width))),
-                            LONG(std::clamp(std::ceil(bottom) + padding, 0.f, float(gpu.height)))};
-        }
+        const auto bounds = ProjectWindowBounds(camera.glassView, window.pane.center - camera.glassOrigin,
+                                                window.roomNormal, window.renderSize, gpu.width, gpu.height,
+                                                padding);
+        state.bounds = {bounds.left, bounds.top, bounds.right, bounds.bottom};
         if (state.bounds.left >= state.bounds.right || state.bounds.top >= state.bounds.bottom)
         {
             continue;
@@ -262,13 +235,18 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         {
             gpu.context->PSSetShaderResources(slot, 1, &empty);
         }
-        RenderWeatherAperture(state);
-        if (!RenderSky(state, *packet))
+        if (hasPrecipitation)
+        {
+            RenderWeatherAperture(state);
+        }
+        if (!RenderScenery(state, *packet))
         {
             return;
         }
-        RenderScenery(state, *packet);
-        RenderWeather(state, *packet);
+        if (hasPrecipitation)
+        {
+            RenderWeather(state, *packet);
+        }
         CompositeGlass(state, scene, camera);
     }
     if (state.replay && state.replayWindow)
@@ -408,16 +386,14 @@ void RenderPipeline::RenderWeatherAperture(FrameState& state)
         }
     }
 }
-// Draw the captured sky into the exterior target.
-bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
+// Draw retained scenery in the pane rectangle, shading the sky only where solid scenery left a gap.
+bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
 {
     gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
     auto* target = gpu.sceneRTV.Get();
-    gpu.context->OMSetRenderTargets(1, &target, nullptr);
+    gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
     gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, 0xffffffff);
-    gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
-    auto* entryPlanes = gpu.entrySRV.Get();
-    gpu.context->PSSetShaderResources(7, 1, &entryPlanes);
+    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
     D3D11_VIEWPORT sceneViewport{0, 0, float(gpu.sceneWidth), float(gpu.sceneHeight), 0, 1};
     gpu.context->RSSetViewports(1, &sceneViewport);
     const D3D11_RECT bounds{state.bounds.left * LONG(gpu.sceneWidth / gpu.width),
@@ -427,27 +403,11 @@ bool RenderPipeline::RenderSky(FrameState& state, const Frame& frame)
     gpu.context->RSSetScissorRects(1, &bounds);
     state.params.viewport.x = 1.f / gpu.sceneWidth;
     state.params.viewport.y = 1.f / gpu.sceneHeight;
-    gpu.context->IASetInputLayout(nullptr);
-    gpu.context->VSSetShader(gpu.skyVS.Get(), nullptr, 0);
-    gpu.context->PSSetShader(gpu.skyPS.Get(), nullptr, 0);
-    if (!bindings.Upload(state.params))
-    {
-        return false;
-    }
-    gpu.context->Draw(3, 0);
-    return true;
-}
-// Draw the retained scenery through the mapped window using private depth.
-void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
-{
     if (state.recordReplayWindow)
     {
         state.replay->Window(++state.replayWindow, gpu.sceneWidth, gpu.sceneHeight, state.bounds);
     }
     state.params.exteriorDepth.y = 1;
-    auto* target = gpu.sceneRTV.Get();
-    gpu.context->OMSetRenderTargets(1, &target, gpu.depthDSV.Get());
-    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
     gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
     struct VisibleDraw
     {
@@ -569,12 +529,16 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         {
             ID3D11ShaderResourceView* empty = nullptr;
             gpu.context->PSSetShaderResources(6, 1, &empty);
-            gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
         }
     }
+    if (!bindings.Upload(state.params))
+    {
+        return false;
+    }
+    gpu.DrawExteriorSky();
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
     // Draw coplanar overlays after their bases, using read-only reversed depth.
     // Preserve source alpha blending for decals that also opt into that pass.
-    gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
     for (const auto& visible : decals)
     {
         renderDeferred(visible);
@@ -593,6 +557,7 @@ void RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         }
         renderDeferred(visible);
     }
+    return true;
 }
 
 // Shade water against a terrain-depth copy while testing and updating exterior depth.
@@ -631,6 +596,8 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
     gpu.context->VSSetShader(gpu.particleVS.Get(), nullptr, 0);
     gpu.context->PSSetShader(gpu.particlePS.Get(), nullptr, 0);
     gpu.context->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
+    auto* entryPlanes = gpu.entrySRV.Get();
+    gpu.context->PSSetShaderResources(7, 1, &entryPlanes);
     state.params.model = state.portal;
     Vec3 openingCenter{};
     for (const auto* pane : state.visiblePanes)

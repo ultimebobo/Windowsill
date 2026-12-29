@@ -14,6 +14,8 @@ struct RenderDevice
     bool SetAnisotropy(unsigned value);
     // Size the private surfaces to the main color allocation.
     bool Resize(unsigned width, unsigned height, unsigned sampleScale);
+    // Fill the clear-depth pixels of the bound exterior targets and preserve their depth.
+    void DrawExteriorSky();
     // Copy depth through the current viewport and scissor, leaving the next pass to bind its outputs.
     ID3D11ShaderResourceView* CopySceneryDepth();
     // Select the exterior color rasterizer for a retained draw.

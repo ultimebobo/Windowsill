@@ -94,10 +94,8 @@ class RenderPipeline final
     void BindPipeline(const FrameState& state);
     // Mark glass pixels used by exterior precipitation.
     void RenderWeatherAperture(FrameState& state);
-    // Draw the retained sky and prepare the exterior depth target.
-    bool RenderSky(FrameState& state, const Frame& frame);
-    // Draw retained outdoor geometry through the mapped window.
-    void RenderScenery(FrameState& state, const Frame& frame);
+    // Draw retained outdoor geometry and sky through the mapped window.
+    bool RenderScenery(FrameState& state, const Frame& frame);
     // Shade water and record its depth for later draws.
     void RenderWater(FrameState& state, const std::vector<const Draw*>& water);
     // Draw exterior precipitation behind the glass.

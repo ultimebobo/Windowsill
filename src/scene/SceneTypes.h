@@ -62,6 +62,7 @@ struct Draw
     unsigned sourceBlend{6}, destinationBlend{7};
     std::string texture, shape, model;
     RE::FormID owner{};
+    RE::FormID glazingHost{};
 };
 struct Snapshot
 {

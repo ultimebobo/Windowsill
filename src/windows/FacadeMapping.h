@@ -100,6 +100,7 @@ struct MappingSource
 {
     std::uint32_t owner{};
     std::string model, shape, texture;
+    bool attached{};
 };
 struct WindowPlacement
 {
@@ -169,10 +170,14 @@ inline bool PreferStackedWindowLights(const WindowSurface& exterior,
 // Group glass pieces that belong to the same physical opening.
 inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> surfaces, float scale = 1,
                                                 std::span<const std::uint8_t> ignored = {},
-                                                std::span<const WindowOpening> projectedInterior = {})
+                                                std::span<const WindowOpening> projectedInterior = {},
+                                                std::span<const std::uint32_t> independentOwners = {})
 {
     const auto usable = [&](size_t index)
     { return (ignored.size() != surfaces.size() || !ignored[index]) && ValidWindowSurface(surfaces[index]); };
+    // Separately mounted windows are complete references, even when the gap is narrow.
+    const auto sameReference = [&](size_t a, size_t b)
+    { return independentOwners.size() != surfaces.size() || independentOwners[a] == independentOwners[b]; };
     std::vector<size_t> parents(surfaces.size());
     std::iota(parents.begin(), parents.end(), 0);
     const auto root = [&](size_t i)
@@ -202,7 +207,8 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
             for (size_t j = 0; j < i; ++j)
             {
                 const auto& b = surfaces[j];
-                if (!usable(j) || (!findLights && stacked[j]) || WindowDot(a.normal, b.normal) < .999f ||
+                if (!usable(j) || !sameReference(i, j) || (!findLights && stacked[j]) ||
+                    WindowDot(a.normal, b.normal) < .999f ||
                     std::abs(WindowDot(a.center - b.center, a.normal)) > 4 * scale)
                 {
                     continue;
@@ -272,7 +278,8 @@ inline std::vector<WindowOpening> WindowOpenings(std::span<const WindowSurface> 
                 const auto& body = result[j].surface;
                 const Vec3 right{-body.normal.y, body.normal.x, 0};
                 const float gap = cap.center.z - cap.height * .5f - body.center.z - body.height * .5f;
-                if (i == j || cap.height > .4f * body.height || cap.width > 1.15f * body.width ||
+                if (i == j || !sameReference(result[i].pieces.front(), result[j].pieces.front()) ||
+                    cap.height > .4f * body.height || cap.width > 1.15f * body.width ||
                     WindowDot(cap.normal, body.normal) < .999f ||
                     std::abs(WindowDot(cap.center - body.center, body.normal)) > 4 * scale ||
                     std::abs(WindowDot(cap.center - body.center, right)) > .2f * body.width || gap < 0 ||
@@ -1581,7 +1588,8 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
              const Mat4& doorPortal, const HostVolume& host = {}, std::optional<Vec3> entrance = {},
              WindowMatchReport* output = nullptr, std::span<const FramedWindowCircle> framedCircles = {},
              std::span<const std::uint32_t> exteriorOwners = {},
-             std::span<const std::uint8_t> ignoredInterior = {})
+             std::span<const std::uint8_t> ignoredInterior = {},
+             std::span<const std::uint32_t> attachedOwners = {})
 {
     std::vector<WindowPlacement> placements(inside.size());
     Mat4 inverse{};
@@ -1601,7 +1609,7 @@ AlignWindows(std::span<const WindowSurface> inside, std::span<const WindowSurfac
         s.width /= scale;
         s.height /= scale;
     }
-    report.exteriorOpenings = WindowOpenings(outside, 1, {}, raw);
+    report.exteriorOpenings = WindowOpenings(outside, 1, {}, raw, attachedOwners);
     const float entranceZ = entrance ? entrance->z : 0;
     report.interiorLevels = WindowLevels(raw, entranceZ, entrance.has_value());
     report.exteriorLevels = WindowLevels(report.exteriorOpenings, entranceZ, entrance.has_value());
