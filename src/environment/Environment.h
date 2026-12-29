@@ -1,5 +1,6 @@
 // Define exterior environment data and the constants shared by the renderer and shaders.
 #pragma once
+#include "geometry/TerrainCoverage.h"
 #include "core/PortalMath.h"
 #include <algorithm>
 #include <array>
@@ -274,6 +275,7 @@ struct alignas(16) RenderParams
     Mat4 terrainLODWorld{Mat4::Identity()}; // original outdoor model transform, before window mapping
     Float4 terrainLODRange{};               // captured outdoor loaded-region center XY and half extents
     Float4 projectedParameters{}, projectedColor{}, projectedTiling{}, projectedFlags{};
+    TerrainCoverage terrainCoverage;
 };
 static_assert(sizeof(RenderParams) % 16 == 0);
 } // namespace ws

@@ -84,6 +84,8 @@ inline constexpr std::array integerSettings{
                           128, 20000},
     LiveSetting<unsigned>{SettingsPage::Capture, "MaxRetainedMiB", &LiveSettings::maxRetainedMiB,
                           {"Approximate GPU memory budget for captured scenery, in mebibytes.\n"
+                           "Building surfaces can use simpler materials when memory is tight.\n"
+                           "Attached details require their captured building shell to fit.\n"
                            "Shared buffers and textures count once. Render targets and shadows are separate.",
                            "%d MiB"}, 64, 4096},
     LiveSetting<unsigned>{SettingsPage::Discovery, "AutoApertures", &LiveSettings::autoApertures,

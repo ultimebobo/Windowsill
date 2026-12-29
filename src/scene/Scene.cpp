@@ -65,14 +65,18 @@ void Scene::RetireSnapshots()
             continue;
         }
         auto snapshot = std::const_pointer_cast<Snapshot>(*current);
-        while (!snapshot->geometry.empty())
+        for (auto* geometry : {&snapshot->geometry,
+                               snapshot->placementGeometry ? &*snapshot->placementGeometry : nullptr})
         {
-            if (std::chrono::steady_clock::now() >= deadline)
+            while (geometry && !geometry->empty())
             {
-                return;
+                if (std::chrono::steady_clock::now() >= deadline)
+                {
+                    return;
+                }
+                profiling::Scope release(profiling::Phase::RetireDraw);
+                geometry->pop_back();
             }
-            profiling::Scope release(profiling::Phase::RetireDraw);
-            snapshot->geometry.pop_back();
         }
         current = retiredSnapshots.erase(current);
     }
@@ -340,6 +344,8 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
                           [](const Draw& d) { return d.distant; }),
             fresh->doors.size(), fresh->retainedBytes / (1024.0 * 1024.0), settings.maxRetainedMiB,
             candidates - fresh->geometry.size(), fresh->omittedNormalMaps);
+        spdlog::info("Exterior placement retained {} inputs with {} building owners over the placement budget",
+                     fresh->PlacementGeometry().size(), fresh->incompletePlacementOwners.size());
         spdlog::info(
             "Exterior detail selection: {} segmented meshes, {} mesh-LOD ranges, {} hidden triangles omitted",
             selection.segmented, selection.meshLOD, selection.hiddenTriangles);

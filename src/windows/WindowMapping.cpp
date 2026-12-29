@@ -3,6 +3,7 @@
 #include "rendering/DrawBindings.h"
 #include "rendering/RetainedTexture.h"
 #include "windows/MappingSnapshot.h"
+#include "windows/WindowPlacementGeometry.h"
 #include "windows/WindowPlacementRules.h"
 #include <sstream>
 #include "core/AsyncFileWriter.h"
@@ -29,11 +30,6 @@ bool SameMesh(const Draw& a, const Draw& b)
            std::memcmp(&a.world, &b.world, sizeof(Mat4)) == 0 && a.ranges.size() == b.ranges.size() &&
            std::equal(a.ranges.begin(), a.ranges.end(), b.ranges.begin(),
                       [](auto x, auto y) { return x.first == y.first && x.count == y.count; });
-}
-// Only retained solid building geometry can supply a facade plane.
-bool IsOpaqueFacadeDraw(const Draw& draw)
-{
-    return draw.structure && draw.fullPrecision && draw.surface.x < 0;
 }
 // Retain adjacent opaque street walls as local context. Never add their glazing to the building.
 bool IsDoorwayWallContext(const Draw& draw, const Frame& frame)
@@ -521,7 +517,7 @@ void WindowMapping::StartPlacement(const Frame& frame, PlacementSurfaces surface
 {
     RetainedFacadeMeshes walls, glazingWalls, entranceWalls, doorwayWalls, details;
     std::vector<std::string> surroundingModels;
-    for (const auto& draw : frame.exterior->geometry)
+    for (const auto& draw : frame.exterior->PlacementGeometry())
     {
         if (draw.windowCandidate && !draw.model.empty() && draw.owner != frame.host &&
             !std::ranges::contains(frame.hostOwners, draw.owner) &&
@@ -647,6 +643,15 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
         cell = frame.cell;
         host = frame.host;
     }
+    const auto& incompleteOwners = frame.exterior->incompletePlacementOwners;
+    if (incompleteOwners.contains(frame.host) || std::ranges::any_of(frame.hostOwners, [&](RE::FormID owner)
+        { return incompleteOwners.contains(owner); }))
+    {
+        // Keep the original glass when the budget could not retain the room's placement inputs.
+        windows.clear();
+        InvalidatePlacement();
+        return windows;
+    }
     bool canGenerateAperture = !bindings.PrepareApertures(frame.panes);
     if (diagnosticWrite.valid() &&
         diagnosticWrite.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -689,7 +694,7 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     std::ranges::sort(nextInterior);
     if (frame.host)
     {
-        for (const auto& draw : frame.exterior->geometry)
+        for (const auto& draw : frame.exterior->PlacementGeometry())
         {
             const bool attached = draw.glazingHost &&
                                   (draw.glazingHost == frame.host ||
@@ -716,10 +721,9 @@ const std::vector<MappedWindow>& WindowMapping::Update(const Frame& frame, Rende
     if (!nextExterior.empty() && std::all_of(nextExterior.begin(), nextExterior.end(),
                                              [&](size_t index) { return meshes[index].ready; }))
     {
-        for (const auto& draw : frame.exterior->geometry)
+        for (const auto& draw : frame.exterior->PlacementGeometry())
         {
-            if (!draw.facadeDetail || draw.windowCandidate || draw.radius > 256 || !draw.fullPrecision ||
-                draw.owner == frame.host ||
+            if (!IsFacadeDetailDraw(draw) || draw.owner == frame.host ||
                 std::find(frame.hostOwners.begin(), frame.hostOwners.end(), draw.owner) !=
                     frame.hostOwners.end())
             {

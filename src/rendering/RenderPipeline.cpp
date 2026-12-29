@@ -408,6 +408,7 @@ bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
         state.replay->Window(++state.replayWindow, gpu.sceneWidth, gpu.sceneHeight, state.bounds);
     }
     state.params.exteriorDepth.y = 1;
+    state.params.terrainCoverage = frame.exterior->terrainCoverage;
     gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
     struct VisibleDraw
     {

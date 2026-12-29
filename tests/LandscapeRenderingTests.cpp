@@ -1084,7 +1084,8 @@ void CheckTerrainLODOcclusion(ws::RenderDevice& gpu, const ws::Config& settings)
     const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
     const D3D11_RECT scissor{0, 0, 64, 64};
     // Render high-detail terrain first and the coarse tile through the real deferred LOD depth pass.
-    const auto render = [&](const Draw& mountain, const Mat4& portal, bool includeLOD, bool oldPosition)
+    const auto render = [&](const Draw& mountain, const Mat4& portal, bool includeLOD, bool oldPosition,
+                            const TerrainCoverage& coverage = {})
     {
         ID3D11ShaderResourceView* empty = nullptr;
         gpu.context->PSSetShaderResources(6, 1, &empty);
@@ -1105,6 +1106,7 @@ void CheckTerrainLODOcclusion(ws::RenderDevice& gpu, const ws::Config& settings)
         const Vec3 roomCenter = Transform(portal, outdoorCenter);
         const float roomScale = std::sqrt(Distance2(TransformDirection(portal, {0, 0, 1}), {}));
         params = RenderParams{};
+        params.terrainCoverage = coverage;
         params.view = {};
         params.view.m[0][0] = params.view.m[1][1] = 1;
         params.view.m[0][3] = -roomCenter.x;
@@ -1207,5 +1209,46 @@ void CheckTerrainLODOcclusion(ws::RenderDevice& gpu, const ws::Config& settings)
     Require(difference(detailedLeft, TerrainPixel(gpu, 8, 32)) < .01f &&
                 difference(detailedRight, TerrainPixel(gpu, 62, 32)) > .5f,
             "a grid-edge tile either hid loaded detail or lowered its uncovered skyline");
+
+    // Let the real budget drop one quadrant and verify the coarse fallback on the uncovered side.
+    coarse.world.m[0][3] = 6 * TerrainPatch::width;
+    coarse.world.m[1][3] = -3 * TerrainPatch::width;
+    auto left = coarse;
+    left.distant = false;
+    left.terrainPatch = TerrainPatch{5, -4};
+    auto layers = std::make_shared<LandscapeSurface>();
+    layers->diffuse[0] = left.diffuse;
+    D3D11_TEXTURE2D_DESC layerDesc{};
+    layerDesc.Width = layerDesc.Height = 512;
+    layerDesc.MipLevels = layerDesc.ArraySize = layerDesc.SampleDesc.Count = 1;
+    layerDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    layerDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> layerTexture;
+    Require(SUCCEEDED(gpu.device->CreateTexture2D(&layerDesc, nullptr, &layerTexture)) &&
+                SUCCEEDED(gpu.device->CreateShaderResourceView(layerTexture.Get(), nullptr, &layers->normal[0])),
+            "ground detail texture was unavailable");
+    left.landscapeLayers = layers;
+    auto otherLeft = left;
+    otherLeft.terrainPatch = TerrainPatch{5, -3};
+    auto missing = left;
+    missing.terrainPatch = TerrainPatch{6, -4};
+    missing.vertices = MakeTerrainBuffer(*gpu.device.Get(), 2 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    Snapshot limited;
+    limited.geometry = {coarse, left, otherLeft, missing};
+    auto budget = settings;
+    budget.maxRetainedMiB = 1;
+    RetainWithinBudget(limited, budget);
+    Require(limited.geometry.size() == 3 && limited.terrainCoverage.active &&
+                std::ranges::none_of(limited.geometry, [](const Draw& draw) { return draw.landscapeLayers != nullptr; }),
+            "the capture lost affordable ground geometry or failed to omit the expensive terrain layers");
+
+    render(coarse, Mat4::Identity(), false, false);
+    const auto coveredReference = TerrainPixel(gpu, 8, 32);
+    render(coarse, Mat4::Identity(), true, true);
+    const auto originalGround = TerrainPixel(gpu, 54, 32);
+    render(coarse, Mat4::Identity(), true, false, limited.terrainCoverage);
+    Require(difference(coveredReference, TerrainPixel(gpu, 8, 32)) < .01f &&
+                difference(originalGround, TerrainPixel(gpu, 54, 32)) < .01f,
+            "coarse terrain sank below a quadrant whose detailed ground exceeded the capture budget");
     gpu.context->ClearState();
 }

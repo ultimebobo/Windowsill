@@ -208,9 +208,10 @@ void CheckRetention(ID3D11Device& device)
     Snapshot city;
     city.geometry = {clutter, terrain, nearby, extraNearby, landmark};
     RetainWithinBudget(city, settings);
-    Require(city.geometry.size() == 3 && city.geometry[0].landscape && city.geometry[1].owner == 20 &&
-                city.geometry[2].owner == 21 && city.supportedStructures == 2 && city.retainedStructures == 2,
-            "one nearby building and its clutter starved another landmark of coverage");
+    Require(city.geometry.size() == 3 && city.geometry[0].landscape && city.geometry[1].owner == 21 &&
+                city.geometry[2].owner == clutter.owner && city.supportedStructures == 2 &&
+                city.retainedStructures == 1,
+            "the capture kept part of an unaffordable building or lost the complete landmark");
 
     Snapshot animated;
     auto skinPart = MakeDraw(device);
@@ -295,6 +296,132 @@ void CheckTerrainAndStructureRetention(ID3D11Device& device)
                 "scenery coverage exceeded the capture budget");
     }
 }
+
+// Keep attached geometry only with its complete shell, even when individual surfaces could fit.
+void CheckAttachedFacadeRetention(ID3D11Device& device)
+{
+    auto wall = MakeDraw(device);
+    wall.structure = true;
+    wall.owner = 10;
+    auto roof = wall;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = 1024;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    RequireD3D(device.CreateTexture2D(&desc, nullptr, &texture));
+    RequireD3D(device.CreateShaderResourceView(texture.Get(), nullptr, roof.diffuse.ReleaseAndGetAddressOf()));
+
+    auto missingWall = MakeDraw(device);
+    missingWall.structure = true;
+    missingWall.owner = 20;
+    auto missingRoof = missingWall;
+    missingRoof.vertices = MakeBuffer(device, 2 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto window = MakeDraw(device);
+    window.windowCandidate = true;
+    window.owner = wall.owner;
+    window.normal = window.diffuse;
+    auto mountedWindow = window;
+    mountedWindow.owner = 11;
+    mountedWindow.glazingHost = wall.owner;
+    auto companionTrim = MakeDraw(device);
+    companionTrim.owner = mountedWindow.owner;
+    auto missingWindow = window;
+    missingWindow.owner = missingWall.owner;
+    auto missingMountedWindow = mountedWindow;
+    missingMountedWindow.owner = 21;
+    missingMountedWindow.glazingHost = missingWall.owner;
+    auto missingTrim = companionTrim;
+    missingTrim.owner = missingMountedWindow.owner;
+    auto missingDoor = MakeDraw(device);
+    missingDoor.owner = 22;
+    auto uncapturedWindow = window;
+    uncapturedWindow.owner = 30;
+    auto uncapturedMount = mountedWindow;
+    uncapturedMount.owner = 31;
+    uncapturedMount.glazingHost = uncapturedWindow.owner;
+    auto standaloneWindow = window;
+    standaloneWindow.owner = 40;
+    auto terrain = MakeDraw(device);
+    terrain.landscape = true;
+
+    Snapshot candidates;
+    candidates.missingStructures = {{wall.owner}, {missingWall.owner}, {uncapturedWindow.owner}};
+    candidates.buildingEntrances.push_back({.exterior = missingDoor.owner, .host = missingWall.owner});
+    candidates.geometry = {missingWindow, missingMountedWindow, missingTrim, missingDoor, uncapturedWindow,
+                           uncapturedMount, window, mountedWindow, standaloneWindow, terrain, companionTrim,
+                           missingWall, wall, missingRoof, roof};
+    Config settings;
+    settings.maxRetainedMiB = 1;
+    auto compact = candidates;
+    RetainWithinBudget(compact, settings);
+    Require(compact.geometry.size() == 7 && compact.retainedStructures == 1 && compact.supportedStructures == 2,
+            "the capture kept an incomplete facade or lost the complete lower-detail one");
+    Require(std::ranges::count_if(compact.geometry, [&](const Draw& draw)
+            { return draw.owner == wall.owner && draw.structure && draw.diffuse != roof.diffuse; }) == 2 &&
+                std::ranges::count_if(compact.geometry, [&](const Draw& draw)
+                { return draw.owner == mountedWindow.owner; }) == 2,
+            "the reduced shell lost its roof or the separate window lost its trim");
+    Require(std::ranges::count_if(compact.geometry, [&](const Draw& draw)
+            { return draw.windowCandidate && draw.diffuse == window.diffuse && draw.normal == window.normal; }) == 3 &&
+                std::ranges::any_of(compact.geometry, [](const Draw& draw) { return draw.landscape; }),
+            "the complete facade, its aperture inputs, or unrelated scenery was lost");
+    const auto expectedBytes = 4 * (72 + 6 + 64 * 64 * 4) + 4;
+    Require(compact.retainedBytes == expectedBytes && compact.missingStructures.size() == 2 &&
+                compact.missingStructures[0].owner == missingWall.owner && compact.missingStructures[0].hadCandidate &&
+                compact.missingStructures[1].owner == uncapturedWindow.owner && !compact.missingStructures[1].hadCandidate,
+            "an incomplete facade consumed the resource budget or was reported as retained");
+
+    settings.maxRetainedMiB = 8;
+    auto roomy = candidates;
+    RetainWithinBudget(roomy, settings);
+    Require(roomy.geometry.size() == 13 && roomy.retainedStructures == 2 &&
+                std::ranges::any_of(roomy.geometry, [&](const Draw& draw) { return draw.diffuse == roof.diffuse; }),
+            "an affordable complete facade or its full-detail material did not survive capture");
+
+    settings.maxDraws = 2;
+    RetainWithinBudget(candidates, settings);
+    Require(candidates.geometry.size() == 2 && candidates.retainedStructures == 0 &&
+                std::ranges::all_of(candidates.geometry, [&](const Draw& draw)
+                { return draw.landscape || draw.owner == standaloneWindow.owner; }),
+            "the draw limit left a partial shell or unsupported attached detail in the scene");
+}
+
+// Keep distant object blocks intact under both the byte and draw limits.
+void CheckDistantObjectBlockRetention(ID3D11Device& device)
+{
+    auto upper = MakeDraw(device);
+    upper.distant = upper.objectLODProxy = true;
+    upper.objectLODGroup = 1;
+    auto base = upper;
+    base.vertices = MakeBuffer(device, 2 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    auto separate = upper;
+    separate.objectLODGroup = 2;
+    auto ground = MakeDraw(device);
+    ground.distant = ground.landscape = true;
+    Snapshot candidates;
+    candidates.geometry = {upper, base, separate, ground};
+
+    Config settings;
+    settings.maxRetainedMiB = 1;
+    auto compact = candidates;
+    RetainWithinBudget(compact, settings);
+    Require(compact.geometry.size() == 2 && compact.geometry.front().landscape &&
+                compact.geometry.back().objectLODGroup == separate.objectLODGroup &&
+                compact.retainedBytes == 2 * (72 + 6 + 64 * 64 * 4),
+            "the budget retained a floating LOD fragment or charged the rejected block");
+
+    settings.maxRetainedMiB = 4;
+    auto roomy = candidates;
+    RetainWithinBudget(roomy, settings);
+    Require(roomy.geometry.size() == candidates.geometry.size(), "an affordable complete object LOD block was lost");
+    settings.maxDraws = 1;
+    RetainWithinBudget(candidates, settings);
+    Require(candidates.geometry.size() == 1 && candidates.geometry.front().objectLODGroup == separate.objectLODGroup,
+            "the draw limit split a distant object block");
+}
+
 // Check the production budgeting coroutine yields before processing a large candidate set.
 void CheckIncrementalRetention(ID3D11Device& device)
 {
@@ -607,6 +734,175 @@ Float4 ReadExteriorColor(RenderDevice& gpu, unsigned x, unsigned y)
             DirectX::PackedVector::XMConvertHalfToFloat(color[1]),
             DirectX::PackedVector::XMConvertHalfToFloat(color[2]),
             DirectX::PackedVector::XMConvertHalfToFloat(color[3])};
+}
+
+// Set up a restricted sRGB view whose sharp and coarse BC1 mips have distinct colors.
+ComPtr<ID3D11Texture2D> MakeBuildingMipTexture(ID3D11Device& device)
+{
+    constexpr unsigned size = 2048;
+    constexpr unsigned levels = 12;
+    std::array<std::vector<std::uint64_t>, levels> blocks;
+    std::array<D3D11_SUBRESOURCE_DATA, levels> mips{};
+    for (unsigned level = 0; level < levels; ++level)
+    {
+        const unsigned blocksPerRow = ((size >> level) + 3) / 4;
+        const std::uint64_t color = level < 4 ? 0xf800 : 0x07e0;
+        blocks[level].assign(blocksPerRow * blocksPerRow, color);
+        mips[level] = {blocks[level].data(), blocksPerRow * 8, 0};
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = size;
+    desc.MipLevels = levels;
+    desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_BC1_TYPELESS;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    RequireD3D(device.CreateTexture2D(&desc, mips.data(), &texture));
+    return texture;
+}
+
+// Render budgeted terrain, windows, and simplified building surfaces with the exterior shader.
+void CheckLowDetailBuildings(RenderDevice& gpu, const Config& settings)
+{
+    gpu.context->ClearState();
+    Require(gpu.Resize(64, 64, 1), "building render targets were unavailable");
+    const float vertices[][3]{{-.25f, -.8f, .5f}, {-.25f, .8f, .5f}, {.25f, .8f, .5f}, {.25f, -.8f, .5f}};
+    const std::uint16_t indices[]{0, 1, 2, 0, 2, 3};
+    auto quad = MakeDraw(*gpu.device.Get());
+    quad.vertices = MakeBuffer(*gpu.device.Get(), sizeof(vertices), D3D11_BIND_VERTEX_BUFFER);
+    quad.indices = MakeBuffer(*gpu.device.Get(), sizeof(indices), D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(quad.vertices.Get(), 0, nullptr, vertices, 0, 0);
+    gpu.context->UpdateSubresource(quad.indices.Get(), 0, nullptr, indices, 0, 0);
+    quad.hasColor = quad.hasUV = quad.hasVertexNormal = false;
+    quad.stride = sizeof(vertices[0]);
+    quad.count = 6;
+    quad.ranges = {{0, 6}};
+
+    auto window = quad;
+    window.windowCandidate = true;
+    window.normal = window.diffuse;
+    window.world.m[0][3] = -.75f;
+    auto terrain = quad;
+    terrain.landscape = true;
+    terrain.world.m[0][3] = -.25f;
+
+    auto wall = quad;
+    wall.structure = true;
+    wall.owner = 1;
+    wall.diffuseSRGB = true;
+    wall.world.m[0][3] = .25f;
+    wall.surface.x = .5f;
+    const auto bricks = MakeBuildingMipTexture(*gpu.device.Get());
+    D3D11_SHADER_RESOURCE_VIEW_DESC brickView{};
+    brickView.Format = DXGI_FORMAT_BC1_UNORM_SRGB;
+    brickView.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    brickView.Texture2D = {1, 7};
+    RequireD3D(gpu.device->CreateShaderResourceView(bricks.Get(), &brickView, wall.diffuse.ReleaseAndGetAddressOf()));
+    RetainedTextureCache textureCache;
+    wall.textureLeases.push_back(textureCache.Acquire(wall.diffuse.Get()));
+    wall.normal = quad.diffuse;
+    wall.normalLease = textureCache.Acquire(wall.normal.Get());
+    auto upperWall = wall;
+    upperWall.world.m[1][1] = .5f;
+    upperWall.world.m[1][3] = .4f;
+    wall.world.m[1][1] = .5f;
+    wall.world.m[1][3] = -.4f;
+    RequireD3D(gpu.device->CreateShaderResourceView(bricks.Get(), &brickView,
+                                                   upperWall.diffuse.ReleaseAndGetAddressOf()));
+
+    auto roof = quad;
+    roof.structure = true;
+    roof.owner = 2;
+    roof.world.m[0][3] = .75f;
+    D3D11_TEXTURE2D_DESC roofDesc{};
+    roofDesc.Width = 512;
+    roofDesc.Height = 384;
+    roofDesc.MipLevels = roofDesc.ArraySize = roofDesc.SampleDesc.Count = 1;
+    roofDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    roofDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> roofTexture;
+    RequireD3D(gpu.device->CreateTexture2D(&roofDesc, nullptr, &roofTexture));
+    RequireD3D(gpu.device->CreateShaderResourceView(roofTexture.Get(), nullptr,
+                                                   roof.diffuse.ReleaseAndGetAddressOf()));
+    auto cutout = roof;
+    cutout.owner = 3;
+    cutout.surface.x = .5f;
+    cutout.vertices = MakeBuffer(*gpu.device.Get(), 512 * 1024, D3D11_BIND_VERTEX_BUFFER);
+
+    auto budget = settings;
+    budget.maxRetainedMiB = 1;
+    Snapshot snapshot;
+    snapshot.geometry = {window, terrain, wall, roof, upperWall, cutout};
+    snapshot.missingStructures = {{1}, {2}, {3}};
+    auto fullDetail = snapshot;
+    RetainWithinBudget(snapshot, budget);
+    Require(snapshot.geometry.size() == 5 && snapshot.retainedStructures == 2 &&
+                snapshot.missingStructures.size() == 1 && snapshot.missingStructures.front().owner == 3,
+            "the low budget dropped building geometry or filled a cutout without alpha data");
+    const auto& lower = snapshot.geometry[2];
+    const auto& upper = snapshot.geometry[3];
+    const auto& solid = snapshot.geometry[4];
+    Require(snapshot.geometry[0].diffuse == window.diffuse && snapshot.geometry[0].normal == window.normal &&
+                snapshot.geometry[1].diffuse == terrain.diffuse,
+            "building simplification altered the terrain or window material");
+    Require(lower.vertices == wall.vertices && lower.indices == wall.indices && lower.surface.x == wall.surface.x &&
+                !lower.normal && !lower.normalLease && lower.textureLeases.empty() && lower.diffuseSRGB &&
+                lower.diffuse == upper.diffuse && lower.diffuse != wall.diffuse && solid.diffuse != roof.diffuse,
+            "simplified structures changed the geometry, pinned source textures, or failed to share coarse mips");
+    D3D11_SHADER_RESOURCE_VIEW_DESC reducedView{};
+    lower.diffuse->GetDesc(&reducedView);
+    Require(reducedView.Format == brickView.Format && reducedView.Texture2D.MipLevels == 4 &&
+                reducedView.Texture2D.MostDetailedMip == 0,
+            "the reduced view failed to preserve the exposed authored mip range and format");
+    constexpr unsigned coarseBytes = (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4) * 8;
+    Require(snapshot.retainedBytes == sizeof(vertices) + sizeof(indices) + 64 * 64 * 4 + coarseBytes + 4,
+            "the budget charged the original textures or counted a shared replacement twice");
+
+    budget.maxRetainedMiB = 8;
+    RetainWithinBudget(fullDetail, budget);
+    Require(fullDetail.retainedStructures == 3 &&
+                std::ranges::any_of(fullDetail.geometry, [&](const Draw& draw)
+                { return draw.owner == wall.owner && draw.diffuse == wall.diffuse && draw.normal == wall.normal; }) &&
+                std::ranges::any_of(fullDetail.geometry, [&](const Draw& draw)
+                { return draw.owner == roof.owner && draw.diffuse == roof.diffuse; }),
+            "a roomy budget simplified materials that fit at full detail");
+
+    DrawBindings bindings(gpu, settings);
+    const D3D11_VIEWPORT viewport{0, 0, 64, 64, 0, 1};
+    gpu.context->RSSetViewports(1, &viewport);
+    gpu.context->RSSetState(gpu.raster.Get());
+    gpu.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    auto* constants = gpu.constants.Get();
+    gpu.context->VSSetConstantBuffers(0, 1, &constants);
+    gpu.context->PSSetConstantBuffers(0, 1, &constants);
+    auto* target = gpu.sceneRTV.Get();
+    const float clear[4]{};
+    gpu.context->ClearRenderTargetView(target, clear);
+    gpu.context->OMSetRenderTargets(1, &target, nullptr);
+    gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
+    gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
+    RenderParams params;
+    params.view = Mat4::Identity();
+    params.ambient = {1, 1, 1, 0};
+    params.exteriorDepth = {.5f, 1, 1, 0};
+    for (const auto& draw : snapshot.geometry)
+    {
+        Require(bindings.PrepareDraw(draw, draw.world, params, 0), "budgeted exterior material failed to bind");
+        bindings.DrawRanges(draw);
+    }
+    gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+    for (unsigned y : {20u, 44u})
+    {
+        const auto bricksPixel = ReadExteriorColor(gpu, 40, y);
+        Require(bricksPixel.y > .8f && bricksPixel.x < .05f && bricksPixel.w == 1,
+                "the authored coarse mips did not render both wall surfaces");
+    }
+    const auto roofPixel = ReadExteriorColor(gpu, 56, 32);
+    Require(roofPixel.x > .2f && roofPixel.x == roofPixel.y && roofPixel.y == roofPixel.z && roofPixel.w == 1 &&
+                ReadExteriorColor(gpu, 8, 32).w == 1 && ReadExteriorColor(gpu, 24, 32).w == 1,
+            "the scene lost its opaque building, window, or terrain after budgeting");
+    gpu.context->ClearState();
 }
 
 // Exercise shoreline shading, ripple animation, and later geometry occlusion.
@@ -1344,6 +1640,100 @@ Draw MakeWindow(ID3D11Device& device, Vec3 center, unsigned owner, bool exterior
     draw.windowCandidate = true;
     return draw;
 }
+
+// Match the same window and reveal when their visual draws cannot fit the scenery budget.
+void CheckBudgetIndependentWindowPlacement(RenderDevice& gpu)
+{
+    Config settings;
+    settings.autoApertures = 0;
+    ApertureProfile profile;
+    profile.glassOnly = true;
+    settings.apertures.push_back(profile);
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    Frame frame;
+    frame.cell = 1;
+    frame.host = 10;
+    frame.panes = {MakeWindow(*gpu.device.Get(), {0, 0, 200}, 30)};
+
+    auto window = MakeWindow(*gpu.device.Get(), {500, 100, 200}, frame.host, true);
+    auto wall = MakeWindow(*gpu.device.Get(), {500, 60, 200}, frame.host, true);
+    wall.windowCandidate = false;
+    wall.structure = true;
+    auto trim = MakeWindow(*gpu.device.Get(), {500, 124, 200}, 20, true);
+    trim.windowCandidate = false;
+    trim.facadeDetail = true;
+    auto automatic = MakeWindow(*gpu.device.Get(), {1500, 100, 200}, 40, true);
+    automatic.autoAperture = automatic.hasUV = true;
+    automatic.normal = automatic.diffuse;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = 1024;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    RequireD3D(gpu.device->CreateTexture2D(&desc, nullptr, &texture));
+    RequireD3D(gpu.device->CreateShaderResourceView(texture.Get(), nullptr, window.diffuse.ReleaseAndGetAddressOf()));
+    trim.diffuse = automatic.diffuse = window.diffuse;
+
+    Snapshot candidates;
+    candidates.shells = {{frame.host, window.center, 200}, {automatic.owner, automatic.center, 200}};
+    candidates.doors.push_back({.host = frame.host});
+    candidates.geometry = {window, automatic, wall, trim};
+    // Use the production budget and asynchronous mapper for each copy of the same captured scene.
+    const auto capture = [&](unsigned budgetMiB)
+    {
+        auto budget = settings;
+        budget.maxRetainedMiB = budgetMiB;
+        auto snapshot = std::make_shared<Snapshot>(candidates);
+        RetainWithinBudget(*snapshot, budget);
+        return snapshot;
+    };
+    // Advance the actual GPU readback until a complete room placement can be published.
+    const auto readPlacement = [&](const std::shared_ptr<const Snapshot>& snapshot) -> MappedWindow
+    {
+        frame.exterior = snapshot;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const auto& windows = mapping.Update(frame, gpu, bindings);
+            if (!windows.empty())
+            {
+                Require(windows.size() == 1 && !windows.front().inferred,
+                        "budgeted placement lost its measured window correspondence");
+                return windows.front();
+            }
+            gpu.context->Flush();
+            std::this_thread::yield();
+        }
+        throw std::runtime_error("budgeted placement never published a window");
+    };
+
+    const auto low = capture(1);
+    Require(low->geometry.size() == 1 && low->geometry.front().structure &&
+                low->PlacementGeometry().size() == 3 && low->incompletePlacementOwners.contains(automatic.owner),
+            "placement did not retain the manual glazing and trim independently of their scenery materials");
+    Require(low->retainedBytes == 3 * (4 * sizeof(Vec3) + 6 * sizeof(std::uint16_t)) + 64 * 64 * 4,
+            "placement-only buffers were double-counted or unused scenery materials were charged");
+    const auto high = capture(16);
+    Require(high->geometry.size() == candidates.geometry.size() && high->PlacementGeometry().size() == 4 &&
+                high->incompletePlacementOwners.empty() &&
+                std::ranges::any_of(high->PlacementGeometry(), [&](const Draw& draw)
+                { return draw.owner == automatic.owner && draw.diffuse == automatic.diffuse && draw.normal == automatic.normal; }),
+            "available automatic placement inputs or full-detail scenery were dropped");
+
+    const auto compact = readPlacement(low);
+    const auto full = readPlacement(high);
+    Require(std::memcmp(&compact.portal, &full.portal, sizeof(Mat4)) == 0 &&
+                compact.exteriorClearance == full.exteriorClearance,
+            "the scenery budget changed the window transform or the reveal clipping plane");
+    frame.exterior = low;
+    frame.host = automatic.owner;
+    Require(mapping.Update(frame, gpu, bindings).empty(),
+            "an incomplete captured facade published a guessed exterior view");
+}
+
 // Verify separate window trim moves the rendered portal without using a distant static as a facade.
 void CheckAttachedFacadeReadback(RenderDevice& gpu)
 {
@@ -2362,6 +2752,8 @@ int main(int argc, char** argv)
                                      &device, nullptr, nullptr));
         CheckRetention(*device.Get());
         CheckTerrainAndStructureRetention(*device.Get());
+        CheckAttachedFacadeRetention(*device.Get());
+        CheckDistantObjectBlockRetention(*device.Get());
         CheckIncrementalRetention(*device.Get());
         CheckPaneCaptureReuse(*device.Get());
         CheckCancelledPaneRetirement(*device.Get());
@@ -2374,6 +2766,7 @@ int main(int argc, char** argv)
         }
         return test::Run({
             {"live sampling and material filtering", [&] { CheckLiveRenderResources(gpu, settings); }},
+            {"low-detail buildings under texture memory pressure", [&] { CheckLowDetailBuildings(gpu, settings); }},
             {"material bindings", [&] { CheckBindings(gpu, settings); }},
             {"automatic scenery input diagnostics", [&] { CheckSceneryDiagnostics(gpu); }},
             {"offline scenery GPU replay inputs", [&] { CheckSceneryReplay(gpu); }},
@@ -2396,6 +2789,7 @@ int main(int argc, char** argv)
             {"retained bone animation in the exterior draw", [&] { CheckSkinnedRendering(gpu, settings); }},
             {"shadow publication", [&] { CheckShadows(gpu, settings); }},
             {"retained window correspondence", [&] { CheckWindowMapping(gpu); }},
+            {"window placement independent of the scenery budget", [&] { CheckBudgetIndependentWindowPlacement(gpu); }},
             {"background placement keeps the render update moving", [&] { CheckNonBlockingPlacement(gpu); }},
             {"pane refresh keeps unchanged windows transparent", [&] { CheckPaneRefreshContinuity(gpu); }},
             {"mounted glazing shares a single exterior draw", [&] { CheckMountedWindowRenderDraw(gpu); }},

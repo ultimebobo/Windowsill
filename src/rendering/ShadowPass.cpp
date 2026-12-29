@@ -114,6 +114,7 @@ void ShadowPass::RenderPendingBatch(const Frame& frame, RenderDevice& gpu, DrawB
     const auto started = std::chrono::steady_clock::now();
     const Mat4 cameraView = params.view;
     params.view = pendingShadowView;
+    params.terrainCoverage = pendingShadowFrame->exterior->terrainCoverage;
     const SphereFrustum casterFrustum(pendingShadowView * pendingShadowFrame->portal);
     D3D11_VIEWPORT shadowViewport{0, 0, float(shadowResolution), float(shadowResolution), 0, 1};
     gpu.context->RSSetViewports(1, &shadowViewport);

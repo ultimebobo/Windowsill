@@ -68,6 +68,10 @@ cbuffer Params : register(b0)
     float4 ProjectedColor;
     float4 ProjectedTiling;
     float4 ProjectedFlags;
+    int2 TerrainCoverageOrigin;
+    uint TerrainCoverageActive;
+    uint TerrainCoverageReserved;
+    uint4 TerrainCoverageRows[8];
 };
 
 cbuffer SkinPalette : register(b1)
@@ -265,13 +269,29 @@ float PaneVisibility(float4 position, float2 slope, float3 normal, float2 offset
     return coverage;
 }
 
-// Match the outdoor terrain shader before applying an interior window's portal transform.
+// Check the outdoor quadrant against the detailed ground still in the snapshot.
+bool HasRetainedTerrain(float2 outdoor)
+{
+    if (TerrainCoverageActive == 0)
+    {
+        return true;
+    }
+    int2 patch = int2(floor(outdoor / 2048.0)) - TerrainCoverageOrigin;
+    if (any(patch < 0) || any(patch >= 32))
+    {
+        return false;
+    }
+    uint row = TerrainCoverageRows[patch.y / 4][patch.y % 4];
+    return (row & (1u << patch.x)) != 0;
+}
+
+// Match the outdoor displacement where the retained detailed ground can cover it.
 float3 TerrainLODPosition(float3 position)
 {
     if (TerrainLODRange.z > 0 && TerrainLODRange.w > 0)
     {
         float3 outdoor = mul(TerrainLODWorld, float4(position, 1)).xyz;
-        if (all(abs(outdoor.xy - TerrainLODRange.xy) < TerrainLODRange.zw))
+        if (all(abs(outdoor.xy - TerrainLODRange.xy) < TerrainLODRange.zw) && HasRetainedTerrain(outdoor.xy))
         {
             position.z -= 230 + outdoor.z / 1e9;
         }

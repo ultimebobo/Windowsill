@@ -47,6 +47,7 @@ struct Draw
     Float4 tint{1, 1, 1, 1};
     Float4 detail{}; // model-space normals, landscape normal swizzle, LOD noise, ignore vertex opacity
     Float4 terrainLODRange{}; // captured outdoor loaded-region center XY and half extents
+    std::optional<TerrainPatch> terrainPatch;
     std::vector<EffectCurve> animation;
     double captureDelay{};
     std::vector<BillboardStep> billboards;
@@ -59,6 +60,7 @@ struct Draw
     std::uint64_t shaderFlags{};
     unsigned geometryType{}, vertexCount{};
     unsigned skinOffset{}, skinGroup{};
+    unsigned objectLODGroup{};
     unsigned sourceBlend{6}, destinationBlend{7};
     std::string texture, shape, model;
     RE::FormID owner{};
@@ -68,6 +70,8 @@ struct Snapshot
 {
     using Shell = FacadeShell;
     std::vector<Draw> geometry;
+    std::optional<std::vector<Draw>> placementGeometry;
+    std::unordered_set<RE::FormID> incompletePlacementOwners;
     std::vector<Door> doors;
     // Entrance evidence over the shell-discovery area, independent of the
     // smaller radius used to resolve the player's actual transition.
@@ -75,6 +79,7 @@ struct Snapshot
     std::vector<Shell> shells;
     RE::FormID worldspace{};
     Vec3 origin;
+    TerrainCoverage terrainCoverage;
     float captureRadius{30000};
     float hour{12};
     Environment environment;
@@ -88,6 +93,12 @@ struct Snapshot
     };
     std::vector<MissingStructure> missingStructures;
     double animationTime{};
+
+    // Use the budgeted placement inputs, or the scene geometry for an unbudgeted snapshot.
+    std::span<const Draw> PlacementGeometry() const
+    {
+        return placementGeometry ? std::span<const Draw>(*placementGeometry) : std::span<const Draw>(geometry);
+    }
 };
 struct Frame
 {
