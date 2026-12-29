@@ -1,4 +1,4 @@
-// Replay captured terrain materials through production bindings and scenery shaders on WARP.
+// Check engine material layouts and replay captured terrain through production shaders on WARP.
 #include "TestSupport.h"
 #include "geometry/LandscapeMaterial.h"
 #include "geometry/ShaderMaterialTextures.h"
@@ -14,6 +14,10 @@
 #include "scene/SceneryDiagnostics.h"
 #include <DirectXPackedVector.h>
 #include <limits>
+
+// Route CommonLib's engine cast to the CRT using separately named fixture classes.
+extern "C" void* __cdecl __RTDynamicCast(void* object, long vfDelta, void* sourceType, void* targetType,
+                                        int isReference) noexcept(false);
 
 namespace
 {
@@ -73,11 +77,97 @@ struct IncompatibleShaderMaterialFixture final : RE::BSShaderMaterial
     }
 };
 
+namespace engine_fixture
+{
+struct ShaderProperty
+{
+    virtual ~ShaderProperty() = default;
+};
+struct LightingProperty : ShaderProperty
+{};
+struct ShaderMaterial
+{
+    virtual ~ShaderMaterial() = default;
+};
+struct LightingMaterial : ShaderMaterial
+{};
+struct LandscapeMaterial : LightingMaterial
+{};
+} // namespace engine_fixture
+
+// Give the relocated cast the same signature as CommonLib's engine entry point.
+void* CastFixtureRTTI(void* object, std::int32_t vfDelta, void* sourceType, void* targetType,
+                      std::int32_t isReference)
+{
+    return __RTDynamicCast(object, vfDelta, sourceType, targetType, isReference);
+}
+
+// Map SE address-library IDs to this executable's CRT shim and type descriptors.
+void LoadShaderRTTIFixture()
+{
+    const auto process = GetCurrentProcessId();
+    const REL::Version version{1, 5, static_cast<std::uint16_t>(process >> 16),
+                               static_cast<std::uint16_t>(process)};
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const std::pair<std::uint64_t, std::uintptr_t> addresses[]{
+        {102238, reinterpret_cast<std::uintptr_t>(&CastFixtureRTTI)},
+        {686055, reinterpret_cast<std::uintptr_t>(&typeid(engine_fixture::LightingMaterial))},
+        {686056, reinterpret_cast<std::uintptr_t>(&typeid(engine_fixture::ShaderMaterial))},
+        {691873, reinterpret_cast<std::uintptr_t>(&typeid(engine_fixture::ShaderProperty))},
+        {692006, reinterpret_cast<std::uintptr_t>(&typeid(engine_fixture::LightingProperty))},
+        {692012, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSLightingShaderMaterialEnvmap))},
+        {692014, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSLightingShaderMaterialGlowmap))},
+        {692020, reinterpret_cast<std::uintptr_t>(&typeid(engine_fixture::LandscapeMaterial))},
+        {692021, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSLightingShaderMaterialLODLandscape))},
+        {692023, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSLightingShaderMaterialMultiLayerParallax))},
+        {692055, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSEffectShaderMaterial))},
+        {692060, reinterpret_cast<std::uintptr_t>(&typeid(RE::BSWaterShaderMaterial))},
+    };
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("windowsill-shader-rtti-" + std::to_string(process) + ".bin");
+    {
+        std::ofstream file(path, std::ios::binary);
+        const std::uint32_t header[]{1, version[0], version[1], version[2], version[3], 0,
+                                     sizeof(void*), static_cast<std::uint32_t>(std::size(addresses))};
+        file.write(reinterpret_cast<const char*>(header), sizeof(header));
+        for (const auto& [id, address] : addresses)
+        {
+            const auto offset = static_cast<std::uint64_t>(address - base);
+            file.put(0); // Store both ID and offset without delta compression.
+            file.write(reinterpret_cast<const char*>(&id), sizeof(id));
+            file.write(reinterpret_cast<const char*>(&offset), sizeof(offset));
+        }
+        file.close();
+        Require(file.good(), "could not write fixture address library");
+    }
+    Require(REL::Module::mock(version, REL::Module::Runtime::SE, L"WindowsillComponentTests.exe", base),
+            "could not set up fixture runtime");
+    const auto loaded = REL::IDDB::inject(path.c_str(), REL::IDDB::Format::SSEv1, version);
+    std::filesystem::remove(path);
+    Require(loaded, "could not load fixture address library");
+}
+
 // Exercise the checked casts and shared texture reader with replacement engine materials.
 void CheckShaderMaterialLayouts()
 {
     using Feature = RE::BSShaderMaterial::Feature;
     using Type = RE::BSShaderMaterial::Type;
+    LoadShaderRTTIFixture();
+    engine_fixture::LightingProperty lightingProperty;
+    const auto* property = reinterpret_cast<const RE::BSShaderProperty*>(
+        static_cast<const engine_fixture::ShaderProperty*>(&lightingProperty));
+    Require(CheckedEngineCast<RE::BSLightingShaderProperty>(property) ==
+                reinterpret_cast<const RE::BSLightingShaderProperty*>(&lightingProperty),
+            "a native lighting property was rejected by the geometry capture guard");
+    engine_fixture::LandscapeMaterial landscape;
+    const auto* nativeMaterial = reinterpret_cast<const RE::BSShaderMaterial*>(
+        static_cast<const engine_fixture::ShaderMaterial*>(&landscape));
+    Require(CheckedEngineCast<RE::BSLightingShaderMaterialBase>(nativeMaterial) ==
+                reinterpret_cast<const RE::BSLightingShaderMaterialBase*>(&landscape) &&
+                CheckedEngineCast<RE::BSLightingShaderMaterialLandscape>(nativeMaterial) ==
+                    reinterpret_cast<const RE::BSLightingShaderMaterialLandscape*>(&landscape),
+            "a native terrain material was rejected before texture capture");
+
     ReplacementLightingMaterialFixture replacement;
     replacement.nonTextureFields.fill(1);
     const RE::BSShaderMaterial* material = &replacement;
@@ -109,6 +199,8 @@ void CheckShaderMaterialLayouts()
     incompatible.type = Type::kWater;
     Require(material->GetType() == Type::kWater && !CheckedEngineCast<RE::BSWaterShaderMaterial>(material),
             "a matching category allowed an incompatible water layout");
+    REL::IDDB::reset();
+    REL::Module::reset();
 }
 
 struct PreferenceFixture

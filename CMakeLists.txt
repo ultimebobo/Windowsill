@@ -343,7 +343,7 @@ if(BUILD_TESTING)
     add_executable(WindowsillComponentTests
       tests/ComponentTests.cpp tests/LandscapeRenderingTests.cpp src/geometry/PaneCaptureCache.cpp src/scene/CaptureBudget.cpp src/rendering/RenderDevice.cpp src/rendering/DrawBindings.cpp src/rendering/ShadowPass.cpp src/windows/WindowMapping.cpp)
     target_include_directories(WindowsillComponentTests PRIVATE src)
-    target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_definitions(WindowsillComponentTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX ENABLE_COMMONLIBSSE_TESTING=1)
     target_compile_options(WindowsillComponentTests PRIVATE /Zc:preprocessor /permissive- /EHsc)
     target_precompile_headers(WindowsillComponentTests PRIVATE src/core/PCH.h)
     target_link_libraries(WindowsillComponentTests PRIVATE
