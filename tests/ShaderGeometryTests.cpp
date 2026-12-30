@@ -1,7 +1,150 @@
 // Exercise the production shaders with window, shell, and exterior geometry.
 #include "ShaderFixture.h"
+#include "rendering/RoomDepth.h"
 namespace shader_test
 {
+namespace
+{
+// Emulate a renderer that substitutes a conventional room-depth SRV when a reader binds it.
+struct RoomDepthProvider
+{
+    ID3D11DeviceContext& context;
+    ID3D11ShaderResourceView* nativeDepth;
+    ID3D11ShaderResourceView* conventionalDepth{};
+
+    // Substitute the active view and pass through unrelated shader resources.
+    void PSSetShaderResources(UINT slot, UINT count, ID3D11ShaderResourceView* const* resources)
+    {
+        if (count == 1 && resources[0] == nativeDepth && conventionalDepth)
+        {
+            context.PSSetShaderResources(slot, 1, &conventionalDepth);
+        }
+        else
+        {
+            context.PSSetShaderResources(slot, count, resources);
+        }
+    }
+
+    // Expose the resource the shader actually receives.
+    void PSGetShaderResources(UINT slot, UINT count, ID3D11ShaderResourceView** resources)
+    {
+        context.PSGetShaderResources(slot, count, resources);
+    }
+
+    // Query the actual output targets for the room-depth hazard check.
+    void OMGetRenderTargets(UINT count, ID3D11RenderTargetView** targets, ID3D11DepthStencilView** depth)
+    {
+        context.OMGetRenderTargets(count, targets, depth);
+    }
+
+    // Forward output attachment changes, including the request to retain UAVs.
+    void OMSetRenderTargetsAndUnorderedAccessViews(
+        UINT count, ID3D11RenderTargetView* const* targets, ID3D11DepthStencilView* depth, UINT uavSlot,
+        UINT uavCount, ID3D11UnorderedAccessView* const* uavs, const UINT* counters)
+    {
+        context.OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth, uavSlot, uavCount, uavs,
+                                                         counters);
+    }
+};
+} // namespace
+
+// Keep windows visible and foreground objects opaque across changes in the room-depth provider.
+void ShaderFixture::CheckRoomDepthCompatibility()
+{
+    const auto saved = params;
+    D3D11_TEXTURE2D_DESC description{};
+    description.Width = description.Height = 64;
+    description.ArraySize = description.MipLevels = description.SampleDesc.Count = 1;
+    description.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+    description.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> room;
+    CheckD3D(device->CreateTexture2D(&description, nullptr, &room));
+    D3D11_DEPTH_STENCIL_VIEW_DESC outputDescription{};
+    outputDescription.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    outputDescription.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    ComPtr<ID3D11DepthStencilView> roomOutput;
+    CheckD3D(device->CreateDepthStencilView(room.Get(), &outputDescription, &roomOutput));
+    D3D11_SHADER_RESOURCE_VIEW_DESC inputDescription{};
+    inputDescription.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    inputDescription.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    inputDescription.Texture2D.MipLevels = 1;
+    ComPtr<ID3D11ShaderResourceView> roomInput;
+    CheckD3D(device->CreateShaderResourceView(room.Get(), &inputDescription, &roomInput));
+
+    constexpr float paneDepth = .625f;
+    std::array<float, 64 * 64> visibleDepth;
+    for (unsigned row = 0; row < 64; ++row)
+    {
+        std::fill_n(visibleDepth.begin() + row * 64, 32, paneDepth);
+        std::fill_n(visibleDepth.begin() + row * 64 + 32, 32, .25f);
+    }
+    auto conventional = MakeTexture(DXGI_FORMAT_R32_FLOAT, 64, 64, visibleDepth.data(), 64 * sizeof(float));
+    RoomDepthProvider provider{*context.Get(), roomInput.Get()};
+    auto otherExterior = MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, 64, 64, nullptr, 0, true);
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, otherExterior);
+    params.view = Mat4::Identity();
+    params.inverseView = Mat4::Identity();
+    params.model = Mat4::Identity();
+    params.model.m[2][3] = paneDepth - .5f;
+    params.material.z = 2;
+    params.quality.x = 3;
+    UploadParameters();
+    const float exteriorColor[]{1, 0, 0, 1};
+    context->ClearRenderTargetView(exterior.rtv.Get(), exteriorColor);
+    // Resolve each frame's room view, then draw the production glass shader with it.
+    const auto render = [&](float rawDepth, ID3D11ShaderResourceView* substitute, bool nativeReversed = false)
+    {
+        auto* color = output.rtv.Get();
+        auto* prior = depthFront.srv.Get();
+        context->PSSetShaderResources(2, 1, &prior);
+        context->OMSetRenderTargets(1, &color, roomOutput.Get());
+        context->ClearDepthStencilView(roomOutput.Get(), D3D11_CLEAR_DEPTH, rawDepth, 0);
+        provider.conventionalDepth = substitute;
+        const auto depth = ResolveRoomDepth(provider, *roomInput.Get(), nativeReversed);
+        ComPtr<ID3D11ShaderResourceView> restoredInput;
+        ComPtr<ID3D11DepthStencilView> restoredDepth;
+        ComPtr<ID3D11RenderTargetView> restoredColor;
+        context->PSGetShaderResources(2, 1, &restoredInput);
+        context->OMGetRenderTargets(1, &restoredColor, &restoredDepth);
+        Require(depth.Get() == (substitute && !nativeReversed ? substitute : roomInput.Get()),
+                "room depth did not follow the camera and binding");
+        Require(restoredInput.Get() == prior && restoredDepth == roomOutput && restoredColor.Get() == color,
+                "resolving room depth changed the host bindings");
+        Composite(glass.srv.Get(), depth.Get());
+    };
+
+    render(paneDepth, nullptr);
+    Require(ReadPixel(18)[0] > 100 && ReadPixel(46)[0] > 100, "conventional float depth hid the pane");
+    render(1 - paneDepth, nullptr);
+    Require(ReadPixel(18)[2] > 245, "raw reversed depth did not reproduce the occlusion failure");
+    render(1 - paneDepth, conventional.srv.Get());
+    Require(ReadPixel(18)[0] > 100 && ReadPixel(46)[2] > 245, "resolved depth lost the pane or foreground occlusion");
+    render(paneDepth, nullptr);
+    Require(ReadPixel(46)[0] > 100, "disabling the provider left a stale substituted depth view");
+
+    // Render a perspective pane against raw reversed depth on the same float-with-stencil resource.
+    constexpr float nearPlane = .5f, farPlane = 32.f, distance = 4.f;
+    auto projection = Mat4::Identity();
+    projection.m[3][2] = 1;
+    params.view = CameraRelativePerspective(projection, nearPlane, farPlane, true);
+    Require(Inverse(params.view, params.inverseView), "reversed glass projection is singular");
+    params.model.m[0][0] = params.model.m[1][1] = distance;
+    params.model.m[2][3] = distance - .5f;
+    UploadParameters();
+    constexpr float rawPaneDepth = nearPlane * (farPlane / distance - 1.f) / (farPlane - nearPlane);
+    render(rawPaneDepth, conventional.srv.Get(), true);
+    Require(ReadPixel(18)[0] > 100 && ReadPixel(46)[0] > 100,
+            "native reversed room depth hid the matching pane");
+    render(rawPaneDepth * 2, nullptr, true);
+    Require(ReadPixel(18)[2] > 245 && ReadPixel(46)[2] > 245,
+            "native reversed room depth lost foreground occlusion");
+    context->PSSetShaderResources(1, 1, &nullView);
+    std::swap(exterior, otherExterior);
+    params = saved;
+    UploadParameters();
+}
+
 // Compare the landmarks visible from individually mapped openings.
 void ShaderFixture::CheckIndividualWindowViews()
 {

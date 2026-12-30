@@ -8,7 +8,6 @@
 #include "scene/CaptureBudget.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/ShadowPass.h"
-#include "rendering/PipelineStateGuard.h"
 #include "windows/WindowMapping.h"
 #include "rendering/RetainedTexture.h"
 #include <DirectXPackedVector.h>
@@ -1524,29 +1523,36 @@ void CheckSkinnedRendering(RenderDevice& gpu, const Config& settings)
     gpu.context->ClearState();
 }
 // Verify that isolated rendering restores the host context.
-void CheckContextRestoration(RenderDevice& gpu)
+void CheckContextRestoration(RenderDevice& gpu, const Config& settings)
 {
-    gpu.context->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
-    try
-    {
-        PipelineStateGuard guard(gpu.context1.Get(), gpu.isolatedState.Get());
-        gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, 0xffffffff);
-        auto* buffer = gpu.constants.Get();
-        gpu.context->VSSetConstantBuffers(0, 1, &buffer);
-        throw std::runtime_error("exercise exceptional exit");
-    }
-    catch (const std::runtime_error&)
-    {
-    }
+    RenderDevice compositor;
+    Require(compositor.Initialize(gpu.device.Get(), settings, true), "deferred window context unavailable");
+    Require(gpu.Resize(64, 48, 1), "could not allocate the test color target");
+    auto* hostBuffer = gpu.constants.Get();
+    gpu.immediate->OMSetBlendState(gpu.blend.Get(), nullptr, 0xffffffff);
+    gpu.immediate->VSSetConstantBuffers(0, 1, &hostBuffer);
+    gpu.immediate->VSSetShader(gpu.skinnedVS.Get(), nullptr, 0);
+
+    DrawBindings bindings(compositor, settings);
+    Require(bindings.Upload(RenderParams{}), "could not record a dynamic draw constant upload");
+    auto* windowBuffer = compositor.constants.Get();
+    compositor.context->VSSetConstantBuffers(0, 1, &windowBuffer);
+    compositor.context->VSSetShader(compositor.vertex.Get(), nullptr, 0);
+    compositor.context->OMSetBlendState(compositor.opaque.Get(), nullptr, 0xffffffff);
+    const float color[]{.25f, .5f, 1, 1};
+    compositor.context->ClearRenderTargetView(gpu.sceneRTV.Get(), color);
+    Require(compositor.Submit(), "window commands were not submitted");
+
     ComPtr<ID3D11BlendState> restored;
-    gpu.context->OMGetBlendState(&restored, nullptr, nullptr);
-    Require(restored == gpu.blend, "an exceptional render exit lost the host pipeline state");
-    {
-        PipelineStateGuard guard(gpu.context1.Get(), gpu.isolatedState.Get());
-        ComPtr<ID3D11Buffer> retained;
-        gpu.context->VSGetConstantBuffers(0, 1, &retained);
-        Require(!retained, "idle compositor context retained captured resources");
-    }
+    ComPtr<ID3D11VertexShader> shader;
+    ComPtr<ID3D11Buffer> buffer;
+    gpu.immediate->OMGetBlendState(&restored, nullptr, nullptr);
+    gpu.immediate->VSGetShader(&shader, nullptr, nullptr);
+    gpu.immediate->VSGetConstantBuffers(0, 1, &buffer);
+    Require(restored == gpu.blend && shader == gpu.skinnedVS && buffer == gpu.constants,
+            "executing window commands changed the host pipeline");
+    const auto pixel = ReadExteriorColor(gpu, 24, 24);
+    Require(pixel.z == 1 && pixel.x == .25f && pixel.y == .5f, "recorded rendering did not reach the GPU");
     gpu.context->ClearState();
 }
 // Check that GPU objects follow edits even when the game's color size stays the same.
@@ -2294,12 +2300,22 @@ void CheckWindowLighting()
                 std::abs(params.quality.z - 1.f / 3) < 1e-6f,
             "oversized-window scale did not update exterior clipping and weather units");
 }
-// Verify mapping with the same automatic masks used for rendering.
-void CheckAutomaticWindowMapping(RenderDevice& gpu)
+// Verify that deferred aperture generation and readbacks reach the window placement pipeline.
+void CheckAutomaticWindowMapping(ID3D11Device& device)
 {
     Config settings;
+    RenderDevice gpu;
+    Require(gpu.Initialize(&device, settings, true), "deferred mapping context unavailable");
     DrawBindings bindings(gpu, settings);
     WindowMapping mapping(settings);
+    // Submit each frame's aperture work and staging copies before polling them again.
+    const auto update = [&](const Frame& frame) -> const std::vector<MappedWindow>&
+    {
+        const auto& windows = mapping.Update(frame, gpu, bindings);
+        Require(gpu.Submit(), "deferred mapping work was not submitted");
+        gpu.immediate->Flush();
+        return windows;
+    };
     // Create a pane and, when requested, a perpendicular return using opaque atlas UVs.
     const auto make = [&](Vec3 center, unsigned owner, bool glass, bool hasReturn = false)
     {
@@ -2367,12 +2383,11 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     snapshot->geometry = {make({1000, 100, 200}, 10, true), make({801, 120, 220}, 10, false)};
     frame.panes = {make({800, 120, 220}, 20, true, true)};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < deadline)
+    while (update(frame).empty() && std::chrono::steady_clock::now() < deadline)
     {
-        gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& windows = mapping.Update(frame, gpu, bindings);
+    const auto& windows = update(frame);
     Require(windows.size() == 1 &&
                 Distance2(Transform(windows[0].portal, {1000, 100, 200}), {800, 120, 220}) < .01f,
             "automatic aperture readback matched opaque trim, promoted a return, or failed to locate glass");
@@ -2384,21 +2399,19 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     ComPtr<ID3D11ShaderResourceView> replacement;
     RequireD3D(gpu.device->CreateShaderResourceView(resource.Get(), &descriptor, &replacement));
     pane.diffuse = replacement;
-    const auto& refreshed = mapping.Update(frame, gpu, bindings);
+    const auto& refreshed = update(frame);
     Require(refreshed.size() == 1 && refreshed[0].pane.diffuse == replacement,
             "independent SRV refresh left the mapped pane bound to an expired aperture-cache key");
     pane = make({800, 120, 220}, 20, false);
     pane.diffuse = snapshot->geometry[1].diffuse;
-    Require(mapping.Update(frame, gpu, bindings).empty(),
+    Require(update(frame).empty(),
             "Same-name replacement kept the previous texture's window mapping");
     const auto fallbackDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu, bindings).empty() &&
-           std::chrono::steady_clock::now() < fallbackDeadline)
+    while (update(frame).empty() && std::chrono::steady_clock::now() < fallbackDeadline)
     {
-        gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& fallback = mapping.Update(frame, gpu, bindings);
+    const auto& fallback = update(frame);
     Require(fallback.size() == 1 && !fallback[0].pane.autoAperture && fallback[0].apertureRight.w == 37.5f &&
                 fallback[0].apertureCenter.w == 75.f,
             "window with an empty automatic mask did not receive an inset geometry aperture");
@@ -2409,12 +2422,11 @@ void CheckAutomaticWindowMapping(RenderDevice& gpu)
     snapshot->geometry = {std::move(wall)};
     frame.portal.m[0][3] = -100;
     const auto wallDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mapping.Update(frame, gpu, bindings).empty() && std::chrono::steady_clock::now() < wallDeadline)
+    while (update(frame).empty() && std::chrono::steady_clock::now() < wallDeadline)
     {
-        gpu.context->Flush();
         std::this_thread::yield();
     }
-    const auto& unsupported = mapping.Update(frame, gpu, bindings);
+    const auto& unsupported = update(frame);
     Require(unsupported.size() == 1 && unsupported[0].estimated && unsupported[0].inferred &&
                 Distance2(Transform(unsupported[0].portal, {900, 120, 220}), {800, 120, 220}) < .01f,
             "missing facade support discarded the entrance-based view");
@@ -2803,8 +2815,8 @@ int main(int argc, char** argv)
              [&] { CheckRecessedEntranceReadback(gpu); }},
             {"framed drum buffer readback", [&] { CheckFramedDrumReadback(gpu); }},
             {"per-window sky, clipping and shadows", CheckWindowLighting},
-            {"automatic window geometry masks and view refresh", [&] { CheckAutomaticWindowMapping(gpu); }},
-            {"context restoration", [&] { CheckContextRestoration(gpu); }},
+            {"deferred automatic window masks and view refresh", [&] { CheckAutomaticWindowMapping(*device.Get()); }},
+            {"deferred window commands preserve host context", [&] { CheckContextRestoration(gpu, settings); }},
         });
     }
     catch (const std::exception& error)

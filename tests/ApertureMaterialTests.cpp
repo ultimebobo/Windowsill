@@ -8,12 +8,11 @@
 using Microsoft::WRL::ComPtr;
 namespace
 {
-// Compare real GPU decisions with independent CPU traversal, including clamped neighbors and partial dispatch
-// groups and the seam between two runtime dispatches.
-void CheckMaterialDecisions()
+// Compare deferred GPU decisions with CPU traversal across uploads, dispatches, and clamped neighbors.
+void CheckMaterialDecisions(bool useDeferred)
 {
     test::SoftwareDevice fixture;
-    constexpr unsigned width = 129, height = 137;
+    constexpr unsigned width = 129, height = 513;
     std::vector<ws::ApertureDescriptor> features(width * height);
     for (unsigned pixel = 0; pixel < features.size(); ++pixel)
     {
@@ -32,14 +31,28 @@ void CheckMaterialDecisions()
     ComPtr<ID3D11UnorderedAccessView> target;
     test::CheckD3D(fixture.device->CreateTexture2D(&description, nullptr, &texture));
     test::CheckD3D(fixture.device->CreateUnorderedAccessView(texture.Get(), nullptr, &target));
+    ComPtr<ID3D11DeviceContext> deferred;
+    if (useDeferred)
+    {
+        test::CheckD3D(fixture.device->CreateDeferredContext(0, &deferred));
+    }
     HRESULT result = E_FAIL;
     auto task = ws::MakeApertureMaterialMaskIncrementally(
-        fixture.device.Get(), fixture.context.Get(), features, width, height, target.Get(), true, result);
-    test::Require(task.Resume(), "the evidence upload ran the classifier in the same frame");
-    fixture.context->ClearState();
-    test::Require(task.Resume(), "the material classifier submitted the entire atlas in one frame");
-    fixture.context->ClearState();
-    test::Require(!task.Resume(), "the last classifier strip did not complete");
+        fixture.device.Get(), useDeferred ? deferred.Get() : fixture.context.Get(), features, width, height,
+        target.Get(), true, result);
+    unsigned frames = 0;
+    while (task && frames < 16)
+    {
+        task.Resume();
+        if (useDeferred)
+        {
+            ComPtr<ID3D11CommandList> commands;
+            test::CheckD3D(deferred->FinishCommandList(FALSE, &commands));
+            fixture.context->ExecuteCommandList(commands.Get(), TRUE);
+        }
+        ++frames;
+    }
+    test::Require(!task && frames > 3, "the deferred material classifier did not complete in batches");
     test::CheckD3D(result);
     description.Usage = D3D11_USAGE_STAGING;
     description.BindFlags = 0;
@@ -81,8 +94,12 @@ void CheckMaterialDecisions()
                 score += node->value;
             }
             const auto actual = static_cast<const std::uint8_t*>(mapped.pData)[y * mapped.RowPitch + x];
-            test::Require(actual == (score >= 0 ? 255 : 0),
-                          "GPU material rules differ from independent CPU traversal");
+            if (actual != (score >= 0 ? 255 : 0))
+            {
+                throw std::runtime_error("GPU material rules differ from CPU traversal at (" +
+                                         std::to_string(x) + ", " + std::to_string(y) + "), mask=" +
+                                         std::to_string(actual) + ", score=" + std::to_string(score));
+            }
         }
     }
     fixture.context->Unmap(staging.Get(), 0);
@@ -157,7 +174,8 @@ void CheckAuthoredEnclosures()
 // Exercise real compute shaders and source-only geometry independently of training labels.
 int main()
 {
-    return test::Run({{"native material decisions", CheckMaterialDecisions},
+    return test::Run({{"immediate material decisions", [] { CheckMaterialDecisions(false); }},
+                      {"deferred material decisions", [] { CheckMaterialDecisions(true); }},
                       {"integrated pane depth", CheckIntegratedDepth},
                       {"authored enclosure confidence", CheckAuthoredEnclosures}});
 }

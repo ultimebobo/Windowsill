@@ -23,25 +23,36 @@ template <std::size_t Size> ComPtr<ID3DBlob> LoadShaderBytecode(const unsigned c
     return code;
 }
 } // namespace
-// Create device resources and the isolated pipeline state.
-bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings)
+// Create device resources and optionally record draws on a separate context.
+bool RenderDevice::Initialize(ID3D11Device* source, const Config& settings, bool deferred)
 {
     device = source;
-    device->GetImmediateContext(&context);
-    ComPtr<ID3D11Device1> device1;
-    if (!Check(device.As(&device1), "D3D11.1 device") || !Check(context.As(&context1), "D3D11.1 context"))
+    device->GetImmediateContext(&immediate);
+    if (deferred)
     {
-        return false;
+        if (!Check(device->CreateDeferredContext(0, &context), "Create window command context"))
+        {
+            return false;
+        }
     }
-    const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-    if (!Check(device1->CreateDeviceContextState(0, levels, 2, D3D11_SDK_VERSION, __uuidof(ID3D11Device),
-                                                 nullptr, &isolatedState),
-               "Create isolated pipeline"))
+    else
     {
-        return false;
+        context = immediate;
     }
     return CreateShaders() && CreateConstants() && SetAnisotropy(settings.anisotropy) &&
            CreateFixedSamplers() && CreatePipelineStates();
+}
+
+// Submit one frame's recorded work and reset the recording context for the next frame.
+bool RenderDevice::Submit()
+{
+    ComPtr<ID3D11CommandList> commands;
+    if (!Check(context->FinishCommandList(FALSE, &commands), "Finish window command list"))
+    {
+        return false;
+    }
+    immediate->ExecuteCommandList(commands.Get(), TRUE);
+    return true;
 }
 
 // Create every rendering and aperture shader from optimized build-time bytecode.

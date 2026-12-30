@@ -9,7 +9,9 @@ namespace ws
 struct RenderDevice
 {
     // Allocate device-wide shaders, states, and bindings.
-    bool Initialize(ID3D11Device* device, const Config& settings);
+    bool Initialize(ID3D11Device* device, const Config& settings, bool deferred = false);
+    // Execute recorded work while preserving the game context's bindings.
+    bool Submit();
     // Replace material samplers when the requested filtering changes.
     bool SetAnisotropy(unsigned value);
     // Size the private surfaces to the main color allocation.
@@ -37,8 +39,7 @@ struct RenderDevice
   public:
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11DeviceContext1> context1;
-    ComPtr<ID3DDeviceContextState> isolatedState;
+    ComPtr<ID3D11DeviceContext> immediate;
     ComPtr<ID3D11VertexShader> vertex, skyVS, particleVS, skinnedVS;
     ComPtr<ID3D11PixelShader> scenePS, lodScenePS, glassPS, skyPS, entryPS, shadowPS, particlePS, waterPS;
     ComPtr<ID3D11PixelShader> copyDepthPS;

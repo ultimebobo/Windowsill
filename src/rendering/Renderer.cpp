@@ -4,14 +4,61 @@
 #include "scene/Scene.h"
 #include "environment/EnvironmentSampling.h"
 #include "config/SettingsStore.h"
+#include "rendering/RoomDepth.h"
 #include "rendering/SceneryViewImage.h"
+#include <cstddef>
 
 namespace ws
 {
 namespace
 {
+// The flat camera cache stores inline view data. The cross-runtime library type omits this payload.
+struct FlatCameraCacheEntry
+{
+    const RE::NiCamera* camera;
+    RE::BSGraphics::ViewData view;
+    std::byte trailingEngineData[0x30];
+};
+static_assert(sizeof(FlatCameraCacheEntry) == 0x290 && offsetof(FlatCameraCacheEntry, view) == 0x10);
+
+// Inspect the cached world camera even if another pass published a different camera afterward.
+bool DesktopRoomDepthIsReversed(const RE::NiCamera& camera, const RE::BSGraphics::State& graphics,
+                                float nearPlane, float farPlane)
+{
+    const auto& cache = graphics.GetRuntimeData().cameraDataCacheA;
+    const auto* data = reinterpret_cast<const std::byte*>(cache.data());
+    bool foundWorldCamera = false;
+    for (std::size_t index = 0; data && index < cache.size(); ++index)
+    {
+        const auto* entry = data + index * sizeof(FlatCameraCacheEntry);
+        const RE::NiCamera* entryCamera{};
+        std::memcpy(&entryCamera, entry, sizeof(entryCamera));
+        if (entryCamera != &camera)
+        {
+            continue;
+        }
+        foundWorldCamera = true;
+        float projection[4][4];
+        constexpr auto offset = offsetof(FlatCameraCacheEntry, view) + offsetof(RE::BSGraphics::ViewData, projMat);
+        std::memcpy(projection, entry + offset, sizeof(projection));
+        if (UsesReversedPerspectiveDepth(projection, nearPlane, farPlane))
+        {
+            return true;
+        }
+    }
+    if (!foundWorldCamera)
+    {
+        if (auto* shadows = RE::BSGraphics::RendererShadowState::GetSingleton())
+        {
+            const auto view = shadows->GetRuntimeData().cameraData.getEye(0);
+            return UsesReversedPerspectiveDepth(view.projMat.m, nearPlane, farPlane);
+        }
+    }
+    return false;
+}
+
 // Reproduce the desktop world projection with the render pass's current jitter.
-SceneCamera DesktopCamera(RE::NiCamera& camera, const RE::BSGraphics::State& graphics)
+SceneCamera DesktopCamera(RE::NiCamera& camera, const RE::BSGraphics::State& graphics, bool floatRoomDepth)
 {
     SceneCamera result;
     std::memcpy(result.view.m, camera.GetRuntimeData().worldToCam, sizeof(result.view.m));
@@ -32,14 +79,17 @@ SceneCamera DesktopCamera(RE::NiCamera& camera, const RE::BSGraphics::State& gra
     if (!frustum.bOrtho && std::isfinite(result.farPlane) && result.nearPlane > 0 &&
         result.farPlane > result.nearPlane)
     {
-        result.glassView = CameraRelativePerspective(result.view, result.nearPlane, result.farPlane);
+        result.reversedRoomDepth = floatRoomDepth &&
+                                   DesktopRoomDepthIsReversed(camera, graphics, result.nearPlane, result.farPlane);
+        result.glassView = CameraRelativePerspective(result.view, result.nearPlane, result.farPlane,
+                                                     result.reversedRoomDepth);
         result.glassOrigin = result.position;
     }
     return result;
 }
 
-// Read the two jittered projections used to render the world color and depth.
-bool ReadStereoCameras(std::array<SceneCamera, 2>& cameras)
+// Read the jittered eye projections and preserve their native depth convention for the glass.
+bool ReadStereoCameras(std::array<SceneCamera, 2>& cameras, bool floatRoomDepth)
 {
     auto* shadows = RE::BSGraphics::RendererShadowState::GetSingleton();
     if (!shadows)
@@ -58,6 +108,12 @@ bool ReadStereoCameras(std::array<SceneCamera, 2>& cameras)
         camera.glassOrigin = camera.position;
         camera.nearPlane = state.viewNear;
         camera.farPlane = state.viewFar;
+        camera.reversedRoomDepth =
+            floatRoomDepth && UsesReversedPerspectiveDepth(view.projMat.m, camera.nearPlane, camera.farPlane);
+        if (camera.reversedRoomDepth)
+        {
+            camera.view = ConventionalViewDepth(camera.view);
+        }
         Mat4 inverse;
         if (!Inverse(camera.view, inverse))
         {
@@ -147,6 +203,7 @@ void Renderer::Render()
     {
         return;
     }
+    const bool floatRoomDepth = HasFloatStencilDepth(*gameDepth);
     const auto& resolution = graphics->GetRuntimeData();
     const SceneView scene{gameColor,
                           gameDepth,
@@ -158,7 +215,7 @@ void Renderer::Render()
     const bool stereo = REL::Module::IsVR();
     if (stereo)
     {
-        if (!ReadStereoCameras(cameras))
+        if (!ReadStereoCameras(cameras, floatRoomDepth))
         {
             return;
         }
@@ -170,7 +227,7 @@ void Renderer::Render()
         {
             return;
         }
-        cameras.front() = DesktopCamera(*camera, *graphics);
+        cameras.front() = DesktopCamera(*camera, *graphics, floatRoomDepth);
     }
     if (captureExterior)
     {

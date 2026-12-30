@@ -63,18 +63,24 @@ IncrementalTask ReadApertureTexture(ID3D11Device* device, ID3D11DeviceContext* c
         co_return;
     }
     context->CopyResource(staging.Get(), texture);
+    // Runtime aperture work yields before reading, so the recorded copy is submitted first.
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate = context;
+    if (context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED)
+    {
+        device->GetImmediateContext(immediate.ReleaseAndGetAddressOf());
+    }
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (background)
     {
         do
         {
             co_await IncrementalTask::Pause{};
-            result = context->Map(staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            result = immediate->Map(staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
         } while (result == DXGI_ERROR_WAS_STILL_DRAWING);
     }
     else
     {
-        result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        result = immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
     }
     if (FAILED(result))
     {
@@ -86,10 +92,10 @@ IncrementalTask ReadApertureTexture(ID3D11Device* device, ID3D11DeviceContext* c
     }
     catch (...)
     {
-        context->Unmap(staging.Get(), 0);
+        immediate->Unmap(staging.Get(), 0);
         throw;
     }
-    context->Unmap(staging.Get(), 0);
+    immediate->Unmap(staging.Get(), 0);
 }
 
 // Copy a bounded binary mask out of its padded staging rows.

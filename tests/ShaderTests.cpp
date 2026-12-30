@@ -11,6 +11,7 @@ try
         {"CheckExteriorViewPosition", [&] { fixture.CheckExteriorViewPosition(); }},
         {"CheckTwoSidedScenery", [&] { fixture.CheckTwoSidedScenery(); }},
         {"CheckGlassOcclusion", [&] { fixture.CheckGlassOcclusion(); }},
+        {"CheckRoomDepthCompatibility", [&] { fixture.CheckRoomDepthCompatibility(); }},
         {"CheckJitteredPaneDepth", [&] { fixture.CheckJitteredPaneDepth(); }},
         {"CheckPerspectivePaneOcclusion", [&] { fixture.CheckPerspectivePaneOcclusion(); }},
         {"CheckSceneComposition", [&] { fixture.CheckSceneComposition(); }},

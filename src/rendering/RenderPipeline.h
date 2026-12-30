@@ -29,6 +29,7 @@ struct SceneCamera
     Vec3 glassOrigin;
     float nearPlane{}, farPlane{};
     bool reconstructedJitter{};
+    bool reversedRoomDepth{};
 };
 
 class RenderPipeline final
@@ -61,6 +62,11 @@ class RenderPipeline final
                 std::span<const SceneCamera> cameras, double animationTime);
 
   private:
+    // Record mapping updates and all visible eyes, and report whether diagnostics need a scene image.
+    bool RecordFrame(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+                     std::span<const SceneCamera> cameras, unsigned activeWidth, unsigned activeHeight,
+                     DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass);
+
     struct FrameState
     {
         RenderParams params{};
@@ -82,7 +88,7 @@ class RenderPipeline final
         ReplayWindowKey replayKey{};
     };
     // Render one view with private targets reused between eyes and one shared shadow update.
-    void RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+    bool RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
                     std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
                     SceneViewport color,
                     DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass,

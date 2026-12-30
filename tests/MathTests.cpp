@@ -225,6 +225,60 @@ void CheckSceneViewport()
             "scene viewport exceeded its target or lost a valid fallback extent");
 }
 
+// Distinguish two D32 renderers by camera convention and keep jitter when rebuilding reversed depth.
+void CheckRoomDepthProjection()
+{
+    for (const float nearPlane : {.05f, 1.f, 15.f})
+    {
+        constexpr float farPlane = 350000.f;
+        const float range = farPlane - nearPlane;
+        for (const float forward : {-1.f, 1.f})
+        {
+            auto lens = RoomProjection();
+            lens.m[3][2] = forward;
+            lens = ShiftProjection(lens, .17f, -.06f);
+            auto standard = lens;
+            standard.m[2][2] = forward * farPlane / range;
+            standard.m[2][3] = -nearPlane * farPlane / range;
+            auto reversed = lens;
+            reversed.m[2][2] = -forward * nearPlane / range;
+            reversed.m[2][3] = nearPlane * farPlane / range;
+            float standardRowVector[4][4], reversedRowVector[4][4];
+            for (unsigned row = 0; row < 4; ++row)
+            {
+                for (unsigned column = 0; column < 4; ++column)
+                {
+                    standardRowVector[column][row] = standard.m[row][column];
+                    reversedRowVector[column][row] = reversed.m[row][column];
+                }
+            }
+            Require(!UsesReversedPerspectiveDepth(standard.m, nearPlane, farPlane) &&
+                        !UsesReversedPerspectiveDepth(standardRowVector, nearPlane, farPlane),
+                    "a conventional camera would invert float room depth");
+            Require(UsesReversedPerspectiveDepth(reversed.m, nearPlane, farPlane) &&
+                        UsesReversedPerspectiveDepth(reversedRowVector, nearPlane, farPlane),
+                    "the published reversed perspective was not recognized");
+            const auto glass = CameraRelativePerspective(standard, nearPlane, farPlane, true);
+            const auto exterior = ConventionalViewDepth(reversed);
+            for (const float distance : {nearPlane, 20.f, farPlane})
+            {
+                const Vec3 point{.7f * distance, -.2f * distance, forward * distance};
+                const Vec3 native = Transform(reversed, point);
+                const Vec3 pane = Transform(glass, point);
+                const Vec3 conventional = Transform(exterior, point);
+                Require(std::abs(native.z - pane.z) < distance * 1e-6f &&
+                            native.x == pane.x && native.y == pane.y,
+                        "the rebuilt glass projection disagreed with the rendered camera");
+                Require(std::abs((conventional.z + pane.z) / distance - 1.f) < 1e-6f,
+                        "the exterior view did not recover conventional depth");
+            }
+        }
+    }
+    const auto orthographic = Mat4::Identity();
+    Require(!UsesReversedPerspectiveDepth(orthographic.m, 5.f, 1000.f),
+            "an auxiliary orthographic camera was classified as reversed perspective");
+}
+
 // Preserve each eye's asymmetric lens and world-space position through the exterior projection.
 void CheckStereoProjection()
 {
@@ -281,6 +335,7 @@ int main()
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},
                       {"scene viewport", CheckSceneViewport},
+                      {"native room depth projection", CheckRoomDepthProjection},
                       {"stereo projection", CheckStereoProjection},
                       {"stereo viewport", CheckStereoViewport}});
 }

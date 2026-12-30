@@ -60,10 +60,50 @@ inline Mat4 AbsoluteEyeProjection(const float (&relative)[4][4], Vec3 eyePositio
     return view;
 }
 
-// Keep the lens and jitter terms while rebuilding perspective depth at the camera origin.
-inline Mat4 CameraRelativePerspective(Mat4 view, float nearPlane, float farPlane)
+// Identify a reversed perspective by its projected near and far planes in either matrix layout.
+inline bool UsesReversedPerspectiveDepth(const float (&projection)[4][4], float nearPlane,
+                                          float farPlane)
 {
-    const float depthScale = farPlane / (farPlane - nearPlane);
+    if (!(nearPlane > 0 && farPlane > nearPlane) || std::abs(projection[3][3]) > 0.0001f)
+    {
+        return false;
+    }
+    for (unsigned wRow : {2u, 3u})
+    {
+        const unsigned wColumn = 5u - wRow;
+        const float clipW = projection[wRow][wColumn];
+        if (std::abs(std::abs(clipW) - 1.f) > 0.001f)
+        {
+            continue;
+        }
+        const float scale = projection[2][2] / clipW;
+        const float offset = projection[wColumn][wRow] / std::abs(clipW);
+        const float nearDepth = scale + offset / nearPlane;
+        const float farDepth = scale + offset / farPlane;
+        if (std::abs(nearDepth - 1.f) < 0.01f && std::abs(farDepth) < 0.01f)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Convert a native reversed view to conventional clip depth for exterior and sky calculations.
+inline Mat4 ConventionalViewDepth(Mat4 reversed)
+{
+    for (unsigned column = 0; column < 4; ++column)
+    {
+        reversed.m[2][column] = reversed.m[3][column] - reversed.m[2][column];
+    }
+    return reversed;
+}
+
+// Keep lens and jitter while rebuilding the room's depth convention at the camera origin.
+inline Mat4 CameraRelativePerspective(Mat4 view, float nearPlane, float farPlane,
+                                       bool reversedDepth = false)
+{
+    const float range = farPlane - nearPlane;
+    const float depthScale = (reversedDepth ? -nearPlane : farPlane) / range;
     for (unsigned axis = 0; axis < 3; ++axis)
     {
         view.m[2][axis] = depthScale * view.m[3][axis];
@@ -71,7 +111,7 @@ inline Mat4 CameraRelativePerspective(Mat4 view, float nearPlane, float farPlane
     // The absolute depth row already lost precision by combining the near plane with
     // the camera's world translation. Rebuild that term from the frustum distances.
     view.m[0][3] = view.m[1][3] = view.m[3][3] = 0;
-    view.m[2][3] = -nearPlane * depthScale;
+    view.m[2][3] = (reversedDepth ? nearPlane : -nearPlane) * (farPlane / range);
     return view;
 }
 

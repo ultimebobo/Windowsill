@@ -3,7 +3,7 @@
 #include "scene/SceneryDiagnostics.h"
 #include "config/SettingsStore.h"
 #include "rendering/ProjectionPolicy.h"
-#include "rendering/PipelineStateGuard.h"
+#include "rendering/RoomDepth.h"
 #include "rendering/WindowVisibility.h"
 #include "core/ProcessLifetime.h"
 #include "rendering/SceneryViewImage.h"
@@ -95,7 +95,7 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     }
     if (!gpu.device)
     {
-        if (!gpu.Initialize(currentDevice.Get(), settings) || !shadows.Initialize(gpu.device.Get()))
+        if (!gpu.Initialize(currentDevice.Get(), settings, true) || !shadows.Initialize(gpu.device.Get()))
         {
             failed = true;
             return;
@@ -111,13 +111,48 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
     {
         return;
     }
-    PipelineStateGuard guard(gpu.context1.Get(), gpu.isolatedState.Get());
-    gpu.context->ClearState();
+    bool saveView{};
+    try
+    {
+        saveView = RecordFrame(scene, packet, cameras, activeWidth, activeHeight, colorView.Format,
+                               animationTime, snapshot.EffectiveGlass());
+    }
+    catch (...)
+    {
+        // Submit queued readbacks and completed draws even if later CPU work throws.
+        failed = !gpu.Submit();
+        throw;
+    }
+    if (!gpu.Submit())
+    {
+        failed = true;
+        return;
+    }
+    if (saveView)
+    {
+        if (const auto directory = SKSE::log::log_directory())
+        {
+            const auto result = SaveSceneryView(*gpu.immediate.Get(), *scene.color,
+                                                *directory / "Windowsill-interior-view.dds");
+            const auto position = cameras.front().position;
+            spdlog::info("Interior diagnostic image: {:08X}; camera=({:.3f},{:.3f},{:.3f})",
+                         static_cast<unsigned>(result), position.x, position.y, position.z);
+        }
+    }
+}
+
+// Keep window draws independent of immediate-context state tracking by the engine or other renderers.
+bool RenderPipeline::RecordFrame(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+                                 std::span<const SceneCamera> cameras, unsigned activeWidth,
+                                 unsigned activeHeight, DXGI_FORMAT colorFormat, double animationTime,
+                                 const GlassSettings& glass)
+{
+    const unsigned eyeCount = static_cast<unsigned>(cameras.size());
     const auto& windows = windowMapping.Update(*packet, gpu, bindings);
     // Both eyes use the same pane budget so a shared window cannot disappear in just one eye.
     const auto visible = SelectVisibleWindows(std::span<const MappedWindow>(windows), cameras.front().view,
                                               packet->playerPosition, settings.paneRange, settings.maxPanes,
-                                              stereo ? &cameras.back().view : nullptr);
+                                              eyeCount == 2 ? &cameras.back().view : nullptr);
     if (revealedCell != packet->cell || revealedSnapshot.lock() != packet->exterior)
     {
         windowReveal.Reset();
@@ -128,20 +163,29 @@ void RenderPipeline::Render(const SceneView& scene, const std::shared_ptr<const 
                                                 packet->playerPosition, WindowReveal::Clock::now());
     if (revealed.empty())
     {
-        return;
+        return false;
     }
-    const auto& glass = snapshot.EffectiveGlass();
+    const auto depth = ResolveRoomDepth(*gpu.immediate.Get(), *scene.depth, cameras.front().reversedRoomDepth);
+    if (!depth)
+    {
+        return false;
+    }
+    auto compositingScene = scene;
+    compositingScene.depth = depth.Get();
     const bool readyForReplay = visible.size() == revealed.size();
+    bool saveView{};
     std::optional<RenderParams> shadowParams;
     for (unsigned eye = 0; eye < eyeCount; ++eye)
     {
-        RenderView(scene, packet, revealed, cameras[eye], SceneViewportForEye(activeWidth, activeHeight, eyeCount, eye),
-                   colorView.Format, animationTime, glass, readyForReplay && eye == 0, shadowParams);
+        saveView = RenderView(compositingScene, packet, revealed, cameras[eye],
+                              SceneViewportForEye(activeWidth, activeHeight, eyeCount, eye), colorFormat,
+                              animationTime, glass, readyForReplay && eye == 0, shadowParams) || saveView;
     }
+    return saveView;
 }
 
 // Draw a single eye, keeping screen-space work local until the final scene composite.
-void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
+bool RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
                                 std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
                                 SceneViewport color, DXGI_FORMAT colorFormat, double animationTime,
                                 const GlassSettings& glass, bool captureDiagnostics,
@@ -153,7 +197,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
     BindPipeline(state);
     if (!PrepareFrame(state, *packet, camera, colorFormat, animationTime, glass))
     {
-        return;
+        return false;
     }
     if (shadowParams)
     {
@@ -166,7 +210,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
     {
         if (!shadows.Render(packet, gpu, bindings, state.params, state.viewport, state.animationElapsed))
         {
-            return;
+            return false;
         }
         shadowParams = state.params;
     }
@@ -175,7 +219,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
                                               [](const auto& layer) { return layer.texture && layer.count; });
     if (captureDiagnostics && settings.diagnostics && !replayCaptured)
     {
-        replayWindow.Poll(*gpu.context.Get());
+        replayWindow.Poll(*gpu.immediate.Get());
         state.measureReplayWindows = replayWindow.NeedsMeasurement();
         if (replayWindow.Ready())
         {
@@ -241,7 +285,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         }
         if (!RenderScenery(state, *packet))
         {
-            return;
+            return false;
         }
         if (hasPrecipitation)
         {
@@ -251,24 +295,17 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
     }
     if (state.replay && state.replayWindow)
     {
-        if (const auto directory = SKSE::log::log_directory())
+        Mat4 exteriorFromRoom;
+        if (Inverse(state.replayKey.portal, exteriorFromRoom))
         {
-            const auto result = SaveSceneryView(*gpu.context.Get(), *scene.color,
-                                                *directory / "Windowsill-interior-view.dds");
-            spdlog::info("Interior diagnostic image: {:08X}; camera=({:.3f},{:.3f},{:.3f})",
-                         static_cast<unsigned>(result), camera.position.x, camera.position.y, camera.position.z);
-            Mat4 exteriorFromRoom;
-            if (Inverse(state.replayKey.portal, exteriorFromRoom))
-            {
-                const auto eye = Transform(exteriorFromRoom, camera.position);
-                const auto forward = TransformDirection(
-                    exteriorFromRoom,
-                    {state.params.view.m[3][0], state.params.view.m[3][1], state.params.view.m[3][2]});
-                spdlog::info("Recorded visible pane center=({:.3f},{:.3f},{:.3f}); exterior "
-                             "eye=({:.3f},{:.3f},{:.3f}) forward=({:.6f},{:.6f},{:.6f})",
-                             state.replayKey.center.x, state.replayKey.center.y, state.replayKey.center.z,
-                             eye.x, eye.y, eye.z, forward.x, forward.y, forward.z);
-            }
+            const auto eye = Transform(exteriorFromRoom, camera.position);
+            const auto forward = TransformDirection(
+                exteriorFromRoom,
+                {state.params.view.m[3][0], state.params.view.m[3][1], state.params.view.m[3][2]});
+            spdlog::info("Recorded visible pane center=({:.3f},{:.3f},{:.3f}); exterior "
+                         "eye=({:.3f},{:.3f},{:.3f}) forward=({:.6f},{:.6f},{:.6f})",
+                         state.replayKey.center.x, state.replayKey.center.y, state.replayKey.center.z,
+                         eye.x, eye.y, eye.z, forward.x, forward.y, forward.z);
         }
     }
     else if (state.replay)
@@ -276,6 +313,7 @@ void RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         replayWindow.Reset();
     }
     LogFrame(state, *packet, camera);
+    return state.replay && state.replayWindow;
 }
 
 // Initialize the camera, exterior projection, and lighting constants.
@@ -723,9 +761,10 @@ void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const
             "Composite {:08X}: {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
             "scenery clipped at exterior facade",
             frame.cell, state.outdoorDraws, state.distantDraws, state.paneDraws, state.unowned);
-        spdlog::info("Exterior depth: reversed D32, near={:.2f}, infinite far; room far={:.0f}; "
+        spdlog::info("Exterior depth: reversed D32, near={:.2f}, infinite far; room depth={}, far={:.0f}; "
                      "scene viewport={}x{}; reconstructed world jitter={}",
-                     state.params.exteriorDepth.x, camera.farPlane,
+                     state.params.exteriorDepth.x, camera.reversedRoomDepth ? "reversed" : "conventional",
+                     camera.farPlane,
                      state.color.width, state.color.height, camera.reconstructedJitter);
         spdlog::info("Exterior layers: {} source-flagged decals; {} weather-record sprite particles; {} "
                      "animated effect surfaces; {} camera-facing surfaces; {} retained animated meshes; "

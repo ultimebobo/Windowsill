@@ -168,9 +168,9 @@ class SceneryReplay
         {
             return 0;
         }
-        gpu.context->CopyResource(staging.Get(), source);
+        gpu.immediate->CopyResource(staging.Get(), source);
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        if (FAILED(gpu.immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
         {
             return 0;
         }
@@ -178,7 +178,7 @@ class SceneryReplay
         std::string record;
         Append(record, id);
         record.append(static_cast<const char*>(mapped.pData), descriptor.ByteWidth);
-        gpu.context->Unmap(staging.Get(), 0);
+        gpu.immediate->Unmap(staging.Get(), 0);
         if (!Add("BUFF", record))
         {
             return 0;
@@ -242,10 +242,10 @@ class SceneryReplay
         Append(record, view.Format);
         for (unsigned mip = 0; mip < descriptor.MipLevels; ++mip)
         {
-            gpu.context->CopySubresourceRegion(staging.Get(), mip, 0, 0, 0, texture.Get(), firstMip + mip,
+            gpu.immediate->CopySubresourceRegion(staging.Get(), mip, 0, 0, 0, texture.Get(), firstMip + mip,
                                                nullptr);
             D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (FAILED(gpu.context->Map(staging.Get(), mip, D3D11_MAP_READ, 0, &mapped)))
+            if (FAILED(gpu.immediate->Map(staging.Get(), mip, D3D11_MAP_READ, 0, &mapped)))
             {
                 return 0;
             }
@@ -254,13 +254,13 @@ class SceneryReplay
             const auto size = std::uint64_t(mapped.RowPitch) * rows;
             if (bytes.size() + record.size() + size + 16 > maximumBytes)
             {
-                gpu.context->Unmap(staging.Get(), mip);
+                gpu.immediate->Unmap(staging.Get(), mip);
                 return 0;
             }
             Append(record, mapped.RowPitch);
             Append(record, rows);
             record.append(static_cast<const char*>(mapped.pData), static_cast<std::size_t>(size));
-            gpu.context->Unmap(staging.Get(), mip);
+            gpu.immediate->Unmap(staging.Get(), mip);
         }
         if (!Add("TEX2", record))
         {

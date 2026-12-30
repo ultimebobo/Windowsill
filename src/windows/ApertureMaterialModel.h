@@ -51,13 +51,20 @@ inline IncrementalTask MakeApertureMaterialMaskIncrementally(
     }
     if (background)
     {
+        // Upload the evidence before recording any dispatch that reads it. Updating this
+        // private buffer on the immediate context does not replace the game's bindings.
+        ComPtr<ID3D11DeviceContext> uploadContext = context;
+        if (context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED)
+        {
+            device->GetImmediateContext(uploadContext.ReleaseAndGetAddressOf());
+        }
         constexpr unsigned uploadBytes = 4 * 1024 * 1024;
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(features.data());
         for (unsigned offset = 0; offset < description.ByteWidth;)
         {
             const auto end = std::min(offset + uploadBytes, description.ByteWidth);
             const D3D11_BOX range{offset, 0, 0, end, 1, 1};
-            context->UpdateSubresource(evidence.Get(), 0, &range, bytes + offset, 0, 0);
+            uploadContext->UpdateSubresource(evidence.Get(), 0, &range, bytes + offset, 0, 0);
             offset = end;
             co_await IncrementalTask::Pause{};
         }

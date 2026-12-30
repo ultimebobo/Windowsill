@@ -336,26 +336,26 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
 {
     D3D11_MAPPED_SUBRESOURCE vertices{}, indices{}, mask{};
     const auto vr =
-        gpu.context->Map(job.vertices.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &vertices);
+        gpu.immediate->Map(job.vertices.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &vertices);
     if (vr == DXGI_ERROR_WAS_STILL_DRAWING)
     {
         return false;
     }
-    const auto ir = SUCCEEDED(vr) ? gpu.context->Map(job.indices.Get(), 0, D3D11_MAP_READ,
+    const auto ir = SUCCEEDED(vr) ? gpu.immediate->Map(job.indices.Get(), 0, D3D11_MAP_READ,
                                                      D3D11_MAP_FLAG_DO_NOT_WAIT, &indices)
                                   : E_FAIL;
     if (ir == DXGI_ERROR_WAS_STILL_DRAWING)
     {
-        gpu.context->Unmap(job.vertices.Get(), 0);
+        gpu.immediate->Unmap(job.vertices.Get(), 0);
         return false;
     }
-    const auto mr = job.mask && SUCCEEDED(ir) ? gpu.context->Map(job.mask.Get(), 0, D3D11_MAP_READ,
+    const auto mr = job.mask && SUCCEEDED(ir) ? gpu.immediate->Map(job.mask.Get(), 0, D3D11_MAP_READ,
                                                                  D3D11_MAP_FLAG_DO_NOT_WAIT, &mask)
                                               : S_OK;
     if (mr == DXGI_ERROR_WAS_STILL_DRAWING)
     {
-        gpu.context->Unmap(job.vertices.Get(), 0);
-        gpu.context->Unmap(job.indices.Get(), 0);
+        gpu.immediate->Unmap(job.vertices.Get(), 0);
+        gpu.immediate->Unmap(job.indices.Get(), 0);
         return false;
     }
     auto& mesh = meshes[job.mesh];
@@ -460,15 +460,15 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
     }
     if (SUCCEEDED(vr))
     {
-        gpu.context->Unmap(job.vertices.Get(), 0);
+        gpu.immediate->Unmap(job.vertices.Get(), 0);
     }
     if (SUCCEEDED(ir))
     {
-        gpu.context->Unmap(job.indices.Get(), 0);
+        gpu.immediate->Unmap(job.indices.Get(), 0);
     }
     if (mask.pData)
     {
-        gpu.context->Unmap(job.mask.Get(), 0);
+        gpu.immediate->Unmap(job.mask.Get(), 0);
     }
     mesh.ready = true;
     mesh.firstRevealId = nextRevealId;

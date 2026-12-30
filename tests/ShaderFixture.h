@@ -51,6 +51,8 @@ class ShaderFixture final : public test::SoftwareDevice
     void CheckExteriorViewPosition();
     void CheckTwoSidedScenery();
     void CheckGlassOcclusion();
+    // Verify pane coverage with native depth and a renderer-supplied conventional depth view.
+    void CheckRoomDepthCompatibility();
     void CheckJitteredPaneDepth();
     // Verify that camera distance cannot make neighboring surfaces pass the pane depth test.
     void CheckPerspectivePaneOcclusion();

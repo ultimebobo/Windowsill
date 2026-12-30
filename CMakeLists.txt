@@ -186,7 +186,7 @@ add_library(Windowsill SHARED
   src/rendering/D3DHelpers.h
   src/rendering/DrawBindings.cpp
   src/rendering/DrawBindings.h
-  src/rendering/PipelineStateGuard.h
+  src/rendering/RoomDepth.h
   src/rendering/SceneRenderHook.cpp
   src/rendering/SceneRenderHook.h
   src/rendering/ProjectionPolicy.h
