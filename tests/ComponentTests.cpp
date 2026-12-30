@@ -2694,6 +2694,87 @@ void CheckMountedWindowRenderDraw(RenderDevice& gpu)
     gpu.context->ClearState();
 }
 
+// Decorative lights share one scenery pass per opening without losing any glass triangles.
+void CheckLeadedWindowRenderDraws(RenderDevice& gpu)
+{
+    Config settings;
+    ApertureProfile profile;
+    profile.glassOnly = true;
+    settings.apertures.push_back(profile);
+    Frame frame;
+    frame.cell = 1;
+    frame.exterior = std::make_shared<Snapshot>();
+    auto pane = MakeWindow(*gpu.device.Get(), {0, 120, 200}, 20);
+    std::vector<Vec3> positions;
+    std::vector<std::uint16_t> indices;
+    // Three staggered columns form a bay. A wider pier separates the next bay in the same mesh.
+    for (unsigned bay = 0; bay < 3; ++bay)
+    {
+        for (const unsigned column : {2u, 0u, 1u})
+        {
+            for (const unsigned row : {1u, 2u, 0u})
+            {
+                constexpr float centers[]{0, 52, 101};
+                constexpr float heights[]{44, 42, 37};
+                constexpr float stagger[]{12, 0, 24};
+                const float x = 28.f * column + (bay == 1 ? 92.f : 0.f);
+                const float z = centers[row] + stagger[column] + (column == 2 ? 4.f * row : 0.f);
+                const float halfHeight = heights[row] * .5f;
+                const auto first = static_cast<std::uint16_t>(positions.size());
+                for (auto point : {Vec3{x - 7, 0, z - halfHeight}, Vec3{x + 7, 0, z - halfHeight},
+                                   Vec3{x + 7, 0, z + halfHeight}, Vec3{x - 7, 0, z + halfHeight}})
+                {
+                    // The last bay wraps around the corner of the same mesh.
+                    positions.push_back(bay == 2 ? Vec3{-8, -point.x, point.z} : point);
+                }
+                for (const unsigned vertex : {0u, 1u, 2u, 0u, 2u, 3u})
+                {
+                    indices.push_back(static_cast<std::uint16_t>(first + vertex));
+                }
+            }
+        }
+    }
+    pane.vertices = MakeBuffer(*gpu.device.Get(), unsigned(positions.size() * sizeof(Vec3)),
+                               D3D11_BIND_VERTEX_BUFFER);
+    pane.indices = MakeBuffer(*gpu.device.Get(), unsigned(indices.size() * sizeof(std::uint16_t)),
+                              D3D11_BIND_INDEX_BUFFER);
+    gpu.context->UpdateSubresource(pane.vertices.Get(), 0, nullptr, positions.data(), 0, 0);
+    gpu.context->UpdateSubresource(pane.indices.Get(), 0, nullptr, indices.data(), 0, 0);
+    pane.count = unsigned(indices.size());
+    pane.ranges = {{0, pane.count}};
+    frame.panes.push_back(std::move(pane));
+
+    DrawBindings bindings(gpu, settings);
+    WindowMapping mapping(settings);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (mapping.Update(frame, gpu, bindings).empty())
+    {
+        Require(std::chrono::steady_clock::now() < deadline, "leaded window mapping did not finish");
+        CompleteMappingCopies(gpu);
+        std::this_thread::yield();
+    }
+    const auto& windows = mapping.Update(frame, gpu, bindings);
+    Require(windows.size() == 3, "twenty-seven lights should schedule three exterior views");
+    for (unsigned bay = 0; bay < windows.size(); ++bay)
+    {
+        const auto& window = windows[bay];
+        Require(std::abs(window.renderSize.width - 70.f) < .01f &&
+                    std::abs(window.renderSize.height - 173.5f) < .01f,
+                "the render bounds miss glass or span another opening");
+        Require(window.pane.ranges.size() == 9, "an opening lost a glass light");
+        for (unsigned light = 0; light < 9; ++light)
+        {
+            const auto range = window.pane.ranges[light];
+            Require(range.first == 6 * (9 * bay + light) && range.count == 6,
+                    "an opening dropped, duplicated or borrowed glass triangles");
+        }
+    }
+    Require(WindowDot(windows[0].roomNormal, windows[1].roomNormal) > .999f &&
+                std::abs(WindowDot(windows[0].roomNormal, windows[2].roomNormal)) < .001f,
+            "separate window bays or the corner lost their facade orientation");
+    gpu.context->ClearState();
+}
+
 // A room with many independent meshes must not wait one world frame for each mesh.
 void CheckBatchedInteriorEntry(RenderDevice& gpu)
 {
@@ -2805,6 +2886,7 @@ int main(int argc, char** argv)
             {"background placement keeps the render update moving", [&] { CheckNonBlockingPlacement(gpu); }},
             {"pane refresh keeps unchanged windows transparent", [&] { CheckPaneRefreshContinuity(gpu); }},
             {"mounted glazing shares a single exterior draw", [&] { CheckMountedWindowRenderDraw(gpu); }},
+            {"leaded window lights share one exterior view per opening", [&] { CheckLeadedWindowRenderDraws(gpu); }},
             {"mapping diagnostics skip resource-only refresh", [&] { CheckMappingDiagnosticReuse(gpu); }},
             {"batched interior entry latency", [&] { CheckBatchedInteriorEntry(gpu); }},
             {"attached facade window readback", [&] { CheckAttachedFacadeReadback(gpu); }},

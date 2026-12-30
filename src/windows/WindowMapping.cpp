@@ -2,6 +2,7 @@
 #include "windows/WindowMapping.h"
 #include "rendering/DrawBindings.h"
 #include "rendering/RetainedTexture.h"
+#include "windows/LeadedWindow.h"
 #include "windows/MappingSnapshot.h"
 #include "windows/WindowPlacementGeometry.h"
 #include "windows/WindowPlacementRules.h"
@@ -449,6 +450,10 @@ bool WindowMapping::Finish(Readback& job, RenderDevice& gpu)
                         framed.circle = std::move(circle);
                         mesh.framedCircles.push_back(std::move(framed));
                     }
+                }
+                else if (std::ranges::contains(interior, job.mesh))
+                {
+                    CombineLeadedWindowLights(mesh.surfaces);
                 }
             }
             if (!job.facadeOnly && mesh.draw.autoAperture &&
