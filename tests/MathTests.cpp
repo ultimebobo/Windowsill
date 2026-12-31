@@ -1,4 +1,4 @@
-// Verify portal mapping, exterior depth, and scene viewport math.
+// Verify window visibility and reveal, portal mapping, exterior depth, and scene viewport math.
 #include "TestSupport.h"
 #include "core/PortalMath.h"
 #include "rendering/ProjectionPolicy.h"
@@ -99,29 +99,30 @@ void CheckWindowVisibility()
             "the shared pane budget ignored a nearer window seen only by the other eye");
 }
 
+struct RevealTestWindow
+{
+    struct Bounds
+    {
+        Vec3 center;
+    } pane;
+    std::uint64_t revealId;
+};
+
 // Reveal a room full of eligible panes gradually and keep previously revealed panes stable.
 void CheckWindowReveal()
 {
     using namespace std::chrono_literals;
-    struct Window
-    {
-        struct Bounds
-        {
-            Vec3 center;
-        } pane;
-        std::uint64_t revealId;
-    };
-    std::vector<Window> windows;
+    std::vector<RevealTestWindow> windows;
     for (unsigned index = 0; index < 29; ++index)
     {
         windows.push_back({{{float(29 - index), 0, 0}}, index});
     }
-    std::vector<const Window*> visible;
+    std::vector<const RevealTestWindow*> visible;
     for (const auto& window : windows)
     {
         visible.push_back(&window);
     }
-    const auto selected = std::span<const Window* const>(visible);
+    const auto selected = std::span<const RevealTestWindow* const>(visible);
     WindowReveal reveal;
     const WindowReveal::Clock::time_point start{};
     Require(reveal.Advance(selected, {}, start).empty(), "first frame submitted the room's exterior views");
@@ -134,6 +135,10 @@ void CheckWindowReveal()
         Require(reveal.Advance(selected, {}, start + 16ms * frame).size() == frame,
                 "reveal submitted more than one new exterior view in a frame or dropped an eligible pane");
     }
+    for (auto elapsed = 480ms; elapsed < 1s; elapsed += 16ms)
+    {
+        reveal.Advance(selected, {}, start + elapsed);
+    }
     const auto complete = reveal.Advance(selected, {}, start + 1s);
     Require(complete.size() == windows.size() &&
                 std::all_of(complete.begin(), complete.end(), [](const auto& pane) { return pane.opacity == 1; }),
@@ -145,6 +150,41 @@ void CheckWindowReveal()
             "visible order or camera motion restarted the fade");
     reveal.Reset();
     Require(reveal.Advance(selected, {}, start + 3s).empty(), "entering a room reused its previous reveal");
+}
+
+// Check the fade curve and ensure a long frame or an offscreen interval cannot skip it.
+void CheckWindowRevealTiming()
+{
+    using namespace std::chrono_literals;
+    const RevealTestWindow window{{{0, 0, 0}}, 1};
+    const RevealTestWindow* visible[]{&window};
+    const std::span<const RevealTestWindow* const> selected(visible);
+    const WindowReveal::Clock::time_point start{};
+    WindowReveal reveal;
+    Require(reveal.Advance(selected, {}, start).empty(), "reveal covered the original glass on admission");
+
+    const auto afterHitch = reveal.Advance(selected, {}, start + 1s);
+    Require(afterHitch.size() == 1 && afterHitch.front().opacity > 0 && afterHitch.front().opacity < .05f,
+            "a loading hitch skipped the beginning of the fade");
+    Require(reveal.Advance(std::span<const RevealTestWindow* const>{}, {}, start + 2s).empty(),
+            "an offscreen pane was submitted");
+    const auto returned = reveal.Advance(selected, {}, start + 3s);
+    Require(returned.size() == 1 && returned.front().opacity == afterHitch.front().opacity,
+            "an offscreen pane changed opacity before it returned to view");
+
+    float previousOpacity = returned.front().opacity;
+    for (auto elapsed = 50ms; elapsed <= 350ms; elapsed += 50ms)
+    {
+        const auto frame = reveal.Advance(selected, {}, start + 3s + elapsed);
+        Require(frame.size() == 1 && frame.front().opacity > previousOpacity,
+                "the exterior did not grow steadily more visible");
+        previousOpacity = frame.front().opacity;
+        if (elapsed == 150ms)
+        {
+            Require(std::abs(previousOpacity - .5f) < .001f, "the fade missed half opacity at 200 ms");
+        }
+    }
+    Require(previousOpacity == 1.f, "the fade did not reach the configured transparency at 400 ms");
 }
 
 // Check exterior clipping with an independent far plane.
@@ -331,6 +371,7 @@ int main()
                       {"frustum clipping", CheckFrustum},
                       {"unlimited and budgeted window visibility", CheckWindowVisibility},
                       {"paced window reveal", CheckWindowReveal},
+                      {"window reveal timing", CheckWindowRevealTiming},
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},
