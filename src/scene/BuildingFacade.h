@@ -1,6 +1,7 @@
 // Bind exterior window placement to an entrance supported by the building shell.
 #pragma once
 #include "geometry/HostGeometry.h"
+#include <numbers>
 #include <numeric>
 #include <tuple>
 
@@ -41,6 +42,30 @@ struct BuildingFacade
     HostVolume entranceVolume;
 };
 
+// Express a room-to-room threshold in the original exterior coordinate system.
+// Only the exterior transition changes scale and applies the configured yaw correction.
+inline BuildingFacade ContinueBuildingFacade(const BuildingFacade& parent, const Door& crossing,
+                                             float scale, float correction = 0)
+{
+    const auto& anchor = parent.anchor;
+    Mat4 toOutside{};
+    if (!Inverse(ExteriorToInterior(anchor.inside, anchor.insideYaw, anchor.outside,
+                                    anchor.outsideYaw, correction, scale), toOutside))
+    {
+        return {};
+    }
+    BuildingFacade child = parent;
+    child.interiorHeight = {};
+    child.anchor.cell = crossing.cell;
+    child.anchor.interior = crossing.interior;
+    child.anchor.inside = crossing.inside;
+    child.anchor.insideYaw = crossing.insideYaw;
+    child.anchor.outside = Transform(toOutside, crossing.outside);
+    child.anchor.outsideYaw =
+        crossing.outsideYaw - std::atan2(toOutside.m[1][0], toOutside.m[0][0]) - correction;
+    return child;
+}
+
 // Measure how closely the door faces across the nearest vertical side of its shell.
 inline float FacadeDoorAlignment(const Door& door, const HostVolume& volume)
 {
@@ -69,6 +94,32 @@ inline float FacadeDoorAlignment(const Door& door, const HostVolume& volume)
         }
     }
     return alignment;
+}
+
+// Opposing doors on the sides of a passage can have identical yaw on both ends.
+// Use their signed separation to distinguish a half turn from a change of scale.
+inline bool ReversesDoorPair(const Door& first, const Door& second, const HostVolume& volume)
+{
+    if (!volume.valid || first.host != second.host || first.cell != second.cell ||
+        first.exterior == second.exterior || FacadeDoorAlignment(first, volume) > .25f ||
+        FacadeDoorAlignment(second, volume) > .25f ||
+        std::cos(first.insideYaw - second.insideYaw) > -.97f ||
+        std::cos(first.outsideYaw - second.outsideYaw) > -.97f)
+    {
+        return false;
+    }
+    const auto alongDoor = [](Vec3 separation, float yaw)
+    {
+        const float span = std::hypot(separation.x, separation.y);
+        if (span < 1 || std::abs(separation.z) > .2f * span)
+        {
+            return 0.f;
+        }
+        return (separation.x * std::sin(yaw) + separation.y * std::cos(yaw)) / span;
+    };
+    const float inside = alongDoor(second.inside - first.inside, first.insideYaw);
+    const float outside = alongDoor(second.outside - first.outside, first.outsideYaw);
+    return inside * outside > .97f;
 }
 
 // A doorway can link to a room built far above or below the rest of the same cell.
@@ -214,6 +265,14 @@ inline BuildingFacade BindBuildingFacade(const Door& transition, std::span<const
         connected = ConnectedHostShells(shells, result.anchor.host, evidence, transition.cell);
     }
     result.entranceVolume = shells[connected.front()].volume;
+    for (const auto* door : doorsInWorld)
+    {
+        if (ReversesDoorPair(result.anchor, *door, result.entranceVolume))
+        {
+            result.anchor.outsideYaw += std::numbers::pi_v<float>;
+            break;
+        }
+    }
     // Preserve the anchor's box axes and merge the other bounds in a stable order.
     std::sort(connected.begin() + 1, connected.end(),
               [&](size_t first, size_t second) { return shells[first].owner < shells[second].owner; });

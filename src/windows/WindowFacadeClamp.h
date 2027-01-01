@@ -474,7 +474,8 @@ inline std::optional<Vec3> FitCurvedFacadeBay(Vec3 center, Vec3 outward, float w
 
 // Keep grouped panes on the same wall, regardless of the solver that paired them.
 inline void ClampWindowFacades(const WindowMatchReport& report, std::span<WindowPlacement> placements,
-                               FacadeMeshes meshes, FacadeMeshes preferred = {}, FacadeMeshes details = {})
+                               FacadeMeshes meshes, FacadeMeshes preferred = {}, FacadeMeshes details = {},
+                               std::span<const std::uint32_t> attachedOwners = {})
 {
     const auto views = CurrentWindowViews(report, placements);
     std::vector<Vec3> outward(views.size());
@@ -525,6 +526,15 @@ inline void ClampWindowFacades(const WindowMatchReport& report, std::span<Window
             {
                 placements[piece].valid = false;
             }
+            continue;
+        }
+        // A separately mounted window already locates the wall. The host mesh can also
+        // contain a balcony railing well beyond it. Leave both the portal and its clip
+        // depth at the mount for the local trim check in ClearWindowViews.
+        if (measured && placement.exterior >= 0 &&
+            static_cast<size_t>(placement.exterior) < attachedOwners.size() &&
+            attachedOwners[placement.exterior])
+        {
             continue;
         }
         if (placement.registeredFacade)

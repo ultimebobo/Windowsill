@@ -99,6 +99,9 @@ void Scene::Reset()
     panes.clear();
     currentCell = 0;
     anchorDoor = 0;
+    crossings.clear();
+    linkedRooms.clear();
+    activeLinkedRoom.reset();
     interiorHeight = {};
     loggedWeather = 0;
     lastCapture = {};
@@ -223,6 +226,12 @@ void Scene::Tick()
     const auto now = std::chrono::steady_clock::now();
     if (state == SceneTransition::State::Arrived)
     {
+        activeLinkedRoom.reset();
+        if (cell->IsExteriorCell())
+        {
+            linkedRooms.clear();
+            crossings.clear();
+        }
         CancelCapture(profiling::CancelReason::CellChanged);
         paneCache.Clear();
         lastPanes = {};
@@ -322,10 +331,8 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
     if (settings.diagnostics && (!snapshot || snapshot->worldspace != fresh->worldspace))
     {
         LogTextureDiagnostics(*fresh);
-    }
-    if (!snapshot || snapshot->worldspace != fresh->worldspace)
-    {
         std::vector<const Draw*> draws;
+        draws.reserve(fresh->geometry.size());
         for (const auto& draw : fresh->geometry)
         {
             draws.push_back(&draw);
@@ -360,13 +367,16 @@ void Scene::CaptureExterior(RE::PlayerCharacter& player, RE::TES& tes, RE::TESOb
                      "master-root draws",
                      selection.lodRootDraws[0] + selection.lodRootDraws[1], selection.lodRootDraws[2],
                      selection.lodRootDraws[3], selection.lodRootDraws[4]);
-        for (unsigned root = 0; root < selection.lodRootPresent.size(); ++root)
+        if (selection.captureProbes)
         {
-            spdlog::info(
-                "Exterior LOD root {}: present={} culled={} children={} geometry={} hiddenGeometry={}", root,
-                selection.lodRootPresent[root], selection.lodRootCulled[root],
-                selection.lodRootChildren[root], selection.lodRootGeometries[root],
-                selection.lodRootHiddenGeometry[root]);
+            for (unsigned root = 0; root < selection.lodRootPresent.size(); ++root)
+            {
+                spdlog::info(
+                    "Exterior LOD root {}: present={} culled={} children={} geometry={} hiddenGeometry={}", root,
+                    selection.lodRootPresent[root], selection.lodRootCulled[root],
+                    selection.lodRootChildren[root], selection.lodRootGeometries[root],
+                    selection.lodRootHiddenGeometry[root]);
+            }
         }
         spdlog::info("Exterior effects: {} supported effect surfaces, {} heat-distortion surfaces and {} "
                      "unsupported effect-fade surfaces excluded from color capture",
@@ -410,7 +420,7 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
         ClearFrame();
         return;
     }
-    const Door* link = ResolveEntrance(player, cell);
+    const Door* link = activeLinkedRoom ? &activeLinkedRoom->anchor : ResolveEntrance(player, cell);
     if (!link)
     {
         Status(fmt::format("interior {:08X}: no entrance matches captured world {:08X} ({} stored entrances)",
@@ -434,9 +444,24 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
     }
     lastEnvironmentSample = now;
     profiling::Scope publication(profiling::Phase::FramePublication);
-    const auto facade = BindBuildingFacade(*link, snapshot->shells, snapshot->buildingEntrances,
-                                           snapshot->doors, settings.interiorScale);
+    const auto facade = activeLinkedRoom ? *activeLinkedRoom :
+        BindBuildingFacade(*link, snapshot->shells, snapshot->buildingEntrances,
+                           snapshot->doors, settings.interiorScale);
     interiorHeight = facade.interiorHeight;
+    for (const auto& crossing : crossings)
+    {
+        if (!interiorHeight.Contains(crossing.outside.z))
+        {
+            continue;
+        }
+        const auto known = std::ranges::find_if(linkedRooms, [&](const BuildingFacade& room)
+        { return room.anchor.interior == crossing.interior; });
+        if (known == linkedRooms.end())
+        {
+            const float correction = settings.yawCorrectionDegrees * std::numbers::pi_v<float> / 180;
+            linkedRooms.push_back(ContinueBuildingFacade(facade, crossing, settings.interiorScale, correction));
+        }
+    }
     auto next = BuildFrame(cell, facade);
     next->playerPosition = ToVector(player.GetPosition());
     if (!next->environment.current)
@@ -482,6 +507,7 @@ void Scene::RefreshPanes(RE::TESObjectCELL& cell, const Door& link, std::chrono:
     lastPanes = std::chrono::steady_clock::now();
     lastEnvironmentSample = {};
     panes = std::move(discovered.panes);
+    crossings = std::move(discovered.crossings);
     if (changed)
     {
         spdlog::info("Interior {:08X}: {} qualifying panes; used exterior door {:08X}, local shell {:08X}",
@@ -543,6 +569,20 @@ const Door* Scene::ResolveEntrance(RE::PlayerCharacter& player, RE::TESObjectCEL
         }
     }
 
+    // Keep virtual thresholds separate from real exterior entrances and shell ownership evidence.
+    if (!link)
+    {
+        for (const auto& room : linkedRooms)
+        {
+            const auto distance = Distance2(position, room.anchor.inside);
+            if (room.anchor.cell == cell.GetFormID() && distance < best)
+            {
+                best = distance;
+                activeLinkedRoom = room;
+                link = &activeLinkedRoom->anchor;
+            }
+        }
+    }
     return link;
 }
 // Assemble render inputs for the current room and its connected exterior shells.

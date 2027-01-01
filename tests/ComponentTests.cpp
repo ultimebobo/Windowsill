@@ -429,6 +429,9 @@ void CheckIncrementalRetention(ID3D11Device& device)
     settings.maxRetainedMiB = 1;
     Snapshot completed, incremental;
     auto draw = MakeDraw(device);
+    Config dense;
+    dense.maxDraws = 12000;
+    completed.geometry.reserve(CaptureCandidateLimit(dense));
     for (unsigned index = 0; index < 256; ++index)
     {
         draw.owner = index + 1;
@@ -439,6 +442,8 @@ void CheckIncrementalRetention(ID3D11Device& device)
     }
     incremental.geometry = completed.geometry;
     RetainWithinBudget(completed, settings);
+    Require(completed.geometry.capacity() <= settings.maxDraws,
+            "the published snapshot retained the entire candidate allocation");
     DeferredReleaseQueue retirement;
     auto task = RetainWithinBudgetIncrementally(incremental, settings, &retirement);
     unsigned slices = 0;

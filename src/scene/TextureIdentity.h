@@ -17,13 +17,7 @@ namespace ws
 IncrementalTask IdentifyDiffuseTexture(std::optional<TextureDigest>& result,
                                        RE::NiPointer<RE::NiSourceTexture> texture,
                                        const std::vector<ApertureProfile>& profiles);
-// Resolve and cache an optional environment mask DDS for this loaded diffuse resource.
-Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>
-ResolveApertureEnvironmentMask(ID3D11ShaderResourceView* diffuse, std::string textureName);
-// Resolve and cache a sibling glow map for this loaded diffuse resource.
-Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ResolveApertureGlow(ID3D11ShaderResourceView* diffuse,
-                                                                     std::string textureName);
-// Resolve and cache a sibling material mask for this loaded diffuse resource.
-Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>
-ResolveApertureMaterialMask(ID3D11ShaderResourceView* diffuse, std::string textureName);
+struct Draw;
+// Resolve optional aperture maps in separate capture steps, reusing cached resources.
+IncrementalTask ResolveApertureMaps(Draw& draw);
 } // namespace ws

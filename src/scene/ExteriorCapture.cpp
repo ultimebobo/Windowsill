@@ -70,6 +70,8 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     }
     auto fresh = std::make_shared<Snapshot>();
     result.snapshot = fresh;
+    const auto candidateLimit = CaptureCandidateLimit(settings);
+    fresh->geometry.reserve(candidateLimit);
     fresh->worldspace = world->GetFormID();
     fresh->origin = ToVector(player.GetPosition());
     fresh->captureRadius = settings.captureRadius;
@@ -147,7 +149,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     auto collect = [&](RE::BSGeometry* geometry, RE::FormID owner, bool distant, bool staticDetail = false,
                        const RE::TESWaterForm* waterType = nullptr) -> IncrementalTask
     {
-        if (fresh->geometry.size() >= settings.maxDraws * 4 || seen.contains(geometry))
+        if (fresh->geometry.size() >= candidateLimit || seen.contains(geometry))
         {
             co_return;
         }
@@ -163,7 +165,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
             for (auto& tree : trees)
             {
                 co_await IncrementalTask::Pause{};
-                if (fresh->geometry.size() < settings.maxDraws * 4)
+                if (fresh->geometry.size() < candidateLimit)
                 {
                     fresh->geometry.push_back(std::move(tree));
                 }
@@ -191,7 +193,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
         if (geometry->GetGeometryRuntimeData().skinInstance)
         {
             auto parts = CaptureSkinnedGeometry(*geometry, owner, motion, &selection, &animation, &textures);
-            if (parts.size() <= settings.maxDraws * 4 - fresh->geometry.size())
+            if (parts.size() <= candidateLimit - fresh->geometry.size())
             {
                 ++skinGroup;
                 for (auto& part : parts)
@@ -252,14 +254,17 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     {
         const unsigned kind = static_cast<unsigned>(std::find(sourceRoots.begin(), sourceRoots.end(), root) -
                                                     sourceRoots.begin());
-        co_await VisitGeometryIncrementally(
-            RE::NiPointer<RE::NiAVObject>{root}, 0,
-            [&](RE::BSGeometry* geometry, RE::FormID)
-            {
-                ++selection.lodRootGeometries[kind];
-                selection.lodRootHiddenGeometry[kind] += geometry->GetAppCulled();
-            },
-            GeometryVisibility::IncludeCulled);
+        if (settings.diagnostics)
+        {
+            co_await VisitGeometryIncrementally(
+                RE::NiPointer<RE::NiAVObject>{root}, 0,
+                [&](RE::BSGeometry* geometry, RE::FormID)
+                {
+                    ++selection.lodRootGeometries[kind];
+                    selection.lodRootHiddenGeometry[kind] += geometry->GetAppCulled();
+                },
+                GeometryVisibility::IncludeCulled);
+        }
         const auto before = fresh->geometry.size();
         co_await VisitGeometryIncrementally(RE::NiPointer<RE::NiAVObject>{root}, 0, collectLOD,
                                             GeometryVisibility::RespectCulling);
@@ -330,6 +335,7 @@ IncrementalTask CaptureExteriorSnapshot(ExteriorCapture& result, RE::PlayerChara
     SetCaptureStage(result, profiling::CaptureStage::Structures);
     DeferredContainer<std::vector<ExteriorDetail>> retainedDetails(&retirement);
     auto& detailRefs = retainedDetails.Get();
+    detailRefs.reserve(references.size());
     for (const auto& ref : references)
     {
         co_await IncrementalTask::Pause{};

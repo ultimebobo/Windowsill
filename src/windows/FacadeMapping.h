@@ -793,6 +793,13 @@ inline Vec3 FitWindowBoxFallback(const std::vector<WindowOpening>& raw, const Wi
     if (entrance)
     {
         const auto offset = source.center - *entrance;
+        // A basement below the captured shell can lift the entrance storey to the roof.
+        // Retain its measured rise above the door when that height fits the shell.
+        const auto projected = Transform(host.worldToBox, source.center);
+        if (low.z < -1 && std::abs(projected.z) + z <= 1 && std::abs(offset.z) <= source.height)
+        {
+            box.z = projected.z;
+        }
         const float sillOffset = offset.z - source.height * .5f;
         if (sillOffset >= 0 && std::hypot(offset.x, offset.y) <= 2 * source.height)
         {

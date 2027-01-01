@@ -68,6 +68,7 @@ struct PlacementCapture
 #include "fixtures/CathedralPlacementCapture.h"
 #include "fixtures/CathedralEntrancePlacementCapture.h"
 #include "fixtures/StreetWingPlacementCapture.h"
+#include "fixtures/PairedDoorHallCapture.h"
 
 struct ReplayPanes
 {
@@ -1105,12 +1106,260 @@ void CheckStreetWingMountedWindows()
     }
 }
 
+// Keep the view at the measured glass and the railing visible beyond the window trim.
+void CheckBalconyViews()
+{
+    for (const bool reverse : {false, true})
+    {
+        const auto inside = ReadPanes(balconyInterior, streetWingMeshes, reverse);
+        auto outside = ReadPanes(balconyExterior, streetWingMeshes, reverse);
+        for (auto& source : outside.sources)
+        {
+            source.attached = true;
+        }
+        std::vector<FacadeTriangle> walls;
+        const float railingDepth = reverse ? 180.f : 350.f;
+        for (const auto& pane : balconyExterior)
+        {
+            AddWallSection(walls, pane.center, pane.normal, -80, 80, -110, 110, 12);
+            AddWallSection(walls, pane.center, pane.normal, -100, 100, -130, -15, railingDepth);
+        }
+        const std::array meshes{std::span<const FacadeTriangle>(walls)};
+        const WindowPlacementInput input{streetWingPortal, streetWingVolume, streetWingEntrance,
+                                         inside.surfaces, outside.surfaces, inside.sources, outside.sources,
+                                         {}, streetWingVolume, 14};
+        WindowMatchReport report;
+        const auto placements = PlaceWindows(input, report, meshes);
+        for (size_t piece = 0; piece < inside.surfaces.size(); ++piece)
+        {
+            const auto& view = placements[piece];
+            const auto& pane = inside.surfaces[piece];
+            Require(view.valid && view.matched && outside.sources[view.exterior].owner == inside.sources[piece].owner + 10,
+                    "the balcony window lost its measured bay");
+            const auto& glass = outside.surfaces[view.exterior];
+            const auto portal = FacadeWindowPortal(view);
+            Mat4 inverse{};
+            Require(Inverse(portal, inverse) &&
+                        std::abs(WindowDot(Transform(inverse, pane.center) - glass.center, glass.normal)) < 1.f,
+                    "the balcony railing displaced the portal from the glass");
+            const float clearance = ExteriorGlazingClearance(view, portal, pane.normal, glass.frontDepth);
+            const auto clip = WindowExteriorClipPlane(portal, pane.center, pane.normal, clearance);
+            const auto distance = [&](float depth)
+            {
+                const auto point = glass.center + Vec3{glass.normal.x * depth, glass.normal.y * depth, -45};
+                return WindowDot({clip[0], clip[1], clip[2]}, Transform(portal, point)) + clip[3];
+            };
+            Require(distance(12) < 0 && distance(30) > 0 && distance(railingDepth) > 0,
+                    "the trim remained visible or the balcony was clipped away");
+        }
+    }
+}
+
+// Rotate just the interior and verify that ordering depends on the doors in their own frames.
+void CheckPairedDoorOrientation()
+{
+    auto doors = std::to_array(hallDoors);
+    for (auto& door : doors)
+    {
+        door.inside = {-door.inside.y, door.inside.x, door.inside.z};
+        door.insideYaw -= .5f * std::numbers::pi_v<float>;
+    }
+    const FacadeShell shells[]{{doors.front().host, {}, 0, hallVolume}};
+    const auto facade = BindBuildingFacade(doors.front(), shells, doors);
+    const auto& anchor = facade.anchor;
+    const auto portal = ExteriorToInterior(anchor.inside, anchor.insideYaw, anchor.outside, anchor.outsideYaw);
+    const auto exterior = doors[1].outside - doors[0].outside;
+    const auto interior = doors[1].inside - doors[0].inside;
+    Require(WindowDot(WindowUnit(TransformDirection(portal, exterior)), WindowUnit(interior)) > .97f,
+            "rotating the interior reversed the door pair");
+    std::swap(doors[0].inside, doors[1].inside);
+    Require(!ReversesDoorPair(doors[0], doors[1], hallVolume),
+            "a consistent pair received a second half turn");
+}
+
+// Check both ends of a hall where the paired load doors face across the passage.
+void CheckPairedDoorHall()
+{
+    const CapturedMesh meshes[]{{"", ""}};
+    const auto inside = ReadPanes(hallInterior, meshes, false);
+    const auto outside = ReadPanes(hallExterior, meshes, false);
+    const FacadeShell shells[]{{hallDoors[0].host, {}, 0, hallVolume}};
+    std::vector<FacadeTriangle> walls;
+    AddWallSection(walls, {hallDoors[0].outside.x, cityFront, hallDoors[0].outside.z},
+                   {0, -1, 0}, -1800, 1800, -200, 1600, 0);
+    const std::array facadeWalls{std::span<const FacadeTriangle>(walls)};
+    for (const auto& entry : hallDoors)
+    {
+        const auto facade = BindBuildingFacade(entry, shells, hallDoors);
+        const auto& anchor = facade.anchor;
+        const auto portal = ExteriorToInterior(anchor.inside, anchor.insideYaw, anchor.outside, anchor.outsideYaw);
+        WindowMatchReport report;
+        const WindowPlacementInput input{portal, facade.volume, anchor.outside, inside.surfaces, outside.surfaces,
+                                         inside.sources, outside.sources, {}, facade.entranceVolume, anchor.host};
+        const auto placements = PlaceWindows(input, report, facadeWalls, {}, {}, facadeWalls);
+        Require(std::ranges::all_of(placements, &WindowPlacement::valid), "a hall pane lost its view");
+        const auto check = [&](size_t index, float facing)
+        {
+            const auto& view = placements[index];
+            Mat4 inverse{};
+            Require(view.valid && Inverse(FacadeWindowPortal(view), inverse), "missing hall window");
+            const auto& pane = inside.surfaces[index];
+            const auto center = Transform(inverse, pane.center);
+            const auto inward = WindowUnit(TransformDirection(inverse, pane.normal));
+            Require(inward.y * facing < -.98f, "a hall window faces the wrong side of the building");
+            const auto rendered = FacadeWindowPortal(view);
+            const auto clearance = ExteriorGlazingClearance(view, rendered, pane.normal, 0);
+            const auto clip = WindowExteriorClipPlane(rendered, pane.center, pane.normal, clearance);
+            const float edge = facing > 0 ? hallRear : cityFront;
+            const auto distance = [&](float depth)
+            {
+                const auto point = Transform(rendered, {center.x, edge + facing * depth, center.z});
+                return WindowDot({clip[0], clip[1], clip[2]}, point) + clip[3];
+            };
+            Require(distance(0) < 0 && distance(200) > 0, "a hall facade blocks the view or clips the scenery");
+            if (std::abs(pane.center.z - anchor.inside.z) < pane.height)
+            {
+                Require(std::abs(center.z - anchor.outside.z) < pane.height,
+                        "basement glazing raised a throne window above the entrance storey");
+            }
+        };
+        for (auto index : thronePanes)
+        {
+            check(index, 1);
+        }
+        for (auto index : cityPanes)
+        {
+            check(index, -1);
+        }
+    }
+}
+
+// An exact half-turn copy of an asymmetric row must not reverse the doorway orientation.
+void CheckOpposingLayout()
+{
+    const std::array<WindowSurface, 3> inside{{
+        {{-160, 0, 100}, {0, -1, 0}, 36, 76},
+        {{-40, 0, 100}, {0, -1, 0}, 58, 76},
+        {{170, 0, 100}, {0, -1, 0}, 80, 76},
+    }};
+    auto outside = inside;
+    for (auto& glass : outside)
+    {
+        glass.center.x *= -1;
+        glass.center.y = -500;
+    }
+    WindowMatchReport report;
+    const auto result = PlaceWindows({Mat4::Identity(), {}, Vec3{}, inside, outside}, report, {});
+    for (const auto& view : result)
+    {
+        Require(view.valid && !view.matched && TransformDirection(view.portal, {0, 1, 0}).y > 0,
+                "an opposite facade overrode the door orientation");
+    }
+}
+
+// Traverse differently oriented rooms without compounding the outdoor scale or yaw correction.
+void CheckLinkedRoomViews()
+{
+    constexpr float scale = 1.6f, correction = .17f;
+    BuildingFacade building;
+    building.anchor = {1, 2, 3, 4, 5, {600, -250, 25}, {100, 50, 0}, .4f, -.3f};
+    building.owners = {5, 6};
+    building.interiorHeight.high = 100;
+    const std::array<Door, 2> crossings{{
+        {7, 8, 9, 0, 0, {30, 80, 90}, {-300, 10, 0}, .8f, -.2f},
+        {10, 11, 12, 0, 0, {-100, 50, 180}, {0, 0, 10}, -.9f, .5f},
+    }};
+    const auto portalFor = [&](const Door& door)
+    {
+        return ExteriorToInterior(door.inside, door.insideYaw, door.outside, door.outsideYaw,
+                                  correction, scale);
+    };
+    auto expected = portalFor(building.anchor);
+    for (const auto& crossing : crossings)
+    {
+        expected = ExteriorToInterior(crossing.inside, crossing.insideYaw, crossing.outside,
+                                      crossing.outsideYaw) * expected;
+        building = ContinueBuildingFacade(building, crossing, scale, correction);
+        Require(building.anchor.cell == crossing.cell && building.anchor.host == 5 &&
+                    building.owners.size() == 2 && building.interiorHeight.Contains(500),
+                "an interior transition lost the building or inherited another room's height filter");
+        const auto portal = portalFor(building.anchor);
+        for (const Vec3 point : {Vec3{600, -250, 25}, Vec3{820, -50, 350}})
+        {
+            Require(Distance2(Transform(expected, point), Transform(portal, point)) < .001f,
+                    "the room changed the scale, elevation or relative orientation of the exterior");
+        }
+        const std::array<WindowSurface, 1> outside{{{{620, -210, 170}, {1, 0, 0}, 40, 60}}};
+        const auto inward = WindowUnit(TransformDirection(expected, {-1, 0, 0}));
+        const std::array<WindowSurface, 1> inside{{
+            {Transform(expected, outside.front().center), inward, 40 * scale, 60 * scale}}};
+        WindowMatchReport report;
+        const auto result = PlaceWindows({portal, {}, building.anchor.outside, inside, outside}, report, {});
+        Mat4 inverse{};
+        Require(result.front().valid && Inverse(FacadeWindowPortal(result.front()), inverse) &&
+                    Distance2(Transform(inverse, inside.front().center), outside.front().center) < .001f &&
+                    WindowUnit(TransformDirection(inverse, inward)).x < -.999f,
+                "a linked room failed to render its outward-facing opening");
+    }
+}
+
+// Verify the renderer clips separate back-facing glazing and angled trim but keeps distant scenery.
+void CheckLayeredAperture()
+{
+    const std::array<WindowSurface, 1> inside{{{{0, 0, 80}, {0, -1, 0}, 60, 80}}};
+    std::array<WindowSurface, 2> outside{{
+        {{0, 0, 80}, {0, 1, 0}, 60, 80},
+        {{20, 32, 80}, {0, -1, 0}, 25, 50},
+    }};
+    outside.back().frontDepth = 7;
+    std::vector<FacadeTriangle> trim;
+    AddWallSection(trim, {10, 45, 80}, {.8f, .6f, 0}, -5, 5, -12, 12, 0);
+    const std::array details{std::span<const FacadeTriangle>(trim)};
+    for (const bool angled : {false, true})
+    {
+        WindowMatchReport report;
+        const auto result = PlaceWindows({Mat4::Identity(), {}, Vec3{}, inside, outside}, report,
+                                         {}, {}, angled ? FacadeMeshes(details) : FacadeMeshes{});
+        const auto& view = result.front();
+        Require(view.valid && view.exterior == 0, "a reverse layer displaced the measured window");
+        const auto portal = FacadeWindowPortal(view);
+        const float clearance = ExteriorGlazingClearance(view, portal, inside.front().normal, 0);
+        Require(clearance > (angled ? 49.f : 39.f) && clearance < 60,
+                "the clip plane retained a back face or erased outdoor scenery");
+    }
+}
+
+// A rejected back face must leave a usable outward view at the shell boundary.
+void CheckRejectedWallRecovery()
+{
+    HostVolume host{Mat4::Identity(), true};
+    host.worldToBox.m[0][0] = host.worldToBox.m[1][1] = host.worldToBox.m[2][2] = .005f;
+    const std::array<WindowSurface, 1> inside{{{{0, 25, 0}, {0, -1, 0}, 50, 70}}};
+    std::vector<FacadeTriangle> walls;
+    AddWallSection(walls, {0, 199, 0}, {0, -1, 0}, -150, 150, -150, 150, 0);
+    const std::array meshes{std::span<const FacadeTriangle>(walls)};
+    WindowMatchReport report;
+    const auto result = PlaceWindows({Mat4::Identity(), host, {}, inside, {}}, report, meshes);
+    Mat4 inverse{};
+    Require(result.front().valid && result.front().estimated &&
+                Inverse(FacadeWindowPortal(result.front()), inverse) &&
+                Transform(inverse, inside.front().center).y >= 199.99f &&
+                TransformDirection(inverse, {0, 1, 0}).y > 0,
+            "a rejected back face left the window unplaced or facing the building");
+}
 } // namespace
 
 // Run the reviewed placement captures.
 int main()
 {
-    return test::Run({{"Jorrvaskr reviewed windows", [] { CheckCapture(jorrvaskrCapture); }},
+    return test::Run({{"Balcony railing stays outside mounted windows", CheckBalconyViews},
+                      {"Hall windows preserve paired door order", CheckPairedDoorHall},
+                      {"Door separation survives independent rotation", CheckPairedDoorOrientation},
+                      {"Linked rooms preserve door-relative views", CheckLinkedRoomViews},
+                      {"Opposite facade cannot reverse the view", CheckOpposingLayout},
+                      {"Layered exterior aperture clearance", CheckLayeredAperture},
+                      {"Rejected wall fallback", CheckRejectedWallRecovery},
+                      {"Jorrvaskr reviewed windows", [] { CheckCapture(jorrvaskrCapture); }},
                       {"Blue Palace reviewed windows", [] { CheckCapture(bluePalaceCapture); }},
                       {"Candlehearth reviewed windows", [] { CheckCapture(candlehearthCapture); }},
                       {"Chapel placement is shared by all exterior doors", CheckChapelEntrances},

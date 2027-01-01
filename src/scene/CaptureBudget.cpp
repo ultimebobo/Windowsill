@@ -929,37 +929,22 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             ++snapshot.omittedNormalMaps;
         }
     }
-    // Compact in place so cancellation never strands GPU owners in a coroutine local.
-    std::vector<std::size_t> destination(candidates);
-    std::size_t next = 0;
+    // Move only selected draws, once, into the final allocation. Cancellation transfers
+    // the partially built output to the same gradual release queue as the input.
+    DeferredContainer<std::vector<Draw>> compact(retirement);
+    auto& output = compact.Get();
+    output.reserve(retained.size());
     for (const auto index : retained)
     {
         co_await IncrementalTask::Pause{};
-        destination[index] = next++;
+        output.push_back(std::move(snapshot.geometry[index]));
     }
-    for (std::size_t index = 0; index < candidates; ++index)
-    {
-        co_await IncrementalTask::Pause{};
-        if (!selected[index])
-        {
-            destination[index] = next++;
-        }
-    }
-    for (std::size_t index = 0; index < candidates; ++index)
-    {
-        while (destination[index] != index)
-        {
-            co_await IncrementalTask::Pause{};
-            const auto target = destination[index];
-            std::swap(snapshot.geometry[index], snapshot.geometry[target]);
-            std::swap(destination[index], destination[target]);
-        }
-    }
-    while (snapshot.geometry.size() > retained.size())
+    while (!snapshot.geometry.empty())
     {
         co_await IncrementalTask::Pause{};
         snapshot.geometry.pop_back();
     }
+    snapshot.geometry.swap(output);
 }
 // Run the production budgeting operation to completion for offline callers and component fixtures.
 void RetainWithinBudget(Snapshot& snapshot, const Config& settings)

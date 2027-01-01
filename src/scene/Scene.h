@@ -101,6 +101,9 @@ class Scene final : public FrameSource
     std::shared_ptr<const Snapshot> snapshot;
     std::chrono::steady_clock::time_point lastCapture{}, lastPanes{}, lastWeatherLog{};
     RE::FormID currentCell{}, anchorDoor{};
+    std::vector<Door> crossings;
+    std::vector<BuildingFacade> linkedRooms;
+    std::optional<BuildingFacade> activeLinkedRoom;
     InteriorHeightRange interiorHeight;
     std::vector<Draw> panes;
     std::string lastStatus;

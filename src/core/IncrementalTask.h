@@ -180,16 +180,20 @@ class IncrementalTask
     Handle task;
 };
 
-// Merge sorted runs one element per step so large candidate lists do not monopolize an update.
+// Batch inexpensive index comparisons but yield before each move of an owning value.
 template <class Value, class Compare>
 IncrementalTask SortIncrementally(std::vector<Value>& values, Compare before)
 {
     std::vector<std::size_t> order, merged;
+    constexpr std::size_t indicesPerStep = 16;
     order.reserve(values.size());
     merged.reserve(values.size());
     for (std::size_t index = 0; index < values.size(); ++index)
     {
-        co_await IncrementalTask::Pause{};
+        if (index % indicesPerStep == 0)
+        {
+            co_await IncrementalTask::Pause{};
+        }
         order.push_back(index);
     }
     for (std::size_t width = 1; width < order.size(); width *= 2)
@@ -201,7 +205,10 @@ IncrementalTask SortIncrementally(std::vector<Value>& values, Compare before)
             auto left = begin, right = middle;
             while (left < middle || right < end)
             {
-                co_await IncrementalTask::Pause{};
+                if (merged.size() % indicesPerStep == 0)
+                {
+                    co_await IncrementalTask::Pause{};
+                }
                 const bool takeLeft =
                     right == end || (left < middle && !before(values[order[right]], values[order[left]]));
                 merged.push_back(order[takeLeft ? left++ : right++]);
@@ -214,7 +221,10 @@ IncrementalTask SortIncrementally(std::vector<Value>& values, Compare before)
     merged.resize(order.size());
     for (std::size_t position = 0; position < order.size(); ++position)
     {
-        co_await IncrementalTask::Pause{};
+        if (position % indicesPerStep == 0)
+        {
+            co_await IncrementalTask::Pause{};
+        }
         merged[order[position]] = position;
     }
     for (std::size_t position = 0; position < merged.size(); ++position)

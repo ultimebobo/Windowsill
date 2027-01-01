@@ -4,8 +4,9 @@
 
 namespace ws
 {
-// Resolve a complete one-to-one layout from measured openings independently of the doorway pose.
-void RegisterWindowLayout(const WindowMatchReport& report, std::span<WindowPlacement> placements);
+// Register measured openings while preserving the door-relative side of the building.
+void RegisterWindowLayout(const WindowMatchReport& report, std::span<WindowPlacement> placements,
+                          const Mat4& doorPortal);
 
 // Split rows at large gaps and changes in the wall plane.
 std::vector<std::span<const size_t>> FacadeRuns(std::span<const WindowRow> rows,

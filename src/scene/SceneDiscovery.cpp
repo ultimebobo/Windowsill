@@ -1,5 +1,6 @@
 // Discover loaded entrances, exterior shells, and interior panes for the captured scene.
 #include "scene/SceneDiscovery.h"
+#include "scene/CaptureBudget.h"
 #include "scene/SceneTraversal.h"
 #include "scene/TextureIdentity.h"
 #include "geometry/GeometryCapture.h"
@@ -18,22 +19,14 @@ RE::NiSourceTexture* WindowDiffuse(RE::BSGeometry* geometry)
 }
 
 // Keep the same verified aperture selection for rendering and geometry analysis.
-void ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Config& settings)
+IncrementalTask ApplyWindowSelection(Draw& draw, const WindowSelection& selection, const Config& settings)
 {
     draw.windowCandidate = selection.candidate;
     draw.aperture = selection.aperture;
     draw.autoAperture = UseTextureAperture(settings.apertures, draw.aperture, settings.autoApertures);
     if (draw.autoAperture && draw.hasUV)
     {
-        if (!draw.apertureEnvironmentMask)
-        {
-            draw.apertureEnvironmentMask = ResolveApertureEnvironmentMask(draw.diffuse.Get(), draw.texture);
-        }
-        if (!draw.apertureGlow)
-        {
-            draw.apertureGlow = ResolveApertureGlow(draw.diffuse.Get(), draw.texture);
-        }
-        draw.apertureMaterialMask = ResolveApertureMaterialMask(draw.diffuse.Get(), draw.texture);
+        co_await ResolveApertureMaps(draw);
     }
 }
 
@@ -84,19 +77,19 @@ IncrementalTask DiscoverExteriorGlazing(RE::NiPointer<RE::NiAVObject> root, RE::
                         std::memcmp(&candidate.world, &world, sizeof(Mat4)) == 0 &&
                         SameTexture2DView(candidate.diffuse.Get(), view))
                     {
-                        ApplyWindowSelection(candidate, selected, settings);
+                        co_await ApplyWindowSelection(candidate, selected, settings);
                         candidate.model = model;
                         candidate.glazingHost = glazingHost;
                         co_return;
                     }
                 }
             }
-            if (snapshot.geometry.size() < settings.maxDraws * 4)
+            if (snapshot.geometry.size() < CaptureCandidateLimit(settings))
             {
                 if (auto draw = CaptureGeometry(geometry, owner, GeometryUse::Exterior, nullptr, nullptr,
                                                 nullptr, nullptr, textures))
                 {
-                    ApplyWindowSelection(*draw, selected, settings);
+                    co_await ApplyWindowSelection(*draw, selected, settings);
                     draw->model = model;
                     draw->glazingHost = glazingHost;
                     geometryByBuffer.emplace(draw->vertices.Get(), snapshot.geometry.size());
@@ -108,8 +101,8 @@ IncrementalTask DiscoverExteriorGlazing(RE::NiPointer<RE::NiAVObject> root, RE::
 }
 } // namespace
 
-// Read the interior destination and transforms of an exterior load door.
-std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
+// Read both threshold transforms for a door leading into an interior cell.
+static std::optional<Door> InteriorDestination(RE::TESObjectREFR* exterior)
 {
     if (!exterior || !exterior->GetBaseObject() || !exterior->GetBaseObject()->Is(RE::FormType::Door))
     {
@@ -130,21 +123,28 @@ std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
     {
         return {};
     }
-    auto* world = exterior->GetWorldspace();
-    if (!world)
-    {
-        return {};
-    }
     Door draw;
     draw.exterior = exterior->GetFormID();
     draw.interior = interior->GetFormID();
     draw.cell = interiorCell->GetFormID();
-    draw.worldspace = world->GetFormID();
     draw.outside = ToVector(exterior->GetPosition());
     draw.inside = ToVector(interior->GetPosition());
     draw.outsideYaw = exterior->GetAngleZ();
     draw.insideYaw = interior->GetAngleZ();
     return draw;
+}
+
+// Require a worldspace when collecting entrances from the outdoor capture.
+std::optional<Door> DoorLink(RE::TESObjectREFR* exterior)
+{
+    auto door = InteriorDestination(exterior);
+    auto* world = door ? exterior->GetWorldspace() : nullptr;
+    if (!world)
+    {
+        return {};
+    }
+    door->worldspace = world->GetFormID();
+    return door;
 }
 
 // Identify exterior building shells and collect their window geometry.
@@ -159,6 +159,7 @@ IncrementalTask DiscoverShells(Snapshot& snapshot,
     std::vector<RE::TESObjectREFR*> attachments;
     DeferredContainer<RetainedGeometryIndex> retainedIndex(&retirement);
     auto& geometryByBuffer = retainedIndex.Get();
+    geometryByBuffer.reserve(snapshot.geometry.size());
     for (std::size_t index = 0; index < snapshot.geometry.size(); ++index)
     {
         co_await IncrementalTask::Pause{};
@@ -340,6 +341,14 @@ IncrementalTask DiscoverPanes(PaneDiscovery& result, RE::TESObjectCELL& cell, co
         co_await IncrementalTask::Pause{};
         auto* ref = reference.get();
         auto* base = ref->GetBaseObject();
+        if (base && base->Is(RE::FormType::Door))
+        {
+            if (auto door = InteriorDestination(ref); door && door->cell != cell.GetFormID())
+            {
+                result.crossings.push_back(*door);
+            }
+            continue;
+        }
         if (!base || !base->Is(RE::FormType::Static, RE::FormType::MovableStatic) || IsEditorMarker(base))
         {
             continue;
@@ -375,7 +384,13 @@ IncrementalTask DiscoverPanes(PaneDiscovery& result, RE::TESObjectCELL& cell, co
                                                     nullptr, nullptr, nullptr, textures))
                     {
                         draw->model = model;
-                        ApplyWindowSelection(*draw, selected, settings);
+                        const auto inputs = ReadPaneCaptureInputs(geometry, owner, model);
+                        co_await ApplyWindowSelection(*draw, selected, settings);
+                        // Sibling DDS reads can span frames. Never cache an old draw under new live inputs.
+                        if (inputs.fingerprint != ReadPaneCaptureInputs(geometry, owner, model).fingerprint)
+                        {
+                            co_return;
+                        }
                         const bool glassOnly = draw->aperture < settings.apertures.size() &&
                                                settings.apertures[draw->aperture].glassOnly;
                         if ((!draw->hasUV && !draw->autoAperture && !glassOnly) ||

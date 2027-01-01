@@ -158,7 +158,8 @@ bool PreservesEntranceMatches(const WindowMatchReport& report, std::span<const W
 
 // Find a complete layout with independent support beyond its two fitted anchors.
 std::optional<RegisteredLayout> FindMeasuredWindowLayout(const WindowMatchReport& report,
-                                                         std::span<const WindowPlacement> placements)
+                                                         std::span<const WindowPlacement> placements,
+                                                         const Mat4& doorPortal)
 {
     const auto& inside = report.interiorOpenings;
     const auto& outside = report.exteriorOpenings;
@@ -173,15 +174,23 @@ std::optional<RegisteredLayout> FindMeasuredWindowLayout(const WindowMatchReport
     }
     const auto& source = inside[first].surface;
     const auto& other = inside[second].surface;
+    // A single row cannot establish which side of a building it belongs to.
+    // Independent rows at different depths or elevations can expose a reversed load door.
+    const bool singleRow = report.interiorRows.size() <= 1;
     std::vector<size_t> firstTargets, secondTargets;
     for (size_t index = 0; index < outside.size(); ++index)
     {
         const auto& target = outside[index].surface;
-        if (WindowShapeDifference(source, target) <= maximumDimensionDifference)
+        // A repeated pattern on the far side can fit exactly after a half turn.
+        // Compare in room space so rotated world and interior axes cancel out.
+        const auto roomFacing = WindowUnit(TransformDirection(doorPortal, target.normal));
+        if ((!singleRow || WindowDot(source.normal, roomFacing) < -.5f) &&
+            WindowShapeDifference(source, target) <= maximumDimensionDifference)
         {
             firstTargets.push_back(index);
         }
-        if (WindowShapeDifference(other, target) <= maximumDimensionDifference)
+        if ((!singleRow || WindowDot(other.normal, roomFacing) < -.5f) &&
+            WindowShapeDifference(other, target) <= maximumDimensionDifference)
         {
             secondTargets.push_back(index);
         }
@@ -229,9 +238,10 @@ std::optional<RegisteredLayout> FindMeasuredWindowLayout(const WindowMatchReport
 } // namespace
 
 // Keep uniquely registered views centered on the measured glass while the renderer clips trim.
-void RegisterWindowLayout(const WindowMatchReport& report, std::span<WindowPlacement> placements)
+void RegisterWindowLayout(const WindowMatchReport& report, std::span<WindowPlacement> placements,
+                          const Mat4& doorPortal)
 {
-    const auto layout = FindMeasuredWindowLayout(report, placements);
+    const auto layout = FindMeasuredWindowLayout(report, placements, doorPortal);
     if (!layout)
     {
         return;

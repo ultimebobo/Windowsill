@@ -10,6 +10,7 @@ namespace ws
 struct PaneDiscovery
 {
     std::vector<Draw> panes;
+    std::vector<Door> crossings;
     unsigned windowTextures{}, unsupported{}, unprofiled{};
 };
 // Resolve the interior link of an exterior door.

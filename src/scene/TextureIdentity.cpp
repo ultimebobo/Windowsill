@@ -4,6 +4,8 @@
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <DDSTextureLoader.h>
 #include "core/IncrementalHash.h"
+#include "core/IncrementalRead.h"
+#include "scene/SceneTypes.h"
 
 namespace ws
 {
@@ -35,38 +37,44 @@ bool ReadTextureBytes(RE::BSResourceNiBinaryStream& stream, std::uint8_t* destin
 }
 
 // Load a bounded 2D material map in its authored color space.
-ComPtr<ID3D11ShaderResourceView> LoadApertureMap(ID3D11Resource& diffuse, const std::string& path)
+IncrementalTask LoadApertureMap(ComPtr<ID3D11ShaderResourceView>& result, ID3D11Resource& diffuse,
+                                const std::string& path)
 {
+    co_await IncrementalTask::Pause{};
     profiling::Scope opening(profiling::Phase::DdsOpen);
     RE::BSResourceNiBinaryStream stream(path);
     opening.Finish();
     constexpr std::uint32_t maxFileBytes = 64 * 1024 * 1024;
     if (!stream.good() || !stream.stream->totalSize || stream.stream->totalSize > maxFileBytes)
     {
-        return {};
+        co_return;
     }
-    std::vector<std::uint8_t> bytes(stream.stream->totalSize);
-    if (!ReadTextureBytes(stream, bytes.data(), static_cast<std::uint32_t>(bytes.size())))
+    const auto size = stream.stream->totalSize;
+    std::unique_ptr<std::uint8_t[]> bytes;
+    co_await ReadIncrementally(bytes, size, [&](std::uint8_t* block, std::uint32_t count)
+                               { return ReadTextureBytes(stream, block, count); });
+    if (!bytes)
     {
-        return {};
+        co_return;
     }
+    co_await IncrementalTask::Pause{};
     ComPtr<ID3D11Device> device;
     diffuse.GetDevice(&device);
     ComPtr<ID3D11ShaderResourceView> view;
-    profiling::Scope creation(profiling::Phase::ApertureMapCreation, bytes.size());
-    if (FAILED(DirectX::CreateDDSTextureFromMemoryEx(device.Get(), bytes.data(), bytes.size(), 2048,
+    profiling::Scope creation(profiling::Phase::ApertureMapCreation, size);
+    if (FAILED(DirectX::CreateDDSTextureFromMemoryEx(device.Get(), bytes.get(), size, 2048,
                                                      D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0,
                                                      DirectX::DDS_LOADER_IGNORE_SRGB, nullptr, &view)))
     {
-        return {};
+        co_return;
     }
     D3D11_SHADER_RESOURCE_VIEW_DESC descriptor{};
     view->GetDesc(&descriptor);
     if (descriptor.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
     {
-        return {};
+        co_return;
     }
-    return view;
+    result = std::move(view);
 }
 } // namespace
 
@@ -137,18 +145,17 @@ IncrementalTask IdentifyDiffuseTexture(std::optional<TextureDigest>& result,
 namespace
 {
 // Probe a sibling in the effective Data tree once per loaded diffuse and map role.
-ComPtr<ID3D11ShaderResourceView> ResolveApertureMap(ID3D11ShaderResourceView* diffuse,
-                                                    std::string textureName, const char* suffix,
-                                                    const GUID& key)
+IncrementalTask ResolveApertureMap(ComPtr<ID3D11ShaderResourceView>& view, ID3D11ShaderResourceView* diffuse,
+                                   const std::string& textureName, const char* suffix, const GUID& key)
 {
-    if (!diffuse)
+    if (view || !diffuse)
     {
-        return {};
+        co_return;
     }
-    auto path = NormalizeAssetPath(std::move(textureName));
+    auto path = NormalizeAssetPath(textureName);
     if (!path.starts_with("textures/") || !path.ends_with(".dds"))
     {
-        return {};
+        co_return;
     }
     ComPtr<ID3D11Resource> resource;
     diffuse->GetResource(&resource);
@@ -157,16 +164,15 @@ ComPtr<ID3D11ShaderResourceView> ResolveApertureMap(ID3D11ShaderResourceView* di
     UINT size = sizeof(cached);
     if (SUCCEEDED(resource->GetPrivateData(key, &size, &cached)))
     {
-        ComPtr<ID3D11ShaderResourceView> view;
         if (size == sizeof(cached))
         {
             view.Attach(cached);
         }
-        return view;
+        co_return;
     }
     path.insert(path.size() - 4, suffix);
     std::replace(path.begin(), path.end(), '/', '\\');
-    auto view = LoadApertureMap(*resource.Get(), path);
+    co_await LoadApertureMap(view, *resource.Get(), path);
     if (view)
     {
         resource->SetPrivateDataInterface(key, view.Get());
@@ -176,28 +182,15 @@ ComPtr<ID3D11ShaderResourceView> ResolveApertureMap(ID3D11ShaderResourceView* di
         const std::uint8_t missing = 0;
         resource->SetPrivateData(key, sizeof(missing), &missing);
     }
-    return view;
 }
 } // namespace
-
-// Resolve the optional reflection mask sibling.
-ComPtr<ID3D11ShaderResourceView> ResolveApertureEnvironmentMask(ID3D11ShaderResourceView* diffuse,
-                                                                std::string textureName)
+// Give the scheduler a budget check between sibling probes and texture uploads.
+IncrementalTask ResolveApertureMaps(Draw& draw)
 {
-    return ResolveApertureMap(diffuse, std::move(textureName), "_em", apertureEnvironmentMaskKey);
-}
-
-// Resolve the optional emissive sibling.
-ComPtr<ID3D11ShaderResourceView> ResolveApertureGlow(ID3D11ShaderResourceView* diffuse,
-                                                     std::string textureName)
-{
-    return ResolveApertureMap(diffuse, std::move(textureName), "_g", apertureGlowKey);
-}
-
-// Resolve the optional material-mask sibling.
-ComPtr<ID3D11ShaderResourceView> ResolveApertureMaterialMask(ID3D11ShaderResourceView* diffuse,
-                                                             std::string textureName)
-{
-    return ResolveApertureMap(diffuse, std::move(textureName), "_m", apertureMaterialMaskKey);
+    co_await ResolveApertureMap(draw.apertureEnvironmentMask, draw.diffuse.Get(), draw.texture,
+                                "_em", apertureEnvironmentMaskKey);
+    co_await ResolveApertureMap(draw.apertureGlow, draw.diffuse.Get(), draw.texture, "_g", apertureGlowKey);
+    co_await ResolveApertureMap(draw.apertureMaterialMask, draw.diffuse.Get(), draw.texture,
+                                "_m", apertureMaterialMaskKey);
 }
 } // namespace ws

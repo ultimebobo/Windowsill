@@ -730,6 +730,113 @@ void RepairDoorwayLevel(const WindowPlacementInput& input, const WindowMatchRepo
         }
     }
 }
+
+// Recover a rejected wall estimate on the outward side of the captured shell.
+// The projected half extents bound every corner even when the box is oblique to the door.
+void RecoverExteriorView(const WindowOpening& opening, const WindowPlacementInput& input,
+                         std::span<WindowPlacement> placements)
+{
+    Mat4 boxToWorld{}, toExterior{};
+    if (!input.hostVolume.valid || !Inverse(input.hostVolume.worldToBox, boxToWorld) ||
+        !Inverse(input.doorPortal, toExterior))
+    {
+        return;
+    }
+    const auto& pane = opening.surface;
+    const Vec3 outward{-pane.normal.x, -pane.normal.y, 0};
+    const auto direction = WindowUnit(TransformDirection(toExterior, outward));
+    const auto center = Transform(boxToWorld, {});
+    const auto projected = Transform(toExterior, pane.center);
+    const Vec3 tangent{-direction.y, direction.x, 0};
+    const auto extent = [&](Vec3 axis)
+    {
+        float radius = 0;
+        for (const Vec3 basis : {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}})
+        {
+            radius += std::abs(WindowDot(axis, TransformDirection(boxToWorld, basis)));
+        }
+        return radius;
+    };
+    const float depth = extent(direction);
+    const float span = extent(tangent);
+    const float height = extent({0, 0, 1});
+    if (std::min({depth, span, height}) <= 0)
+    {
+        return;
+    }
+    const float scale = std::max({std::sqrt(Distance2(TransformDirection(input.doorPortal, {1, 0, 0}), {})),
+                                  pane.width / (2 * span), pane.height / (2 * height)});
+    const float sideLimit = std::max(0.f, span - .5f * pane.width / scale);
+    const float topLimit = std::max(0.f, height - .5f * pane.height / scale);
+    const auto offset = projected - center;
+    const float side = std::clamp(WindowDot(offset, tangent), -sideLimit, sideLimit);
+    const auto target = center + Vec3{direction.x * depth + tangent.x * side,
+                                      direction.y * depth + tangent.y * side,
+                                      std::clamp(offset.z, -topLimit, topLimit)};
+    WindowPlacement estimate;
+    estimate.portal = UprightWindowPortal(pane.center, target, outward, direction, scale);
+    estimate.valid = estimate.estimated = true;
+    estimate.facadeSupported = false;
+    estimate.method = WindowPlacementMethod::Entrance;
+    for (const auto piece : opening.pieces)
+    {
+        placements[piece] = estimate;
+    }
+}
+
+// Check the final aperture after slot sharing and facade offsets. Glass can be split
+// across several meshes, including layers with the reverse winding.
+void ClearWindowViews(const WindowPlacementInput& input, const WindowMatchReport& report,
+                      FacadeMeshes walls, FacadeMeshes details, std::span<WindowPlacement> placements)
+{
+    for (const auto& opening : report.interiorOpenings)
+    {
+        const auto& placement = placements[opening.pieces.front()];
+        if (!placement.valid)
+        {
+            RecoverExteriorView(opening, input, placements);
+        }
+        Mat4 inverse{};
+        if (!placement.valid || !Inverse(FacadeWindowPortal(placement), inverse))
+        {
+            continue;
+        }
+        const auto& pane = opening.surface;
+        const auto origin = Transform(inverse, pane.center);
+        const auto normal = WindowUnit(TransformDirection(inverse, {-pane.normal.x, -pane.normal.y, 0}));
+        const Vec3 tangent{-normal.y, normal.x, 0};
+        const float scale = std::sqrt(Distance2(TransformDirection(inverse, {1, 0, 0}), {}));
+        const float width = pane.width * scale, height = pane.height * scale;
+        // Keep the search local to the reveal. Nearby buildings can also be detail candidates.
+        const float reach = std::clamp(.75f * std::max(width, height), 32.f, 64.f);
+        float clearance = placement.facadeClearance;
+        for (const auto meshes : {walls, details})
+        {
+            const auto obstruction = WindowFacadeClearance(origin, normal, width, height, meshes,
+                                                           CurvedFacadeObstructionAlignment, reach);
+            clearance = std::max(clearance, WindowDot(obstruction, normal));
+        }
+        for (const auto& glass : input.outside)
+        {
+            const auto delta = glass.center - origin;
+            const float facing = std::abs(WindowDot(normal, glass.normal));
+            const float depth = WindowDot(normal, delta);
+            if (facing < .75f || std::abs(depth) > reach ||
+                std::abs(delta.z) >= .5f * (height + glass.height) ||
+                std::abs(WindowDot(tangent, delta)) >= .5f * (width + facing * glass.width))
+            {
+                continue;
+            }
+            const float tilt = std::abs(WindowDot(tangent, glass.normal));
+            const float edgeDepth = std::min(reach, depth + .5f * tilt * glass.width);
+            clearance = std::max(clearance, edgeDepth + glass.frontDepth);
+        }
+        for (const auto piece : opening.pieces)
+        {
+            placements[piece].facadeClearance = clearance;
+        }
+    }
+}
 } // namespace
 
 // Run the same complete placement pipeline for live geometry and numeric replays.
@@ -756,10 +863,11 @@ std::vector<WindowPlacement> PlaceWindows(const WindowPlacementInput& input, Win
     CompleteWindowLightPairs(report, placements);
     CompleteEstimatedWindowPairs(report, placements);
     CompleteNeighborWindowPairs(report, placements);
-    RegisterWindowLayout(report, placements);
+    RegisterWindowLayout(report, placements, input.doorPortal);
     RepairDoorwayLevel(input, report, entranceWalls, placements);
     MatchAttachedGlazing(input, report, placements);
-    ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails);
+    ClampWindowFacades(report, placements, walls, preferredWalls, facadeDetails, attachedOwners);
+    ClearWindowViews(input, report, walls, facadeDetails, placements);
     return placements;
 }
 } // namespace ws

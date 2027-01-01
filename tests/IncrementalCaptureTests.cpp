@@ -5,6 +5,7 @@
 #include "core/AsyncFileWriter.h"
 #include "core/FrameUpdateGate.h"
 #include "core/IncrementalHash.h"
+#include "core/IncrementalRead.h"
 #include "config/ApertureProfiles.h"
 #include <algorithm>
 #include <array>
@@ -314,16 +315,81 @@ void CheckSortOwnership()
         resources.push_back(std::make_unique<unsigned>(64 - index));
     }
     auto task = ws::SortIncrementally(resources, [](const auto& a, const auto& b) { return *a < *b; });
-    for (unsigned step = 0; step < 120; ++step)
+    for (unsigned step = 0; step < 15; ++step)
     {
         task.Resume();
     }
+    Require(static_cast<bool>(task), "the cancellation test missed the suspended sort");
     task = {};
     for (const auto& resource : resources)
     {
         Require(resource != nullptr, "cancelled sort released captured resources");
     }
 }
+// Check the scheduler can interrupt large sorts without a clock query for every comparison.
+void CheckDenseCaptureSort()
+{
+    std::vector<unsigned> values(12000);
+    std::iota(values.rbegin(), values.rend(), 0);
+    unsigned comparisons = 0;
+    auto task = ws::SortIncrementally(values, [&](unsigned a, unsigned b)
+    {
+        ++comparisons;
+        return a < b;
+    });
+    unsigned steps = 0;
+    while (task)
+    {
+        const auto before = comparisons;
+        task.Resume();
+        Require(comparisons - before <= 16, "a merge monopolized a capture step");
+        ++steps;
+    }
+    Require(std::ranges::is_sorted(values) && steps < 3 * values.size(),
+            "dense capture sorting lost priority or resumed for every index");
+}
+
+// Verify optional map uploads receive complete bytes, even with a short final block.
+void CheckIncrementalMapRead()
+{
+    constexpr unsigned size = 3 * 65536 + 13;
+    std::unique_ptr<std::uint8_t[]> output;
+    unsigned reads = 0, offset = 0;
+    const auto reader = [&](std::uint8_t* bytes, unsigned count)
+    {
+        Require(count <= 65536 && offset + count <= size, "map read exceeded its block or file size");
+        ++reads;
+        for (unsigned index = 0; index < count; ++index)
+        {
+            bytes[index] = static_cast<std::uint8_t>(offset++ % 251);
+        }
+        return true;
+    };
+    auto task = ws::ReadIncrementally(output, size, reader);
+    while (task)
+    {
+        const auto before = reads;
+        task.Resume();
+        Require(reads - before <= 1 && (!task || !output), "a map read blocked or published partial data");
+    }
+    Require(output && reads == 4 && offset == size, "the map lost its last block");
+    for (unsigned index = 0; index < size; ++index)
+    {
+        Require(output[index] == index % 251, "map data changed across capture slices");
+    }
+    reads = offset = 0;
+    {
+        auto cancelled = ws::ReadIncrementally(output, size, reader);
+        Require(cancelled.Resume() && cancelled.Resume() && reads == 1, "map read did not suspend");
+    }
+    Require(!output && reads == 1, "cancelled map became available for upload");
+    auto failed = ws::ReadIncrementally(output, size, [](std::uint8_t*, unsigned) { return false; });
+    while (failed.Resume())
+    {
+    }
+    Require(!output, "failed map read exposed uninitialized bytes");
+}
+
 // Verify background writes publish the latest snapshot and report failures without blocking the producer.
 void CheckDiagnosticWrites(const std::filesystem::path& root)
 {
@@ -448,6 +514,8 @@ int main(int argc, char** argv)
 {
     const auto root = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::current_path();
     return test::Run({{"shared immutable aperture masks", CheckSharedApertureProfiles},
+                      {"bounded optional texture reads", CheckIncrementalMapRead},
+                      {"dense scene sort scheduling", CheckDenseCaptureSort},
                       {"bounded cancellation of retained scene inputs", CheckDeferredCancellation},
                       {"bounded complete DDS hashing and cancellation", CheckIncrementalHash},
                       {"one capture slice per game frame", CheckFrameBudgetGate},
