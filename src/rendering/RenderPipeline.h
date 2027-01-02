@@ -5,8 +5,11 @@
 #include "rendering/SceneryReplay.h"
 #include "core/AsyncFileWriter.h"
 #include "rendering/SceneryReplayWindow.h"
+#include "rendering/SceneryVisibility.h"
 #include "rendering/ProjectionPolicy.h"
 #include "rendering/WindowReveal.h"
+#include "rendering/WindowOcclusion.h"
+#include "rendering/WindowSceneryPass.h"
 #include "windows/WindowMapping.h"
 
 namespace ws
@@ -76,11 +79,14 @@ class RenderPipeline final
         Mat4 portal{};
         Mat4 inverseGlassView{};
         D3D11_RECT bounds{};
-        std::vector<const Draw*> visiblePanes;
         double animationTime{}, animationElapsed{};
-        unsigned outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{}, weatherParticles{};
+        unsigned sceneryPasses{}, outdoorDraws{}, distantDraws{}, paneDraws{}, unowned{}, decalDraws{},
+            weatherParticles{};
         unsigned waterDraws{};
         bool logScenery{};
+        WindowOcclusion* occlusion{};
+        bool probing{};
+        std::vector<std::size_t> sceneryCandidates;
         std::unordered_set<const Draw*> diagnosedScenery;
         std::shared_ptr<SceneryReplay> replay;
         unsigned replayWindow{};
@@ -89,25 +95,28 @@ class RenderPipeline final
     };
     // Render one view with private targets reused between eyes and one shared shadow update.
     bool RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
-                    std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
-                    SceneViewport color,
+                    std::span<const MappedWindow> windows, const SceneCamera& camera, SceneViewport color,
                     DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass,
-                    bool captureDiagnostics, std::optional<RenderParams>& shadowParams);
+                    unsigned eye, std::optional<RenderParams>& shadowParams);
     // Initialize camera and shader constants using this frame's glass settings.
     bool PrepareFrame(FrameState& state, const Frame& frame, const SceneCamera& camera,
                       DXGI_FORMAT colorFormat, double animationTime, const GlassSettings& glass);
     // Bind common state for subsequent passes.
     void BindPipeline(const FrameState& state);
-    // Mark glass pixels used by exterior precipitation.
-    void RenderWeatherAperture(FrameState& state);
+    // Scale a private-target scissor to the exterior sampling resolution.
+    D3D11_RECT ExteriorScissor(WindowRenderRect bounds) const;
+    // Mark the glass pixels of a shared pass used by exterior precipitation.
+    void RenderWeatherApertures(const FrameState& state, std::span<const MappedWindow> windows,
+                                std::span<const WindowPassPane> panes);
     // Draw retained outdoor geometry and sky through the mapped window.
     bool RenderScenery(FrameState& state, const Frame& frame);
     // Shade water and record its depth for later draws.
     void RenderWater(FrameState& state, const std::vector<const Draw*>& water);
     // Draw exterior precipitation behind the glass.
-    void RenderWeather(FrameState& state, const Frame& frame);
-    // Blend the exterior and original glass into the game's frame.
-    void CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera);
+    void RenderWeather(FrameState& state, const Frame& frame, const Draw& pane, WindowRenderRect bounds);
+    // Blend the shared exterior through each pane's own glass and room depth.
+    void CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera,
+                        std::span<const MappedWindow> windows, std::span<const WindowPassPane> panes);
     // Report per-room rendering statistics.
     void LogFrame(const FrameState& state, const Frame& frame, const SceneCamera& camera);
     Config settings;
@@ -117,7 +126,10 @@ class RenderPipeline final
     DrawBindings bindings;
     ShadowPass shadows;
     WindowMapping windowMapping;
+    SceneryVisibility sceneryVisibility;
+    std::weak_ptr<const Snapshot> indexedScenery;
     WindowReveal windowReveal;
+    std::array<WindowOcclusion, 2> occlusion;
     std::weak_ptr<const Snapshot> revealedSnapshot;
     RE::FormID revealedCell{};
     bool failed{};

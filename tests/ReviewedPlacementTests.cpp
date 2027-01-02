@@ -1,6 +1,5 @@
 // Replay reviewed building placements through the live mapping pipeline.
 #include "TestSupport.h"
-#include "config/LiveSettings.h"
 #include "rendering/WindowVisibility.h"
 #include "scene/BuildingFacade.h"
 #include "windows/MappingSnapshot.h"
@@ -354,7 +353,6 @@ void CheckDenseRoomVisibility()
         eye = eye + pane.center;
     }
     eye = {eye.x / windows.size(), eye.y / windows.size(), eye.z / windows.size()};
-    const LiveSettings settings;
     size_t maximumVisible = 0;
     for (float yawDegrees : {0.f, 5.f, 10.f, 15.f, 20.f})
     {
@@ -378,22 +376,18 @@ void CheckDenseRoomVisibility()
                 view.m[row][3] = -WindowDot(rows[row], eye) * scales[row];
             }
             view.m[2][3] -= 15.f * 6000 / 5985;
-            const auto visible = SelectVisibleWindows(std::span<const Window>(windows), view, eye,
-                                                       settings.paneRange, settings.maxPanes);
-            const SphereFrustum frustum(view);
-            size_t expected = 0;
+            const WindowVisibility visibility(view, {}, 3440, 1440, 4);
+            size_t visibleCount = 0;
             for (const auto& window : windows)
             {
-                if (Distance2(window.pane.center, eye) <= settings.paneRange * settings.paneRange &&
-                    frustum.Visible(window.pane.center, window.pane.radius))
-                {
-                    ++expected;
-                    Require(std::find(visible.begin(), visible.end(), &window) != visible.end(),
-                            "camera movement dropped an in-view glass surface under the default settings");
-                }
+                const auto& pane = window.pane;
+                const auto bounds = visibility.Bounds(pane.center, pane.radius, pane.normal,
+                                                      {pane.width, pane.height, pane.frontDepth});
+                Require(bounds || !SphereVisible(view, pane.center, 0),
+                        "camera movement dropped a glass surface with its center in view");
+                visibleCount += bounds.has_value();
             }
-            Require(visible.size() == expected, "window selection retained out-of-view surfaces");
-            maximumVisible = std::max(maximumVisible, expected);
+            maximumVisible = std::max(maximumVisible, visibleCount);
         }
     }
     Require(maximumVisible > 96, "dense room regression no longer exceeds the former pane limit");

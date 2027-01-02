@@ -191,6 +191,8 @@ add_library(Windowsill SHARED
   src/rendering/SceneRenderHook.h
   src/rendering/ProjectionPolicy.h
   src/rendering/WindowVisibility.h
+  src/rendering/WindowSceneryPass.h
+  src/rendering/SceneryVisibility.h
   src/rendering/WindowReveal.h
   src/rendering/RenderDevice.cpp
   src/rendering/RenderDevice.h
@@ -206,6 +208,7 @@ add_library(Windowsill SHARED
   src/rendering/ShadowPolicy.h
   src/scene/CaptureBudget.cpp
   src/scene/CaptureBudget.h
+  src/scene/WindowMaterialPriority.h
   src/scene/ExteriorCapture.cpp
   src/scene/ExteriorCapture.h
   src/scene/FrameSource.h

@@ -15,8 +15,8 @@ using TextureTerms = std::vector<std::string>;
 struct LiveSettings
 {
     bool enabled{true};
-    float captureRadius{30000}, doorRadius{2500}, captureSeconds{2}, paneRange{5000};
-    unsigned maxDraws{12000}, maxPanes{}, maxRetainedMiB{1536};
+    float captureRadius{30000}, doorRadius{2500}, captureSeconds{2};
+    unsigned maxDraws{12000}, maxRetainedMiB{1536};
     float brightness{1.0f}, leadCutoff{0.18f}, depthTolerance{0.00015f};
     bool diagnostics{}, legacyTextureMask{}, linearSceneColor{}, mappingDiagnostics{true};
     unsigned autoApertures{1}, anisotropy{16}, debugView{}, exteriorSampleScale{};
@@ -41,9 +41,6 @@ template <class T> struct LiveSetting
 };
 
 inline constexpr std::array floatSettings{
-    LiveSetting<float>{SettingsPage::Rendering, "PaneRange", &LiveSettings::paneRange,
-                       {"Maximum distance from the player to draw a placed window pane, in Skyrim units.",
-                        "%.0f units"}, 256, 20000},
     LiveSetting<float>{SettingsPage::Rendering, "Brightness", &LiveSettings::brightness,
                        {"Brightness multiplier for the exterior view. 1x is neutral.", "%.3fx"}, 0.05f, 3},
     LiveSetting<float>{SettingsPage::Rendering, "DepthTolerance", &LiveSettings::depthTolerance,
@@ -69,10 +66,6 @@ inline constexpr std::array floatSettings{
                         "%.3fx"}, 0.25f, 4},
 };
 inline constexpr std::array integerSettings{
-    LiveSetting<unsigned>{SettingsPage::Rendering, "MaxPanes", &LiveSettings::maxPanes,
-                          {"Maximum number of visible glass surfaces drawn per frame. 0 draws all in-view surfaces.\n"
-                           "A positive limit can leave windows opaque in dense interiors. Placement considers all eligible panes.",
-                           "%d panes", "0 All visible panes"}, 0, 256},
     LiveSetting<unsigned>{SettingsPage::Rendering, "Anisotropy", &LiveSettings::anisotropy,
                           {"Texture filtering level for surfaces seen at oblique angles.", "%dx"}, 1, 16},
     LiveSetting<unsigned>{SettingsPage::Rendering, "ExteriorSampleScale", &LiveSettings::exteriorSampleScale,

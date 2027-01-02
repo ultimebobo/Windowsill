@@ -1,5 +1,6 @@
 // Retain unique scenery and aperture resources within the exterior capture budget.
 #include "scene/CaptureBudget.h"
+#include "scene/WindowMaterialPriority.h"
 #include "core/PerformanceProfiler.h"
 #include "windows/WindowPlacementGeometry.h"
 #include <map>
@@ -148,11 +149,12 @@ ComPtr<ID3D11Resource> Resource(ID3D11ShaderResourceView* view)
     return resource;
 }
 
-// Copy authored diffuse mips into an independent allocation that can outlive the source texture.
+// Copy authored mips into an independent allocation that can outlive the source texture.
 ComPtr<ID3D11ShaderResourceView> CopyCoarseMips(ID3D11Resource& resource,
                                               D3D11_SHADER_RESOURCE_VIEW_DESC view,
                                               std::uint64_t availableBytes,
-                                              RE::BSGraphics::Renderer* renderer)
+                                              RE::BSGraphics::Renderer* renderer,
+                                              unsigned minimumDimension = 1, unsigned maxDimension = 128)
 {
     ComPtr<ID3D11Texture2D> source;
     if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
@@ -168,12 +170,15 @@ ComPtr<ID3D11ShaderResourceView> CopyCoarseMips(ID3D11Resource& resource,
     }
     const auto firstMip = view.Texture2D.MostDetailedMip;
     const auto endMip = firstMip + std::min(view.Texture2D.MipLevels, sourceDesc.MipLevels - firstMip);
-    constexpr unsigned maxDimension = 128;
     const bool compressed = CompressedBlockBytes(sourceDesc.Format) != 0;
     for (unsigned mip = firstMip; mip < endMip; ++mip)
     {
         const auto width = std::max(1u, sourceDesc.Width >> mip);
         const auto height = std::max(1u, sourceDesc.Height >> mip);
+        if (std::max(width, height) < minimumDimension)
+        {
+            break;
+        }
         if (width > maxDimension || height > maxDimension || (compressed && (width % 4 || height % 4)))
         {
             continue;
@@ -243,14 +248,49 @@ struct StructureMaterials
 {
     using TextureKey = std::tuple<ID3D11Resource*, DXGI_FORMAT, unsigned, unsigned>;
     DeferredContainer<std::map<TextureKey, ComPtr<ID3D11ShaderResourceView>>> coarse;
+    DeferredContainer<std::map<TextureKey, ComPtr<ID3D11ShaderResourceView>>> sharper;
     DeferredContainer<std::map<ID3D11Device*, ComPtr<ID3D11ShaderResourceView>>> neutral;
     DeferredContainer<std::vector<Draw>> originals;
     RE::BSGraphics::Renderer* renderer;
 
     // Keep source identities valid through selection and retire replaced owners in slices.
     StructureMaterials(DeferredReleaseQueue* retirement, RE::BSGraphics::Renderer* renderer)
-        : coarse(retirement), neutral(retirement), originals(retirement), renderer(renderer)
+        : coarse(retirement), sharper(retirement), neutral(retirement), originals(retirement), renderer(renderer)
     {
+    }
+
+    // Spend spare bytes on sharper opaque surfaces without changing cutout coverage or shadow silhouettes.
+    void Sharpen(Draw& draw, const Draw& original, Budget& budget, Snapshot& snapshot, std::uint64_t limit,
+                 unsigned maxDimension = 512)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        original.diffuse->GetDesc(&view);
+        const auto source = Resource(original.diffuse.Get());
+        const TextureKey key{source.Get(), view.Format, view.Texture2D.MostDetailedMip, view.Texture2D.MipLevels};
+        const auto existing = sharper.Get().find(key);
+        if (existing != sharper.Get().end())
+        {
+            draw.diffuse = existing->second;
+            draw.diffuseSRGB = original.diffuseSRGB;
+            return;
+        }
+        if (snapshot.retainedBytes >= limit)
+        {
+            return;
+        }
+        auto replacement = CopyCoarseMips(*source.Get(), view, limit - snapshot.retainedBytes, renderer, 129,
+                                          maxDimension);
+        if (!replacement)
+        {
+            return;
+        }
+        // The coarse allocation can still be shared with another wall. Keep its original charge.
+        const auto resource = Resource(replacement.Get());
+        snapshot.retainedBytes += budget.Cost(resource.Get());
+        budget.retained.Get().insert(resource.Get());
+        sharper.Get().emplace(key, replacement);
+        draw.diffuse = replacement;
+        draw.diffuseSRGB = original.diffuseSRGB;
     }
 
     // Simplify a building's material while keeping the mesh, transforms and cutout settings.
@@ -319,7 +359,7 @@ struct StructureMaterials
         Draw reduced = draw;
         reduced.diffuse = std::move(diffuse);
         reduced.diffuseSRGB = draw.diffuseSRGB && !useNeutral;
-        reduced.normal.Reset();
+        // Normal maps have their own owners and are budgeted after geometry selection.
         reduced.environment.Reset();
         reduced.palette.Reset();
         reduced.terrainNoise.Reset();
@@ -329,11 +369,76 @@ struct StructureMaterials
         reduced.apertureEnvironmentMask.Reset();
         reduced.apertureGlow.Reset();
         reduced.apertureMaterialMask.Reset();
-        reduced.normalOwner.reset();
-        reduced.normalLease.reset();
         reduced.textureOwners = decltype(reduced.textureOwners){};
         reduced.textureLeases = decltype(reduced.textureLeases){};
         return reduced;
+    }
+};
+
+// Share compact normal maps across equivalent views while keeping source identities stable.
+struct SceneryNormals
+{
+    using TextureKey = StructureMaterials::TextureKey;
+    DeferredContainer<std::map<TextureKey, ComPtr<ID3D11ShaderResourceView>>> compact;
+    DeferredContainer<std::vector<ComPtr<ID3D11Resource>>> sources;
+    RE::BSGraphics::Renderer* renderer;
+
+    // Retire temporary texture references incrementally, including on cancellation.
+    SceneryNormals(DeferredReleaseQueue* retirement, RE::BSGraphics::Renderer* renderer)
+        : compact(retirement), sources(retirement), renderer(renderer)
+    {
+    }
+
+    // Charge a full allocation once, or copy its visible mip tail if the original cannot fit.
+    bool Retain(Draw& draw, Budget& budget, Snapshot& snapshot, std::uint64_t limit,
+                unsigned maxDimension = 128)
+    {
+        const auto source = Resource(draw.normal.Get());
+        const auto available = limit - snapshot.retainedBytes;
+        const auto cost = budget.Cost(source.Get());
+        if (!cost)
+        {
+            return true;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        draw.normal->GetDesc(&view);
+        const bool texture2D = view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
+        const TextureKey key{source.Get(), view.Format, texture2D ? view.Texture2D.MostDetailedMip : 0,
+                             texture2D ? view.Texture2D.MipLevels : 0};
+        const auto existing = compact.Get().find(key);
+        if (existing == compact.Get().end() && cost <= available)
+        {
+            snapshot.retainedBytes += cost;
+            budget.retained.Get().insert(source.Get());
+            return true;
+        }
+        if (!texture2D)
+        {
+            return false;
+        }
+        ComPtr<ID3D11ShaderResourceView> replacement;
+        if (existing != compact.Get().end())
+        {
+            replacement = existing->second;
+        }
+        else
+        {
+            // Avoid spending upload time on nearly flat, tiny mip tails.
+            replacement = CopyCoarseMips(*source.Get(), view, available, renderer, 32, maxDimension);
+            if (!replacement)
+            {
+                return false;
+            }
+            const auto resource = Resource(replacement.Get());
+            compact.Get().emplace(key, replacement);
+            snapshot.retainedBytes += budget.Cost(resource.Get());
+            budget.retained.Get().insert(resource.Get());
+            sources.Get().push_back(source);
+        }
+        draw.normal = replacement;
+        draw.normalLease.reset();
+        draw.normalOwner.reset();
+        return true;
     }
 };
 
@@ -589,6 +694,17 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     auto& mounts = retainedMounts.Get();
     DeferredContainer<std::unordered_map<unsigned, std::vector<std::size_t>>> retainedSkinGroups(retirement);
     auto& skinGroups = retainedSkinGroups.Get();
+    WindowMaterialPriority views;
+    for (const auto& door : snapshot.doors)
+    {
+        co_await IncrementalTask::Pause{};
+        views.ConsiderEntrance(door, snapshot.origin);
+    }
+    for (const auto& shell : snapshot.shells)
+    {
+        co_await IncrementalTask::Pause{};
+        views.ConsiderShell(shell);
+    }
     for (const auto& entry : snapshot.missingStructures)
     {
         co_await IncrementalTask::Pause{};
@@ -598,6 +714,10 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     {
         co_await IncrementalTask::Pause{};
         const auto& draw = snapshot.geometry[index];
+        if (draw.windowCandidate && !draw.distant)
+        {
+            views.IncludeWindow(draw.glazingHost ? draw.glazingHost : draw.owner, draw.center, draw.radius);
+        }
         if (draw.structure)
         {
             supported.insert(draw.owner);
@@ -670,10 +790,31 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     // Unassociated scenery can be considered independently of the building groups.
     const auto hasSupport = [&](std::size_t index)
     { return !dependencies[index] || dependencies[index]->retained; };
+    using Rank = WindowMaterialPriority::Rank;
+    std::array<std::vector<Draw*>, 3> simplifiedFacades;
+    std::vector<std::pair<Draw*, std::size_t>> directWalls;
+    std::array<std::vector<std::pair<Draw*, std::size_t>>, 2> foreground;
     // Publish a smaller material with the unchanged geometry and retire its full-detail owners.
     const auto keepMaterial = [&](Draw& draw, Draw&& reduced)
     {
-        snapshot.omittedNormalMaps += draw.normal ? 1 : 0;
+        if (draw.structure && !draw.distant)
+        {
+            const auto rank = views.Classify(draw.center, draw.radius, false);
+            if (draw.normal)
+            {
+                simplifiedFacades[static_cast<std::size_t>(rank)].push_back(&draw);
+            }
+            const bool host = views.IsHost(draw.owner);
+            const bool nearby = host || views.NearOpening(draw.center, draw.radius);
+            if (nearby)
+            {
+                foreground[host ? 0 : 1].emplace_back(&draw, structureMaterials.originals.Get().size());
+            }
+            if ((nearby || rank == Rank::Direct) && draw.surface.x < 0)
+            {
+                directWalls.emplace_back(&draw, structureMaterials.originals.Get().size());
+            }
+        }
         structureMaterials.originals.Get().push_back(std::exchange(draw, std::move(reduced)));
     };
     // Record a selected draw and update broad structure coverage.
@@ -727,6 +868,7 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
         budget.addedResources.clear();
         budget.addedTracks.clear();
     };
+    const auto foregroundBytes = sceneryBytes / 8;
     // Try complete facades in capture order, sharing capacity with the other buildings on the first pass.
     const auto retainFacades = [&](bool shareBudget, bool allowReducedMaterials) -> IncrementalTask
     {
@@ -747,7 +889,13 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
                 maxBytes = snapshot.retainedBytes + (limit - snapshot.retainedBytes) /
                                (supported.size() - covered.size());
             }
-            co_await retainGroup(*facade, maxBytes, false);
+            // Only restrict full material trials. Geometry can still use the entire allowance.
+            auto fullLimit = maxBytes;
+            if (!foreground[0].empty() || !foreground[1].empty())
+            {
+                fullLimit = std::min(maxBytes, std::max(snapshot.retainedBytes, limit - foregroundBytes));
+            }
+            co_await retainGroup(*facade, fullLimit, false);
             if (!facade->retained && allowReducedMaterials)
             {
                 co_await retainGroup(*facade, maxBytes, true);
@@ -854,6 +1002,36 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
         co_await retainFacades(true, true);
         co_await retainFacades(false, true);
     }
+    // Fund the host first, then adjacent structures, before additional terrain and clutter.
+    SceneryNormals normals(retirement, renderer);
+    const auto foregroundLimit = std::min(limit, snapshot.retainedBytes + foregroundBytes);
+    const auto colorLimit = foregroundLimit - (foregroundLimit - snapshot.retainedBytes) / 3;
+    for (const auto& group : foreground)
+    {
+        for (const auto& [wall, original] : group)
+        {
+            co_await IncrementalTask::Pause{};
+            if (wall->surface.x < 0)
+            {
+                structureMaterials.Sharpen(*wall, structureMaterials.originals.Get()[original], budget,
+                                           snapshot, colorLimit, 2048);
+            }
+        }
+    }
+    for (const auto& group : foreground)
+    {
+        for (const auto& entry : group)
+        {
+            co_await IncrementalTask::Pause{};
+            auto& wall = *entry.first;
+            if (wall.normal)
+            {
+                constexpr std::uint64_t perNormal = 2 * 1024 * 1024;
+                const auto normalLimit = std::min(foregroundLimit, snapshot.retainedBytes + perNormal);
+                normals.Retain(wall, budget, snapshot, normalLimit, 1024);
+            }
+        }
+    }
     co_await retainPass(localEssential, settings.maxDraws, limit, true);
     co_await retainObjectLODs(settings.maxDraws, limit);
     // Small moving features can still be prominent through a window. Give the
@@ -863,8 +1041,37 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     const auto motionByteLimit = std::min(limit, snapshot.retainedBytes + limit / 32);
     co_await retainPass([](const Draw& draw) { return !draw.distant && draw.motion; },
                         static_cast<unsigned>(motionDrawLimit), motionByteLimit);
+    // Give simplified local walls a small share before optional clutter consumes the last bytes.
+    const auto facadeLimit = std::min(limit, snapshot.retainedBytes + sceneryBytes / 64);
+    // Optional scenery can fill every last byte. Use at most half the existing wall allowance
+    // for direct-view diffuse detail, leaving the rest for normals and returning unused space.
+    const auto directLimit = snapshot.retainedBytes + (facadeLimit - snapshot.retainedBytes) / 2;
+    for (const auto& [wall, original] : directWalls)
+    {
+        co_await IncrementalTask::Pause{};
+        structureMaterials.Sharpen(*wall, structureMaterials.originals.Get()[original], budget, snapshot,
+                                   directLimit);
+    }
+    for (const auto& walls : simplifiedFacades)
+    {
+        for (auto* draw : walls)
+        {
+            co_await IncrementalTask::Pause{};
+            // Spread the allowance across materials even when the first texture is very large.
+            constexpr std::uint64_t perMap = 96 * 1024;
+            normals.Retain(*draw, budget, snapshot, std::min(facadeLimit, snapshot.retainedBytes + perMap));
+        }
+    }
     co_await retainPass([](const Draw& draw) { return !draw.distant; }, settings.maxDraws, limit);
     co_await retainPass(distant, settings.maxDraws, limit, true);
+    // Retry unfunded walls after geometry selection. Leave at least half the slack for normals.
+    const auto upgradeLimit = snapshot.retainedBytes + (limit - snapshot.retainedBytes) / 2;
+    for (const auto& [wall, original] : directWalls)
+    {
+        co_await IncrementalTask::Pause{};
+        structureMaterials.Sharpen(*wall, structureMaterials.originals.Get()[original], budget, snapshot,
+                                   upgradeLimit);
+    }
     // Lower coarse vertices only where retained detailed quadrants can cover them.
     for (const auto index : retained)
     {
@@ -905,24 +1112,29 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
     }
     // Preserve diffuse scenery first. Normal maps on exterior glass have
     // already been charged above because aperture analysis uses them.
-    for (bool isDistant : {false, true})
+    std::array<std::vector<std::size_t>, 4> normalOrder;
+    for (const auto index : retained)
     {
-        for (const auto index : retained)
+        co_await IncrementalTask::Pause{};
+        const auto& draw = snapshot.geometry[index];
+        if (!draw.windowCandidate && draw.normal)
+        {
+            const auto rank = views.Classify(draw.center, draw.radius, draw.distant);
+            normalOrder[static_cast<std::size_t>(rank)].push_back(index);
+        }
+    }
+    for (const auto& group : normalOrder)
+    {
+        for (const auto index : group)
         {
             auto& draw = snapshot.geometry[index];
             co_await IncrementalTask::Pause{};
-            if (draw.distant != isDistant || draw.windowCandidate || !draw.normal)
+            if (normals.Retain(draw, budget, snapshot, limit))
             {
                 continue;
             }
-            const auto normal = Resource(draw.normal.Get());
-            const auto cost = budget.Cost(normal.Get());
-            if (snapshot.retainedBytes + cost <= limit)
-            {
-                snapshot.retainedBytes += cost;
-                budget.retained.Get().insert(normal.Get());
-                continue;
-            }
+            // Budget caches allocation addresses until all replacement textures have been created.
+            normals.sources.Get().push_back(Resource(draw.normal.Get()));
             draw.normal.Reset();
             draw.normalLease.reset();
             draw.normalOwner.reset();

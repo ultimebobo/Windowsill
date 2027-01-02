@@ -1,5 +1,6 @@
 // Exercise aperture coverage, room occlusion, and glass shading through the production shaders.
 #include "ShaderFixture.h"
+#include "rendering/WindowOcclusion.h"
 #include "rendering/ProjectionPolicy.h"
 namespace shader_test
 {
@@ -388,8 +389,24 @@ void ShaderFixture::CheckGlassOcclusion()
     context->Draw(6, 0);
     params.model = Mat4::Identity();
     UploadParameters();
-    Composite(glass.srv.Get(), depthFront.srv.Get());
+    WindowOcclusion history;
+    history.BeginView();
+    Require(history.NeedsScenery(*context.Get(), 1), "New pane started hidden");
+    history.Measure(*device.Get(), *context.Get(), 1,
+                    [&] { Composite(glass.srv.Get(), depthFront.srv.Get()); });
     Require(ReadPixel(10)[2] > 250, "Foreground depth did not occlude pane");
+    history.BeginView();
+    Require(!history.NeedsScenery(*context.Get(), 1), "Occluded pane still requested an exterior pass");
+    Require(history.NeedsScenery(*context.Get(), 2), "Hidden pane suppressed its neighbor");
+    params.stainedGlass.z = 1;
+    UploadParameters();
+    history.Measure(*device.Get(), *context.Get(), 1,
+                    [&] { Composite(glass.srv.Get(), depthMatch.srv.Get()); });
+    Require(ReadPixel(10)[2] > 250, "Visibility probe overwrote the room");
+    history.BeginView();
+    Require(history.NeedsScenery(*context.Get(), 1), "Uncovered pane remained hidden");
+    params.stainedGlass.z = 0;
+    UploadParameters();
     Composite(glass.srv.Get(), depthBehind.srv.Get());
     Require(ReadPixel(10)[2] > 250, "Unrendered pane incorrectly replaced background");
     const unsigned char maskPixels[]{255, 0};

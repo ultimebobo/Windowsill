@@ -104,7 +104,6 @@ struct Frame
 {
     std::shared_ptr<const Snapshot> exterior;
     std::vector<Draw> panes;
-    Vec3 playerPosition{};
     Mat4 portal{Mat4::Identity()};
     float interiorScale{1};
     RE::FormID cell{};

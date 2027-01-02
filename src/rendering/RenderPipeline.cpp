@@ -149,19 +149,15 @@ bool RenderPipeline::RecordFrame(const SceneView& scene, const std::shared_ptr<c
 {
     const unsigned eyeCount = static_cast<unsigned>(cameras.size());
     const auto& windows = windowMapping.Update(*packet, gpu, bindings);
-    // Both eyes use the same pane budget so a shared window cannot disappear in just one eye.
-    const auto visible = SelectVisibleWindows(std::span<const MappedWindow>(windows), cameras.front().view,
-                                              packet->playerPosition, settings.paneRange, settings.maxPanes,
-                                              eyeCount == 2 ? &cameras.back().view : nullptr);
     if (revealedCell != packet->cell || revealedSnapshot.lock() != packet->exterior)
     {
         windowReveal.Reset();
+        occlusion = {};
         revealedSnapshot = packet->exterior;
         revealedCell = packet->cell;
     }
-    const auto revealed = windowReveal.Advance(std::span<const MappedWindow* const>(visible),
-                                                packet->playerPosition, WindowReveal::Clock::now());
-    if (revealed.empty())
+    windowReveal.Advance(std::span<const MappedWindow>(windows), WindowReveal::Clock::now());
+    if (windows.empty())
     {
         return false;
     }
@@ -172,32 +168,103 @@ bool RenderPipeline::RecordFrame(const SceneView& scene, const std::shared_ptr<c
     }
     auto compositingScene = scene;
     compositingScene.depth = depth.Get();
-    const bool readyForReplay = visible.size() == revealed.size();
     bool saveView{};
     std::optional<RenderParams> shadowParams;
     for (unsigned eye = 0; eye < eyeCount; ++eye)
     {
-        saveView = RenderView(compositingScene, packet, revealed, cameras[eye],
+        saveView = RenderView(compositingScene, packet, windows, cameras[eye],
                               SceneViewportForEye(activeWidth, activeHeight, eyeCount, eye), colorFormat,
-                              animationTime, glass, readyForReplay && eye == 0, shadowParams) || saveView;
+                              animationTime, glass, eye, shadowParams) || saveView;
     }
     return saveView;
 }
 
 // Draw a single eye, keeping screen-space work local until the final scene composite.
 bool RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<const Frame>& packet,
-                                std::span<const RevealedWindow<MappedWindow>> windows, const SceneCamera& camera,
+                                std::span<const MappedWindow> windows, const SceneCamera& camera,
                                 SceneViewport color, DXGI_FORMAT colorFormat, double animationTime,
-                                const GlassSettings& glass, bool captureDiagnostics,
+                                const GlassSettings& glass, unsigned eye,
                                 std::optional<RenderParams>& shadowParams)
 {
     FrameState state;
     state.viewport = {0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
     state.color = color;
-    BindPipeline(state);
+    const bool hasPrecipitation = std::any_of(packet->particles.begin(), packet->particles.end(),
+                                              [](const auto& layer) { return layer.texture && layer.count; });
+    const bool captureReplay = eye == 0 && settings.diagnostics && !replayCaptured;
+    if (captureReplay)
+    {
+        replayWindow.Poll(*gpu.immediate.Get());
+        state.measureReplayWindows = replayWindow.NeedsMeasurement();
+    }
+
+    const float privatePixelsPerScenePixel = std::max(float(gpu.width) / color.width,
+                                                      float(gpu.height) / color.height);
+    const float padding = std::ceil((glass.distortionPixels + 2) * privatePixelsPerScenePixel);
+    const WindowVisibility visibility(camera.glassView, camera.glassOrigin, gpu.width, gpu.height, padding,
+                                      camera.reversedRoomDepth);
+    auto& history = occlusion[eye];
+    history.BeginView();
+    if (!captureReplay)
+    {
+        state.occlusion = &history;
+    }
+    std::vector<WindowPassPane> probes;
+    std::vector<WindowSceneryPass> passes;
+    for (std::size_t index = 0; index < windows.size(); ++index)
+    {
+        const auto& window = windows[index];
+        const auto bounds = visibility.Bounds(window.pane.center, window.pane.radius, window.roomNormal,
+                                              window.renderSize);
+        if (!bounds)
+        {
+            continue;
+        }
+        const float opacity = windowReveal.Opacity(window.revealId);
+        if (opacity <= 0)
+        {
+            continue;
+        }
+        if (state.occlusion && !history.NeedsScenery(*gpu.immediate.Get(), window.revealId))
+        {
+            probes.push_back({index, *bounds, opacity});
+            continue;
+        }
+        const WindowSceneryView view{
+            window.portal, WindowExteriorClipPlane(window.portal, window.pane.center, window.roomNormal,
+                                                   window.exteriorClearance)};
+        const bool recordWindow = captureReplay && replayWindow.Matches({window.pane.center, window.portal});
+        AddWindowSceneryPass(passes, view, {index, *bounds, opacity}, hasPrecipitation, recordWindow);
+    }
+    if (passes.empty() && probes.empty())
+    {
+        return false;
+    }
+    if (indexedScenery.lock() != packet->exterior)
+    {
+        sceneryVisibility.Build(std::span<const Draw>(packet->exterior->geometry));
+        indexedScenery = packet->exterior;
+    }
+    if (captureReplay && replayWindow.Ready())
+    {
+        state.replay = std::make_shared<SceneryReplay>();
+    }
+
     if (!PrepareFrame(state, *packet, camera, colorFormat, animationTime, glass))
     {
         return false;
+    }
+    BindPipeline(state);
+    if (!probes.empty())
+    {
+        state.probing = true;
+        CompositeGlass(state, scene, camera, windows, probes);
+        state.probing = false;
+        if (passes.empty())
+        {
+            return false;
+        }
+        BindPipeline(state);
     }
     if (shadowParams)
     {
@@ -215,62 +282,28 @@ bool RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         shadowParams = state.params;
     }
     const auto baseline = state.params;
-    const bool hasPrecipitation = std::any_of(packet->particles.begin(), packet->particles.end(),
-                                              [](const auto& layer) { return layer.texture && layer.count; });
-    if (captureDiagnostics && settings.diagnostics && !replayCaptured)
+    for (const auto& pass : passes)
     {
-        replayWindow.Poll(*gpu.immediate.Get());
-        state.measureReplayWindows = replayWindow.NeedsMeasurement();
-        if (replayWindow.Ready())
-        {
-            state.replay = std::make_shared<SceneryReplay>();
-        }
-    }
-    const SphereFrustum frustum(camera.view);
-    for (const auto& visible : windows)
-    {
-        const auto& window = *visible.window;
-        if (!frustum.Visible(window.pane.center, window.pane.radius))
-        {
-            continue;
-        }
-        state.recordReplayWindow = state.replay && replayWindow.Matches({window.pane.center, window.portal});
-        if (state.recordReplayWindow)
-        {
-            state.replayKey = {window.pane.center, window.portal};
-        }
         state.params = baseline;
-        state.params.stainedGlass.y = visible.opacity;
         state.params.exteriorDepth.z = 1;
-        state.portal = window.portal;
-        state.params.exteriorClipPlane = WindowExteriorClipPlane(
-            state.portal, window.pane.center, window.roomNormal, window.exteriorClearance);
-        state.params.apertureCenter = window.apertureCenter;
-        state.params.apertureRight = window.apertureRight;
-        // Shadows are built once in the common door coordinate system. Sample
-        // that same exterior light-space from each independently mapped view.
+        state.portal = pass.view.portal;
+        state.params.exteriorClipPlane = pass.view.clipPlane;
+        // Sample the shadow map built in the common door coordinate system.
         if (!AlignWindowParameters(state.params, packet->portal, state.portal))
         {
             continue;
         }
-        state.exteriorClip =
-            ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * state.portal;
-        state.visiblePanes = {&window.pane};
-        const float privatePixelsPerScenePixel = std::max(float(gpu.width) / state.color.width,
-                                                          float(gpu.height) / state.color.height);
-        const float padding = std::ceil((glass.distortionPixels + 2) * privatePixelsPerScenePixel);
-        const auto bounds = ProjectWindowBounds(camera.glassView, window.pane.center - camera.glassOrigin,
-                                                window.roomNormal, window.renderSize, gpu.width, gpu.height,
-                                                padding);
-        state.bounds = {bounds.left, bounds.top, bounds.right, bounds.bottom};
-        if (state.bounds.left >= state.bounds.right || state.bounds.top >= state.bounds.bottom)
+        state.recordReplayWindow = pass.isolated;
+        if (state.recordReplayWindow)
         {
-            continue;
+            state.replayKey = {windows[pass.panes.front().index].pane.center, state.portal};
         }
+        const auto& bounds = pass.bounds;
+        state.bounds = {bounds.left, bounds.top, bounds.right, bounds.bottom};
         state.exteriorClip =
-            CropWindowClip(state.exteriorClip, 2.f * state.bounds.left / gpu.width - 1,
-                           1 - 2.f * state.bounds.bottom / gpu.height,
-                           2.f * state.bounds.right / gpu.width - 1, 1 - 2.f * state.bounds.top / gpu.height);
+            CropWindowClip(ExteriorDepthProjection(state.params.view, state.params.exteriorDepth.x) * state.portal,
+                           2.f * bounds.left / gpu.width - 1, 1 - 2.f * bounds.bottom / gpu.height,
+                           2.f * bounds.right / gpu.width - 1, 1 - 2.f * bounds.top / gpu.height);
         BindPipeline(state);
         gpu.context->RSSetState(gpu.windowRaster.Get());
         // Previous glass sampling must be unbound before the targets are reused.
@@ -281,17 +314,21 @@ bool RenderPipeline::RenderView(const SceneView& scene, const std::shared_ptr<co
         }
         if (hasPrecipitation)
         {
-            RenderWeatherAperture(state);
+            RenderWeatherApertures(state, windows, pass.panes);
         }
         if (!RenderScenery(state, *packet))
         {
             return false;
         }
+        ++state.sceneryPasses;
         if (hasPrecipitation)
         {
-            RenderWeather(state, *packet);
+            for (const auto& pane : pass.panes)
+            {
+                RenderWeather(state, *packet, windows[pane.index].pane, pane.bounds);
+            }
         }
-        CompositeGlass(state, scene, camera);
+        CompositeGlass(state, scene, camera, windows, pass.panes);
     }
     if (state.replay && state.replayWindow)
     {
@@ -403,8 +440,17 @@ void RenderPipeline::BindPipeline(const FrameState& state)
     auto* shadowSampling = gpu.shadowSampler.Get();
     gpu.context->PSSetSamplers(4, 1, &shadowSampling);
 }
-// Rasterize glass coverage for the precipitation pass.
-void RenderPipeline::RenderWeatherAperture(FrameState& state)
+// Convert a window scissor to pixels in the supersampled scenery and depth targets.
+D3D11_RECT RenderPipeline::ExteriorScissor(WindowRenderRect bounds) const
+{
+    const LONG scaleX = gpu.sceneWidth / gpu.width;
+    const LONG scaleY = gpu.sceneHeight / gpu.height;
+    return {bounds.left * scaleX, bounds.top * scaleY, bounds.right * scaleX, bounds.bottom * scaleY};
+}
+
+// Rasterize each pane's glass coverage into the shared precipitation mask.
+void RenderPipeline::RenderWeatherApertures(const FrameState& state, std::span<const MappedWindow> windows,
+                                            std::span<const WindowPassPane> panes)
 {
     const float noOpening[4]{};
     gpu.context->ClearRenderTargetView(gpu.entryRTV.Get(), noOpening);
@@ -413,18 +459,29 @@ void RenderPipeline::RenderWeatherAperture(FrameState& state)
     gpu.context->OMSetBlendState(gpu.opaque.Get(), nullptr, 0xffffffff);
     gpu.context->OMSetDepthStencilState(gpu.depthOff.Get(), 0);
     gpu.context->PSSetShader(gpu.entryPS.Get(), nullptr, 0);
-    for (const auto* pane : state.visiblePanes)
+    auto params = state.params;
+    for (const auto& visible : panes)
     {
-        const bool hasAperture = pane->autoAperture || pane->aperture < settings.apertures.size() ||
-                                 state.params.apertureRight.w > 0;
-        if (hasAperture && bindings.PrepareDraw(*pane, pane->world, state.params, state.animationElapsed,
-                                                DrawCoverage::Aperture))
+        const auto& window = windows[visible.index];
+        const auto& pane = window.pane;
+        const bool hasAperture = pane.autoAperture || pane.aperture < settings.apertures.size() ||
+                                 window.apertureRight.w > 0;
+        if (!hasAperture)
         {
-            bindings.DrawRanges(*pane);
+            continue;
+        }
+        params.apertureCenter = window.apertureCenter;
+        params.apertureRight = window.apertureRight;
+        const auto& bounds = visible.bounds;
+        const D3D11_RECT scissor{bounds.left, bounds.top, bounds.right, bounds.bottom};
+        gpu.context->RSSetScissorRects(1, &scissor);
+        if (bindings.PrepareDraw(pane, pane.world, params, state.animationElapsed, DrawCoverage::Aperture))
+        {
+            bindings.DrawRanges(pane);
         }
     }
 }
-// Draw retained scenery in the pane rectangle, shading the sky only where solid scenery left a gap.
+// Draw retained scenery in the shared rectangle and shade sky where solid scenery left a gap.
 bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
 {
     gpu.context->ClearDepthStencilView(gpu.depthDSV.Get(), D3D11_CLEAR_DEPTH, 0, 0);
@@ -434,10 +491,7 @@ bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthWrite.Get(), 0);
     D3D11_VIEWPORT sceneViewport{0, 0, float(gpu.sceneWidth), float(gpu.sceneHeight), 0, 1};
     gpu.context->RSSetViewports(1, &sceneViewport);
-    const D3D11_RECT bounds{state.bounds.left * LONG(gpu.sceneWidth / gpu.width),
-                            state.bounds.top * LONG(gpu.sceneHeight / gpu.height),
-                            state.bounds.right * LONG(gpu.sceneWidth / gpu.width),
-                            state.bounds.bottom * LONG(gpu.sceneHeight / gpu.height)};
+    const auto bounds = ExteriorScissor({state.bounds.left, state.bounds.top, state.bounds.right, state.bounds.bottom});
     gpu.context->RSSetScissorRects(1, &bounds);
     state.params.viewport.x = 1.f / gpu.sceneWidth;
     state.params.viewport.y = 1.f / gpu.sceneHeight;
@@ -489,8 +543,10 @@ bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
     std::vector<const Draw*> water;
     const auto drawsBeforeDetail = state.outdoorDraws;
     std::array<Mat4, maxMotionNodes> transforms;
-    for (const auto& draw : frame.exterior->geometry)
+    sceneryVisibility.Query(frustum, state.sceneryCandidates);
+    for (const auto index : state.sceneryCandidates)
     {
+        const auto& draw = frame.exterior->geometry[index];
         Mat4 world = draw.world;
         Vec3 center = draw.center;
         float radius = draw.radius;
@@ -509,13 +565,13 @@ bool RenderPipeline::RenderScenery(FrameState& state, const Frame& frame)
             center = Transform(world, draw.motion->localCenter);
             radius = draw.motion->localRadius * UniformScale(world);
         }
-        else if (!draw.billboards.empty())
-        {
-            world = BillboardModel(draw.billboards, Mat4::Identity(), eye);
-        }
         if (!frustum.Visible(center, radius))
         {
             continue;
+        }
+        if (!draw.motion && !draw.billboards.empty())
+        {
+            world = BillboardModel(draw.billboards, Mat4::Identity(), eye);
         }
         state.unowned += draw.owner == 0;
         const VisibleDraw visible{&draw, world, Distance2(center, eye)};
@@ -627,10 +683,12 @@ void RenderPipeline::RenderWater(FrameState& state, const std::vector<const Draw
     gpu.context->OMSetDepthStencilState(gpu.exteriorDepthRead.Get(), 0);
     gpu.context->PSSetShader(gpu.scenePS.Get(), nullptr, 0);
 }
-// Composite outdoor weather particles into the exterior target.
-void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
+// Keep each pane's weather volume stable and restrict its particles to its own samples.
+void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame, const Draw& pane, WindowRenderRect bounds)
 {
     gpu.context->RSSetState(gpu.windowRaster.Get());
+    const auto scissor = ExteriorScissor(bounds);
+    gpu.context->RSSetScissorRects(1, &scissor);
     gpu.context->IASetInputLayout(nullptr);
     gpu.context->VSSetShader(gpu.particleVS.Get(), nullptr, 0);
     gpu.context->PSSetShader(gpu.particlePS.Get(), nullptr, 0);
@@ -638,21 +696,7 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
     auto* entryPlanes = gpu.entrySRV.Get();
     gpu.context->PSSetShaderResources(7, 1, &entryPlanes);
     state.params.model = state.portal;
-    Vec3 openingCenter{};
-    for (const auto* pane : state.visiblePanes)
-    {
-        openingCenter.x += pane->center.x;
-        openingCenter.y += pane->center.y;
-        openingCenter.z += pane->center.z;
-    }
-    const float paneCount = static_cast<float>(state.visiblePanes.size());
-    openingCenter = {openingCenter.x / paneCount, openingCenter.y / paneCount, openingCenter.z / paneCount};
-    float openingRadius = 0;
-    for (const auto* pane : state.visiblePanes)
-    {
-        openingRadius =
-            std::max(openingRadius, std::sqrt(Distance2(pane->center, openingCenter)) + pane->radius);
-    }
+    const auto openingCenter = pane.center;
     state.params.particleCenter = {openingCenter.x, openingCenter.y, openingCenter.z, 0};
     for (const auto& layer : frame.particles)
     {
@@ -667,7 +711,7 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
         // Keep weather around the openings even when the camera is deep in a room.
         // Preserve authored particle size and density when expanding their volume.
         state.params.particleVolume.x = std::min(
-            32768.f, std::max(layer.volume.x, 2 * openingRadius * state.params.quality.z + layer.volume.x));
+            32768.f, std::max(layer.volume.x, 2 * pane.radius * state.params.quality.z + layer.volume.x));
         const float volumeRatio = state.params.particleVolume.x / layer.volume.x;
         const unsigned count =
             static_cast<unsigned>(std::min(8192.f, layer.count * volumeRatio * volumeRatio * volumeRatio));
@@ -688,24 +732,18 @@ void RenderPipeline::RenderWeather(FrameState& state, const Frame& frame)
         }
     }
 }
-// Composite the window into the active rectangle of the game's scene color.
-void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera)
+// Composite the glass using one set of scene bindings and each pane's own parameters.
+void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene, const SceneCamera& camera,
+                                    std::span<const MappedWindow> windows, std::span<const WindowPassPane> panes)
 {
     gpu.context->VSSetShader(gpu.vertex.Get(), nullptr, 0);
     auto glassParams = state.params;
-    ApplyGlassProjection(glassParams, camera.glassView, state.inverseGlassView, camera.glassOrigin);
     glassParams.exteriorDepth.y = 0;
     gpu.context->RSSetState(gpu.windowRaster.Get());
     // The private targets stay allocated at full size across dynamic-resolution changes.
     const auto& color = state.color;
     const D3D11_VIEWPORT viewport{float(color.x), 0, float(color.width), float(color.height), 0, 1};
-    const D3D11_RECT bounds{
-        LONG(color.x) + state.bounds.left * LONG(color.width) / LONG(gpu.width),
-        state.bounds.top * LONG(color.height) / LONG(gpu.height),
-        LONG(color.x) + (state.bounds.right * LONG(color.width) + LONG(gpu.width) - 1) / LONG(gpu.width),
-        (state.bounds.bottom * LONG(color.height) + LONG(gpu.height) - 1) / LONG(gpu.height)};
     gpu.context->RSSetViewports(1, &viewport);
-    gpu.context->RSSetScissorRects(1, &bounds);
     glassParams.viewport.x = 1.f / color.width;
     glassParams.viewport.y = 1.f / color.height;
     glassParams.sceneOriginX = float(color.x);
@@ -718,19 +756,46 @@ void RenderPipeline::CompositeGlass(FrameState& state, const SceneView& scene, c
     gpu.context->PSSetShaderResources(1, 2, resources);
     auto* outdoorDepth = gpu.depthSRV.Get();
     gpu.context->PSSetShaderResources(6, 1, &outdoorDepth);
-    for (const auto* pane : state.visiblePanes)
+    ApplyGlassProjection(glassParams, camera.glassView, state.inverseGlassView, camera.glassOrigin);
+
+    for (const auto& pane : panes)
     {
-        if (bindings.PrepareDraw(*pane, CameraRelativeModel(pane->world, camera.glassOrigin), glassParams,
-                                 state.animationElapsed, DrawCoverage::Aperture))
+        const auto& rect = pane.bounds;
+        const D3D11_RECT bounds{
+            LONG(color.x) + rect.left * LONG(color.width) / LONG(gpu.width),
+            rect.top * LONG(color.height) / LONG(gpu.height),
+            LONG(color.x) + (rect.right * LONG(color.width) + LONG(gpu.width) - 1) / LONG(gpu.width),
+            (rect.bottom * LONG(color.height) + LONG(gpu.height) - 1) / LONG(gpu.height)};
+        gpu.context->RSSetScissorRects(1, &bounds);
+        const auto& window = windows[pane.index];
+        const auto& draw = window.pane;
+        const auto relativeAperture = Vec3{window.apertureCenter.x, window.apertureCenter.y,
+                                           window.apertureCenter.z} - camera.glassOrigin;
+        glassParams.apertureCenter = {relativeAperture.x, relativeAperture.y, relativeAperture.z,
+                                       window.apertureCenter.w};
+        glassParams.apertureRight = window.apertureRight;
+        glassParams.stainedGlass.y = pane.opacity;
+        glassParams.stainedGlass.z = state.probing ? 1.f : 0.f;
+        if (!bindings.PrepareDraw(draw, CameraRelativeModel(draw.world, camera.glassOrigin), glassParams,
+                                  state.animationElapsed, DrawCoverage::Aperture))
         {
-            if (state.measureReplayWindows)
-            {
-                replayWindow.Measure(gpu, {pane->center, state.portal}, [&] { bindings.DrawRanges(*pane); });
-            }
-            else
-            {
-                bindings.DrawRanges(*pane);
-            }
+            continue;
+        }
+        if (state.occlusion)
+        {
+            state.occlusion->Measure(*gpu.device.Get(), *gpu.context.Get(), window.revealId,
+                                     [&] { bindings.DrawRanges(draw); });
+        }
+        else if (state.measureReplayWindows)
+        {
+            replayWindow.Measure(gpu, {draw.center, state.portal}, [&] { bindings.DrawRanges(draw); });
+        }
+        else
+        {
+            bindings.DrawRanges(draw);
+        }
+        if (!state.probing)
+        {
             ++state.paneDraws;
         }
     }
@@ -758,9 +823,9 @@ void RenderPipeline::LogFrame(const FrameState& state, const Frame& frame, const
             LogSceneryDiagnostics("render", {state.diagnosedScenery.begin(), state.diagnosedScenery.end()});
         }
         spdlog::info(
-            "Composite {:08X}: {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
+            "Composite {:08X}: {} exterior passes, {} exterior draws ({} distant LOD), {} pane draws; {} unowned; "
             "scenery clipped at exterior facade",
-            frame.cell, state.outdoorDraws, state.distantDraws, state.paneDraws, state.unowned);
+            frame.cell, state.sceneryPasses, state.outdoorDraws, state.distantDraws, state.paneDraws, state.unowned);
         spdlog::info("Exterior depth: reversed D32, near={:.2f}, infinite far; room depth={}, far={:.0f}; "
                      "scene viewport={}x{}; reconstructed world jitter={}",
                      state.params.exteriorDepth.x, camera.reversedRoomDepth ? "reversed" : "conventional",

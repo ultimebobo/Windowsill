@@ -2,8 +2,11 @@
 #include "TestSupport.h"
 #include "core/PortalMath.h"
 #include "rendering/ProjectionPolicy.h"
+#include "rendering/SceneryVisibility.h"
 #include "rendering/WindowVisibility.h"
 #include "rendering/WindowReveal.h"
+#include "rendering/WindowSceneryPass.h"
+#include "windows/WindowAlignment.h"
 using namespace ws;
 using test::Require;
 namespace
@@ -60,131 +63,175 @@ void CheckFrustum()
               !SphereVisible(clip, {1.05f, 0, .5f}, .1f)),
             "Frustum culling failed");
 }
-// Verify unlimited selection, explicit budgets, stable ties, and ordinary visibility filters.
+// Project all in-view bounds with the actual eye projection, including the screen edge.
 void CheckWindowVisibility()
 {
-    struct Window
+    auto view = RoomProjection();
+    view.m[2][2] = 50000.f / 49995;
+    view.m[2][3] = -5 * view.m[2][2];
+    const WindowVisibility visibility(view, {100, 0, 0}, 1000, 1000, 3);
+    const auto visible = [&](Vec3 center, WindowPaneSize size)
     {
-        struct Bounds
-        {
-            Vec3 center;
-            float radius;
-        } pane;
+        const auto radius = .5f * std::hypot(size.width, size.height);
+        return visibility.Bounds(center, radius, {0, 1, 0}, size);
     };
-    std::vector<Window> windows(300, {{{0, 0, .5f}, .01f}});
-    const auto view = Mat4::Identity();
-    const auto all = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 0);
-    Require(all.size() == windows.size(), "unlimited windows inherited a hidden surface cap");
-    const auto limited = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 96);
-    Require(limited.size() == 96 && limited.front() == &windows.front() && limited.back() == &windows[95],
-            "an explicit pane limit lost its budget or stable tie order");
-    windows[0].pane.center.z = .8f;
-    windows[1].pane.center.z = .2f;
-    const auto nearest = SelectVisibleWindows(std::span<const Window>(windows), view, {}, 2, 1);
-    Require(nearest.size() == 1 && nearest.front() == &windows[1], "pane budget did not prioritize the nearest surface");
-    windows[0].pane.center.x = 3;
-    windows[1].pane.center.z = -.5f;
-    windows[2].pane.center.z = 1.5f;
-    const auto filtered = SelectVisibleWindows(std::span<const Window>(windows), view, {}, .6f, 0);
-    Require(filtered.size() == windows.size() - 3, "unlimited panes bypassed range or frustum clipping");
-    Require(SelectVisibleWindows(std::span<const Window>{}, view, {}, 2, 0).empty(),
-            "empty window geometry produced a visible pane");
+    Require(visible({100, 0, 10000}, {80, 80, 0}).has_value(),
+            "a window inside the eye's far plane still had a player distance cutoff");
+    const auto edge = visible({201, 0, 100}, {4, 4, 0});
+    Require(edge && edge->right == 1000 && edge->left < edge->right,
+            "a window entering the edge was culled before it could contribute");
+    Require(!visible({300, 0, 100}, {4, 4, 0}) && !visible({100, 0, -100}, {4, 4, 0}) &&
+                !visible({100, 0, 60000}, {4, 4, 0}),
+            "a window outside the eye's field of view still needed an exterior pass");
+    const WindowVisibility otherEye(ShiftProjection(view, -.1f, 0), {100, 0, 0}, 1000, 1000, 3);
+    Require(!visible({208, 0, 100}, {4, 4, 0}) &&
+                otherEye.Bounds({208, 0, 100}, 3, {0, 1, 0}, {4, 4, 0}),
+            "a window seen by only one eye was not scheduled correctly");
 
-    const Window stereoWindows[]{{{{0, 0, .5f}, .01f}}, {{{1.5f, 0, .5f}, .01f}}};
-    auto otherEye = view;
-    otherEye.m[0][3] = -.7f;
-    const auto stereo = SelectVisibleWindows(std::span<const Window>(stereoWindows), view, {1, 0, 0}, 2, 1,
-                                             &otherEye);
-    Require(stereo.size() == 1 && stereo.front() == &stereoWindows[1],
-            "the shared pane budget ignored a nearer window seen only by the other eye");
+    const WindowVisibility reversed(ConventionalViewDepth(view), {100, 0, 0}, 1000, 1000, 3, true);
+    const WindowPaneSize crossing{2, 1, 2};
+    const auto conventionalBounds = visibility.Bounds({100, 2, 6}, 4, {0, 1, 0}, crossing);
+    const auto reversedBounds = reversed.Bounds({100, 2, 6}, 4, {0, 1, 0}, crossing);
+    Require(conventionalBounds && reversedBounds && conventionalBounds->left == reversedBounds->left &&
+                conventionalBounds->right == reversedBounds->right && reversedBounds->right < 750,
+            "a pane crossing the reversed near plane requested a larger scenery pass");
 }
 
 struct RevealTestWindow
 {
-    struct Bounds
-    {
-        Vec3 center;
-    } pane;
     std::uint64_t revealId;
 };
 
-// Reveal a room full of eligible panes gradually and keep previously revealed panes stable.
+// Fully mapped windows share the readiness clock even when the camera sees none of them.
 void CheckWindowReveal()
 {
     using namespace std::chrono_literals;
     std::vector<RevealTestWindow> windows;
-    for (unsigned index = 0; index < 29; ++index)
+    for (unsigned index = 0; index < 300; ++index)
     {
-        windows.push_back({{{float(29 - index), 0, 0}}, index});
+        windows.push_back({index});
     }
-    std::vector<const RevealTestWindow*> visible;
-    for (const auto& window : windows)
-    {
-        visible.push_back(&window);
-    }
-    const auto selected = std::span<const RevealTestWindow* const>(visible);
+    const auto mapped = std::span<const RevealTestWindow>(windows);
     WindowReveal reveal;
     const WindowReveal::Clock::time_point start{};
-    Require(reveal.Advance(selected, {}, start).empty(), "first frame submitted the room's exterior views");
-    const auto first = reveal.Advance(selected, {}, start + 16ms);
-    Require(first.size() == 1 && first.front().window == &windows.back() &&
-                first.front().opacity > 0 && first.front().opacity < 0.1f,
-            "first visible pane did not start a gentle blend");
-    for (unsigned frame = 2; frame <= windows.size(); ++frame)
-    {
-        Require(reveal.Advance(selected, {}, start + 16ms * frame).size() == frame,
-                "reveal submitted more than one new exterior view in a frame or dropped an eligible pane");
-    }
-    for (auto elapsed = 480ms; elapsed < 1s; elapsed += 16ms)
-    {
-        reveal.Advance(selected, {}, start + elapsed);
-    }
-    const auto complete = reveal.Advance(selected, {}, start + 1s);
-    Require(complete.size() == windows.size() &&
-                std::all_of(complete.begin(), complete.end(), [](const auto& pane) { return pane.opacity == 1; }),
-            "pane opacity did not converge to its full configured transparency");
-    std::reverse(visible.begin(), visible.end());
-    const auto reordered = reveal.Advance(selected, {}, start + 2s);
-    Require(reordered.size() == windows.size() && reordered.front().window == &windows.back() &&
-                reordered.front().opacity == 1,
-            "visible order or camera motion restarted the fade");
-    reveal.Reset();
-    Require(reveal.Advance(selected, {}, start + 3s).empty(), "entering a room reused its previous reveal");
-}
+    reveal.Advance(mapped, start);
+    Require(reveal.Opacity(0) == 0 && reveal.Opacity(299) == 0, "glass changed before the mapping fade began");
+    reveal.Advance(mapped, start + 1s);
+    const auto afterHitch = reveal.Opacity(0);
+    Require(afterHitch > 0 && afterHitch < .05f && reveal.Opacity(299) == afterHitch,
+            "a hitch skipped the fade or a window waited for admission");
 
-// Check the fade curve and ensure a long frame or an offscreen interval cannot skip it.
-void CheckWindowRevealTiming()
-{
-    using namespace std::chrono_literals;
-    const RevealTestWindow window{{{0, 0, 0}}, 1};
-    const RevealTestWindow* visible[]{&window};
-    const std::span<const RevealTestWindow* const> selected(visible);
-    const WindowReveal::Clock::time_point start{};
-    WindowReveal reveal;
-    Require(reveal.Advance(selected, {}, start).empty(), "reveal covered the original glass on admission");
-
-    const auto afterHitch = reveal.Advance(selected, {}, start + 1s);
-    Require(afterHitch.size() == 1 && afterHitch.front().opacity > 0 && afterHitch.front().opacity < .05f,
-            "a loading hitch skipped the beginning of the fade");
-    Require(reveal.Advance(std::span<const RevealTestWindow* const>{}, {}, start + 2s).empty(),
-            "an offscreen pane was submitted");
-    const auto returned = reveal.Advance(selected, {}, start + 3s);
-    Require(returned.size() == 1 && returned.front().opacity == afterHitch.front().opacity,
-            "an offscreen pane changed opacity before it returned to view");
-
-    float previousOpacity = returned.front().opacity;
     for (auto elapsed = 50ms; elapsed <= 350ms; elapsed += 50ms)
     {
-        const auto frame = reveal.Advance(selected, {}, start + 3s + elapsed);
-        Require(frame.size() == 1 && frame.front().opacity > previousOpacity,
-                "the exterior did not grow steadily more visible");
-        previousOpacity = frame.front().opacity;
+        reveal.Advance(mapped, start + 1s + elapsed);
         if (elapsed == 150ms)
         {
-            Require(std::abs(previousOpacity - .5f) < .001f, "the fade missed half opacity at 200 ms");
+            Require(reveal.Opacity(0) == .5f && reveal.Opacity(299) == .5f,
+                    "the room fade missed half opacity at 200 ms");
         }
     }
-    Require(previousOpacity == 1.f, "the fade did not reach the configured transparency at 400 ms");
+    for (const auto& window : windows)
+    {
+        Require(reveal.Opacity(window.revealId) == 1, "a mapped window still faded on entering the view");
+    }
+    windows.push_back({300});
+    reveal.Advance(std::span<const RevealTestWindow>(windows), start + 1400ms);
+    Require(reveal.Opacity(299) == 1 && reveal.Opacity(300) == 0,
+            "incremental mapping restarted the fade on previously ready windows");
+    reveal.Reset();
+    Require(reveal.Opacity(299) == 0, "a new room inherited the previous fade");
+}
+
+// Verify sharing, scissor bounds, stable blending, and independent weather and replay coverage.
+void CheckWindowSceneryPasses()
+{
+    const WindowSceneryView common{Mat4::Identity(), {0, 1, 0, -5}};
+    auto shifted = common;
+    shifted.portal.m[0][3] = .25f;
+    auto differentFacade = common;
+    differentFacade.clipPlane[3] = -8;
+    const WindowPassPane left{0, {0, 0, 40, 40}, 1};
+    const WindowPassPane right{1, {50, 0, 90, 40}, .5f};
+    const WindowPassPane touching{2, {35, 0, 75, 40}, 1};
+    const WindowPassPane distant{3, {1000, 0, 1040, 40}, 1};
+    std::vector<WindowSceneryPass> passes;
+    AddWindowSceneryPass(passes, common, left, true);
+    AddWindowSceneryPass(passes, common, right, true);
+    Require(passes.size() == 1 && passes.front().panes.size() == 2 && passes.front().bounds.left == 0 &&
+                passes.front().bounds.right == 90 && passes.front().panes[1].opacity == .5f,
+            "equivalent nearby panes did not share scenery or lost their own glass parameters");
+    AddWindowSceneryPass(passes, common, touching, true);
+    Require(passes.size() == 2, "overlapping weather apertures shared particle samples");
+    AddWindowSceneryPass(passes, common, distant, false);
+    Require(passes.size() == 3, "the pass shaded a large gap between windows");
+
+    passes.clear();
+    AddWindowSceneryPass(passes, common, left, false);
+    AddWindowSceneryPass(passes, shifted, touching, false);
+    AddWindowSceneryPass(passes, common, right, false);
+    Require(passes.size() == 3 && passes[1].view == shifted && passes[2].panes.front().index == right.index,
+            "distinct portal parallax was merged or glass moved ahead of an overlapping draw");
+    AddWindowSceneryPass(passes, differentFacade, touching, false);
+    Require(passes.size() == 4, "distinct facade clip planes shared a scenery pass");
+    passes.clear();
+    AddWindowSceneryPass(passes, common, left, false);
+    AddWindowSceneryPass(passes, common, right, false, true);
+    Require(passes.size() == 2 && passes[1].isolated, "the diagnostic replay lost its own window scissor");
+
+    passes.clear();
+    for (std::size_t index = 0; index < 300; ++index)
+    {
+        auto view = common;
+        view.portal.m[0][3] = static_cast<float>(index);
+        AddWindowSceneryPass(passes, view, {index, left.bounds, 1}, false);
+    }
+    Require(passes.size() == 300 && passes.back().panes.front().index == 299,
+            "incompatible panes inherited a hidden submission cap");
+}
+
+// Check indexed scenery against the complete scan for separate narrow window frusta.
+void CheckSceneryVisibility()
+{
+    struct Draw
+    {
+        Vec3 center;
+        float radius;
+        bool motion{};
+    };
+    std::vector<Draw> draws;
+    for (int row = -20; row <= 20; ++row)
+    {
+        for (int column = -125; column <= 125; ++column)
+        {
+            draws.push_back({{float(column) * 40, float(row) * 40, 350}, 18});
+        }
+    }
+    draws.push_back({{5000, 0, 0}, 16, true});
+    const auto movingIndex = draws.size() - 1;
+    SceneryVisibility visibility;
+    visibility.Build(std::span<const Draw>(draws));
+    std::vector<std::size_t> candidates;
+    auto projection = ExteriorDepthProjection(RoomProjection(), 5);
+    for (const float shift : {-.8f, 0.f, .8f})
+    {
+        const SphereFrustum frustum(CropWindowClip(projection, shift - .1f, -.15f, shift + .1f, .15f));
+        visibility.Query(frustum, candidates);
+        std::vector<std::size_t> expected;
+        for (std::size_t index = 0; index < draws.size(); ++index)
+        {
+            const auto& draw = draws[index];
+            if (draw.motion || frustum.Visible(draw.center, draw.radius))
+            {
+                expected.push_back(index);
+            }
+        }
+        Require(candidates == expected && candidates.size() > 1 && candidates.size() < draws.size() / 100 &&
+                    candidates.back() == movingIndex,
+                "scenery indexing changed draw order, dropped moving scenery, or retained offscreen draws");
+    }
+    visibility.Build(std::span<const Draw>{});
+    visibility.Query(SphereFrustum(projection), candidates);
+    Require(candidates.empty(), "an empty snapshot reused the previous scene's candidates");
 }
 
 // Check exterior clipping with an independent far plane.
@@ -370,8 +417,9 @@ int main()
     return test::Run({{"portal mapping", CheckPortalMapping},
                       {"frustum clipping", CheckFrustum},
                       {"unlimited and budgeted window visibility", CheckWindowVisibility},
-                      {"paced window reveal", CheckWindowReveal},
-                      {"window reveal timing", CheckWindowRevealTiming},
+                      {"camera-independent window reveal", CheckWindowReveal},
+                      {"shared window scenery passes", CheckWindowSceneryPasses},
+                      {"indexed window scenery", CheckSceneryVisibility},
                       {"independent exterior depth", CheckExteriorDepth},
                       {"stable projection", CheckStableProjection},
                       {"exterior sample scale", CheckExteriorSampleScale},

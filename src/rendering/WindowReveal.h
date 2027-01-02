@@ -1,100 +1,61 @@
-// Pace exterior submissions and fade each new window view over the original glass.
+// Fade newly mapped panes over the original glass independently of viewing direction.
 #pragma once
-#include "core/PortalMath.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <unordered_map>
-#include <vector>
 
 namespace ws
 {
-template <class Window> struct RevealedWindow
-{
-    const Window* window;
-    float opacity;
-};
-
 class WindowReveal
 {
   public:
     using Clock = std::chrono::steady_clock;
+
     // Drop reveal history when the room closes or the exterior snapshot changes.
     void Reset()
     {
-        fades.clear();
-        lastFrameTime = {};
-        frameNumber = 0;
+        starts.clear();
+        elapsed = {};
+        previousFrame = {};
     }
 
-    // Admit the closest new view on this frame and reuse one opacity for both eyes.
+    // Start every newly mapped window together and advance even when all are offscreen.
     template <class Window>
-    std::vector<RevealedWindow<Window>> Advance(std::span<const Window* const> visible,
-                                                Vec3 playerPosition, Clock::time_point now)
+    void Advance(std::span<const Window> mapped, Clock::time_point now)
     {
-        using namespace std::chrono_literals;
-        constexpr auto fadeDuration = std::chrono::duration_cast<Clock::duration>(400ms);
-        constexpr auto maxFrameStep = std::chrono::duration_cast<Clock::duration>(50ms);
-        // A loading hitch or paused game must not consume the fade in a single frame.
-        const auto frameStep = std::clamp(now - lastFrameTime, Clock::duration::zero(), maxFrameStep);
-        lastFrameTime = now;
-        const auto previousFrame = frameNumber++;
+        if (previousFrame)
+        {
+            // A loading hitch or paused game must not consume the fade in a single frame.
+            elapsed += std::clamp(now - *previousFrame, Clock::duration::zero(), maxFrameStep);
+        }
+        previousFrame = now;
+        for (const auto& window : mapped)
+        {
+            starts.try_emplace(window.revealId, elapsed);
+        }
+    }
 
-        const Window* nearest = nullptr;
-        float nearestDistance = 0;
-        for (const auto* window : visible)
+    // Sample the readiness fade for either eye without changing it.
+    float Opacity(std::uint64_t id) const
+    {
+        const auto start = starts.find(id);
+        if (start == starts.end())
         {
-            if (fades.contains(window->revealId))
-            {
-                continue;
-            }
-            const auto distance = Distance2(window->pane.center, playerPosition);
-            if (!nearest || distance < nearestDistance)
-            {
-                nearest = window;
-                nearestDistance = distance;
-            }
+            return 0;
         }
-        if (nearest)
-        {
-            fades.emplace(nearest->revealId, Fade{{}, frameNumber});
-        }
-
-        std::vector<RevealedWindow<Window>> revealed;
-        revealed.reserve(visible.size());
-        for (const auto* window : visible)
-        {
-            if (const auto it = fades.find(window->revealId); it != fades.end())
-            {
-                auto& fade = it->second;
-                // Advance only after a frame in view so partially revealed panes resume smoothly.
-                if (fade.lastVisibleFrame == previousFrame)
-                {
-                    fade.elapsed = std::min(fade.elapsed + frameStep, fadeDuration);
-                }
-                fade.lastVisibleFrame = frameNumber;
-                const float progress = std::chrono::duration<float>(fade.elapsed) /
-                                       std::chrono::duration<float>(fadeDuration);
-                const float opacity = progress * progress * (3 - 2 * progress);
-                if (opacity > 0)
-                {
-                    revealed.push_back({window, opacity});
-                }
-            }
-        }
-        return revealed;
+        const float progress = std::min(1.f, std::chrono::duration<float>(elapsed - start->second) /
+                                                std::chrono::duration<float>(fadeDuration));
+        return progress * progress * (3 - 2 * progress);
     }
 
   private:
-    struct Fade
-    {
-        Clock::duration elapsed{};
-        std::uint64_t lastVisibleFrame{};
-    };
-
-    std::unordered_map<std::uint64_t, Fade> fades;
-    Clock::time_point lastFrameTime{};
-    std::uint64_t frameNumber{};
+    static constexpr auto fadeDuration = std::chrono::milliseconds(400);
+    static constexpr auto maxFrameStep = std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(50));
+    std::unordered_map<std::uint64_t, Clock::duration> starts;
+    Clock::duration elapsed{};
+    std::optional<Clock::time_point> previousFrame;
 };
 } // namespace ws

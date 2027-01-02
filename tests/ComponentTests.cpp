@@ -1,4 +1,4 @@
-// Exercise retained resources, exterior window rendering, and asynchronous window mapping.
+// Exercise retained materials, exterior window rendering, and asynchronous window mapping.
 #include "TestSupport.h"
 #include "geometry/GeometryPolicy.h"
 #include "geometry/PaneCaptureCache.h"
@@ -174,6 +174,49 @@ void CheckRetention(ID3D11Device& device)
 
     Require(omittedNormal.expired() && !crowded.geometry.front().normalLease,
             "the omitted normal map remained pinned through its canonical view lease");
+
+    // Two views of one oversized normal must share a single independent authored mip chain.
+    auto mapped = draw;
+    normalDesc.MipLevels = 10;
+    ComPtr<ID3D11Texture2D> mipTexture;
+    RequireD3D(device.CreateTexture2D(&normalDesc, nullptr, &mipTexture));
+    RequireD3D(device.CreateShaderResourceView(mipTexture.Get(), nullptr,
+                                               mapped.normal.ReleaseAndGetAddressOf()));
+    mapped.normalLease = normalCache.Acquire(mapped.normal.Get());
+    auto duplicate = mapped;
+    RequireD3D(device.CreateShaderResourceView(mipTexture.Get(), nullptr,
+                                               duplicate.normal.ReleaseAndGetAddressOf()));
+    Snapshot compact;
+    compact.geometry = {mapped, duplicate};
+    RetainWithinBudget(compact, settings);
+    Require(compact.geometry.size() == 2 && !compact.omittedNormalMaps && compact.geometry[0].normal &&
+                compact.geometry[0].normal != mapped.normal && !compact.geometry[0].normalLease &&
+                compact.geometry[0].normal == compact.geometry[1].normal,
+            "oversized normal views lost their shared mip fallback or pinned the original");
+    D3D11_SHADER_RESOURCE_VIEW_DESC mipView{};
+    compact.geometry[0].normal->GetDesc(&mipView);
+    constexpr unsigned normalBytes = (128 * 128 * 4 - 1) / 3 * 4;
+    Require(mipView.Texture2D.MipLevels == 8 && mipView.Texture2D.MostDetailedMip == 0 &&
+                compact.retainedBytes == 72 + 6 + 64 * 64 * 4 + normalBytes,
+            "compact normal mip range or shared resource charge changed");
+
+    // A simplified wall can keep a small normal chain before optional scenery fills the budget.
+    auto facade = mapped;
+    facade.structure = true;
+    facade.owner = 1;
+    facade.diffuse = draw.normal;
+    auto largeProp = MakeDraw(device);
+    largeProp.vertices = MakeBuffer(device, 1006 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    Snapshot neighborhood;
+    neighborhood.geometry = {facade, largeProp};
+    RetainWithinBudget(neighborhood, settings);
+    Require(neighborhood.geometry.size() == 1 && neighborhood.geometry.front().structure &&
+                neighborhood.geometry.front().diffuse != facade.diffuse &&
+                neighborhood.geometry.front().normal && neighborhood.geometry.front().normal != facade.normal &&
+                !neighborhood.omittedNormalMaps && neighborhood.retainedBytes <= 1024 * 1024,
+            "optional scenery displaced the simplified facade's bounded normal allocation");
+    neighborhood.geometry.front().normal->GetDesc(&mipView);
+    Require(mipView.Texture2D.MipLevels == 6, "facade normal exceeded its share of the scenery budget");
 
     draw.windowCandidate = true;
     Snapshot glass;
@@ -766,6 +809,164 @@ ComPtr<ID3D11Texture2D> MakeBuildingMipTexture(ID3D11Device& device)
     return texture;
 }
 
+// Exercise sight-line priorities through production retention, including a rotated mounted opening.
+void CheckWindowMaterialPriority(ID3D11Device& device)
+{
+    Config settings;
+    settings.maxRetainedMiB = 1;
+    settings.maxDraws = 12;
+    Mat4 world = Mat4::Identity();
+    world.m[0][0] = world.m[1][1] = 0;
+    world.m[0][1] = -1;
+    world.m[1][0] = 1;
+    world.m[0][3] = 800;
+    world.m[1][3] = -300;
+    Snapshot source;
+    source.origin = Transform(world, {0, 100, 0});
+    source.doors = {{1, 2, 3, 4, 20, {}}, {5, 6, 7, 4, 10, source.origin}};
+    source.shells = {{10, Transform(world, {}), 200,
+                      MakeHostVolume(world, {-100, -100, -100}, {100, 100, 100}, 0)}};
+    auto shell = MakeDraw(device);
+    shell.structure = true;
+    shell.owner = 10;
+    shell.center = Transform(world, {});
+    auto window = MakeDraw(device);
+    window.windowCandidate = true;
+    window.owner = 11;
+    window.glazingHost = shell.owner;
+    window.center = Transform(world, {0, 100, 0});
+    auto rear = MakeDraw(device);
+    rear.center = Transform(world, {0, -300, 0});
+    auto side = MakeDraw(device);
+    side.center = Transform(world, {350, 120, 0});
+    auto front = MakeDraw(device);
+    front.center = Transform(world, {0, 300, 0});
+    for (auto* surface : {&rear, &side, &front})
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = 384;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> texture;
+        RequireD3D(device.CreateTexture2D(&desc, nullptr, &texture));
+        RequireD3D(device.CreateShaderResourceView(texture.Get(), nullptr, &surface->normal));
+    }
+    source.geometry = {window, shell, rear, side, front};
+    auto direct = source;
+    RetainWithinBudget(direct, settings);
+    Require(direct.geometry.size() == 5 && direct.geometry[2].vertices == rear.vertices &&
+                direct.geometry[3].vertices == side.vertices && direct.geometry[4].normal == front.normal &&
+                direct.omittedNormalMaps == 2 && direct.retainedBytes <= 1024 * 1024,
+            "direct window view lost material priority or changed caster geometry");
+    auto oblique = source;
+    oblique.geometry.pop_back();
+    RetainWithinBudget(oblique, settings);
+    Require(oblique.geometry.size() == 4 && oblique.geometry.back().normal == side.normal,
+            "oblique view did not outrank a surface behind the window");
+    auto opposite = source;
+    window.center = Transform(world, {0, -100, 0});
+    opposite.geometry.push_back(window);
+    RetainWithinBudget(opposite, settings);
+    Require(opposite.geometry.size() == 6 && opposite.geometry[3].normal == rear.normal,
+            "a second opening on the opposite wall did not receive equal priority");
+    auto uncertain = source;
+    uncertain.doors.clear();
+    RetainWithinBudget(uncertain, settings);
+    Require(uncertain.geometry.size() == 5 && uncertain.geometry[2].normal == rear.normal,
+            "missing entrance evidence changed capture order");
+
+    // Both walls need the same oversized texture. Only the directly visible one needs a sharper copy.
+    const auto bricks = MakeBuildingMipTexture(device);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_BC1_UNORM_SRGB;
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    view.Texture2D = {0, 12};
+    RequireD3D(device.CreateShaderResourceView(bricks.Get(), &view, front.diffuse.ReleaseAndGetAddressOf()));
+    rear.diffuse = front.diffuse;
+    rear.structure = front.structure = true;
+    rear.owner = 30;
+    front.owner = 40;
+    rear.normal.Reset();
+    front.normal.Reset();
+    source.geometry = {source.geometry.front(), shell, rear, front, front};
+    auto crowded = source;
+    RetainWithinBudget(source, settings);
+    const auto backWall = std::ranges::find(source.geometry, rear.owner, &Draw::owner);
+    const auto frontWall = std::ranges::find(source.geometry, front.owner, &Draw::owner);
+    Require(source.geometry.size() == 5 && backWall != source.geometry.end() && frontWall != source.geometry.end() &&
+                backWall->diffuse != frontWall->diffuse && source.retainedBytes <= 1024 * 1024 &&
+                std::ranges::count_if(source.geometry, [&](const Draw& draw)
+                { return draw.diffuse == frontWall->diffuse; }) == 2,
+            "direct walls did not share an affordable upgrade independently of the rear wall");
+    frontWall->diffuse->GetDesc(&view);
+    Require(view.Texture2D.MipLevels == 10, "direct wall did not retain authored 512-pixel detail");
+    backWall->diffuse->GetDesc(&view);
+    Require(view.Texture2D.MipLevels == 8, "rear wall lost its 128-pixel fallback");
+
+    // Exceed the entire budget with the source allocation, then fill most remaining bytes.
+    settings.maxRetainedMiB = 8;
+    D3D11_TEXTURE2D_DESC largeDesc{};
+    largeDesc.Width = largeDesc.Height = 4096;
+    largeDesc.MipLevels = 13;
+    largeDesc.ArraySize = largeDesc.SampleDesc.Count = 1;
+    largeDesc.Format = DXGI_FORMAT_BC1_UNORM_SRGB;
+    largeDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> largeTexture;
+    ComPtr<ID3D11ShaderResourceView> largeView;
+    RequireD3D(device.CreateTexture2D(&largeDesc, nullptr, &largeTexture));
+    RequireD3D(device.CreateShaderResourceView(largeTexture.Get(), nullptr, &largeView));
+    for (auto& draw : crowded.geometry)
+    {
+        if (draw.owner == front.owner || draw.owner == rear.owner)
+        {
+            draw.diffuse = largeView;
+        }
+    }
+    auto prop = MakeDraw(device);
+    prop.vertices = MakeBuffer(device, 8 * 1024 * 1024 - 112 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    crowded.geometry.push_back(prop);
+    RetainWithinBudget(crowded, settings);
+    const auto visible = std::ranges::find(crowded.geometry, front.owner, &Draw::owner);
+    Require(crowded.geometry.size() == 6 && visible != crowded.geometry.end() &&
+                crowded.retainedBytes <= 8 * 1024 * 1024,
+            "early material upgrades exceeded their share or displaced affordable scenery");
+    visible->diffuse->GetDesc(&view);
+    Require(view.Texture2D.MipLevels == 9, "optional scenery consumed the direct-view material allowance");
+
+    // A broad host mesh and an independently owned balcony can both sit behind the glazing plane.
+    settings.maxRetainedMiB = 36;
+    largeDesc.Width = largeDesc.Height = 8192;
+    largeDesc.MipLevels = 14;
+    RequireD3D(device.CreateTexture2D(&largeDesc, nullptr, largeTexture.ReleaseAndGetAddressOf()));
+    RequireD3D(device.CreateShaderResourceView(largeTexture.Get(), nullptr, shell.diffuse.ReleaseAndGetAddressOf()));
+    shell.normal = largeView;
+    shell.center = Transform(world, {0, -80, 0});
+    auto balcony = shell;
+    balcony.owner = 50;
+    balcony.center = Transform(world, {95, 90, 0});
+    rear.diffuse = shell.diffuse;
+    Snapshot close;
+    close.origin = source.origin;
+    close.doors = source.doors;
+    close.shells = source.shells;
+    window.center = close.origin;
+    close.geometry = {window, rear, balcony, shell};
+    RetainWithinBudget(close, settings);
+    const auto host = std::ranges::find(close.geometry, shell.owner, &Draw::owner);
+    const auto rail = std::ranges::find(close.geometry, balcony.owner, &Draw::owner);
+    const auto background = std::ranges::find(close.geometry, rear.owner, &Draw::owner);
+    Require(close.geometry.size() == 4 && host != close.geometry.end() && rail != close.geometry.end() &&
+                background != close.geometry.end() && close.retainedBytes <= 36 * 1024 * 1024 &&
+                host->diffuse == rail->diffuse && host->diffuse != background->diffuse &&
+                host->normal && host->normal == rail->normal,
+            "nearby structures lost shared detail or exceeded the capture budget");
+    host->diffuse->GetDesc(&view);
+    Require(view.Texture2D.MipLevels == 12, "nearby masonry lost its 2048-pixel authored diffuse chain");
+    host->normal->GetDesc(&view);
+    Require(view.Texture2D.MipLevels == 11, "nearby masonry lost its 1024-pixel authored normal chain");
+}
+
 // Render budgeted terrain, windows, and simplified building surfaces with the exterior shader.
 void CheckLowDetailBuildings(RenderDevice& gpu, const Config& settings)
 {
@@ -851,7 +1052,7 @@ void CheckLowDetailBuildings(RenderDevice& gpu, const Config& settings)
                 snapshot.geometry[1].diffuse == terrain.diffuse,
             "building simplification altered the terrain or window material");
     Require(lower.vertices == wall.vertices && lower.indices == wall.indices && lower.surface.x == wall.surface.x &&
-                !lower.normal && !lower.normalLease && lower.textureLeases.empty() && lower.diffuseSRGB &&
+                lower.normal == window.normal && lower.normalLease && lower.textureLeases.empty() && lower.diffuseSRGB &&
                 lower.diffuse == upper.diffuse && lower.diffuse != wall.diffuse && solid.diffuse != roof.diffuse,
             "simplified structures changed the geometry, pinned source textures, or failed to share coarse mips");
     D3D11_SHADER_RESOURCE_VIEW_DESC reducedView{};
@@ -1867,7 +2068,6 @@ void CheckMappingDiagnosticReuse(RenderDevice& gpu)
 void CheckWindowMapping(RenderDevice& gpu)
 {
     Config settings;
-    settings.maxPanes = 1;
     settings.autoApertures = 0;
     ApertureProfile glass;
     glass.texture = "textures/test/window.dds";
@@ -2443,7 +2643,6 @@ void CheckAutomaticWindowMapping(ID3D11Device& device)
 void CheckLargeWindowMapping(RenderDevice& gpu)
 {
     Config settings;
-    settings.maxPanes = 1;
     settings.autoApertures = 0;
     ApertureProfile glass;
     glass.texture = "textures/test/window.dds";
@@ -2849,6 +3048,7 @@ int main(int argc, char** argv)
         RequireD3D(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                      &device, nullptr, nullptr));
         CheckRetention(*device.Get());
+        CheckWindowMaterialPriority(*device.Get());
         CheckTerrainAndStructureRetention(*device.Get());
         CheckAttachedFacadeRetention(*device.Get());
         CheckDistantObjectBlockRetention(*device.Get());

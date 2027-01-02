@@ -463,7 +463,6 @@ void Scene::UpdateInterior(RE::PlayerCharacter& player, RE::TESObjectCELL& cell,
         }
     }
     auto next = BuildFrame(cell, facade);
-    next->playerPosition = ToVector(player.GetPosition());
     if (!next->environment.current)
     {
         Status("exterior weather unavailable; original windows retained");

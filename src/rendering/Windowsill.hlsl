@@ -1058,6 +1058,11 @@ float4 GlassPS(Varying input) : SV_TARGET
     float coverage = ApertureCoverage(input.uv, uvDx, uvDy, diffuse.rgb, input.world);
     float aperture = coverage * visibility;
     clip(aperture - apertureCutoff);
+    // Count surviving samples without blending stale scenery into the room.
+    if (StainedGlass.z > 0)
+    {
+        return 0;
+    }
     if (Quality.x == 1)
     {
         return float4(float3(0, aperture, 0), aperture);

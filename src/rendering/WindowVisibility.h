@@ -1,41 +1,43 @@
-// Select in-view window surfaces, with an optional explicit rendering budget.
+// Find panes that can contribute to the current eye and bound their exterior samples.
 #pragma once
-#include "core/PortalMath.h"
-#include <algorithm>
-#include <span>
-#include <vector>
+#include "rendering/ProjectionPolicy.h"
+#include "rendering/WindowRenderBounds.h"
+#include <optional>
 
 namespace ws
 {
-// Select eligible surfaces from the union of the active views before applying the pane limit.
-template <class Window>
-std::vector<const Window*> SelectVisibleWindows(std::span<const Window> windows, const Mat4& view,
-                                               Vec3 playerPosition, float paneRange, unsigned maxPanes,
-                                               const Mat4* secondView = nullptr)
+class WindowVisibility
 {
-    const SphereFrustum frustum(view);
-    const SphereFrustum secondFrustum(secondView ? *secondView : view);
-    const float rangeSquared = paneRange * paneRange;
-    std::vector<const Window*> visible;
-    for (const auto& window : windows)
+  public:
+    // Keep the eye's jitter and use conventional depth to clip projected bounds at the near plane.
+    WindowVisibility(const Mat4& projection, Vec3 origin, unsigned width, unsigned height, float padding,
+                     bool reversedDepth = false)
+        : view(reversedDepth ? ConventionalViewDepth(projection) : projection), frustum(view), origin(origin),
+          width(width), height(height), padding(padding)
     {
-        if (Distance2(window.pane.center, playerPosition) <= rangeSquared &&
-            (frustum.Visible(window.pane.center, window.pane.radius) ||
-             (secondView && secondFrustum.Visible(window.pane.center, window.pane.radius))))
+    }
+
+    // Reject only panes that cannot contribute a pixel to this eye.
+    std::optional<WindowRenderRect> Bounds(Vec3 center, float radius, Vec3 normal, WindowPaneSize size) const
+    {
+        const auto relative = center - origin;
+        if (!frustum.Visible(relative, radius + .01f))
         {
-            visible.push_back(&window);
+            return std::nullopt;
         }
+        const auto bounds = ProjectWindowBounds(view, relative, normal, size, width, height, padding);
+        if (bounds.left >= bounds.right || bounds.top >= bounds.bottom)
+        {
+            return std::nullopt;
+        }
+        return bounds;
     }
-    if (maxPanes && visible.size() > maxPanes)
-    {
-        std::stable_sort(visible.begin(), visible.end(),
-                         [&](const Window* first, const Window* second)
-                         {
-                             return Distance2(first->pane.center, playerPosition) <
-                                    Distance2(second->pane.center, playerPosition);
-                         });
-        visible.resize(maxPanes);
-    }
-    return visible;
-}
+
+  private:
+    Mat4 view;
+    SphereFrustum frustum;
+    Vec3 origin;
+    unsigned width, height;
+    float padding;
+};
 } // namespace ws

@@ -76,13 +76,13 @@ void CheckMenuCoverage(const std::filesystem::path& ini)
 void CheckMenuPresentation()
 {
     std::map<std::string_view, std::string_view> units{
-        {"PaneRange", " units"}, {"CaptureRadius", " units"}, {"DoorRadius", " units"},
+        {"CaptureRadius", " units"}, {"DoorRadius", " units"},
         {"CaptureSeconds", " s"}, {"YawCorrectionDegrees", " deg"}, {"MaxRetainedMiB", " MiB"},
-        {"GlassDistortionPixels", " px"}, {"MaxDraws", " draws"}, {"MaxPanes", " panes"},
+        {"GlassDistortionPixels", " px"}, {"MaxDraws", " draws"},
         {"Anisotropy", "x"}, {"Brightness", "x"}, {"InteriorScale", "x"},
     };
     std::set<std::string_view> hinted{
-        "ExteriorSampleScale", "CaptureSeconds", "AutoApertures", "IncludeTextures", "DebugView", "MaxPanes",
+        "ExteriorSampleScale", "CaptureSeconds", "AutoApertures", "IncludeTextures", "DebugView",
     };
     const auto check = [&](const auto& settings)
     {
@@ -150,14 +150,14 @@ void CheckRoundTrip()
     {
         std::ofstream ini(files.base);
         ini << "; user configuration\n[Windowsill]\nEnabled=0\nGlassTint=0.42\n"
-               "IncludeTextures= Window, Glass ,\nExcludeTextures=\nPaneRange=999999\n"
+               "IncludeTextures= Window, Glass ,\nExcludeTextures=\nCaptureRadius=999999\n"
                "LinearSceneColor=0.25\nBrightness=nan\n[Other]\nKeep=1\n";
     }
     SettingsStore store;
     store.Load(files.base);
     const auto initial = store.Read();
     Require(initial.current == initial.saved && !initial.compareGlass, "initial menu state differed from startup");
-    Require(initial.current->paneRange == 20000 && initial.current->brightness == 1 &&
+    Require(initial.current->captureRadius == 50000 && initial.current->brightness == 1 &&
                 initial.current->linearSceneColor && initial.current->glass.tint == 0.42f,
             "base INI values were not loaded and validated");
     Require(initial.current->include == TextureTerms{"window", "glass"} && initial.current->exclude.empty(),
@@ -192,7 +192,7 @@ void CheckRoundTrip()
     const auto preview = store.Read();
     Require(preview.EffectiveGlass() == initial.saved->glass && *preview.current == edited,
             "comparison did not keep the original view while retaining edits");
-    Require(initial.current->paneRange == 20000 && !std::filesystem::exists(files.user),
+    Require(initial.current->captureRadius == 50000 && !std::filesystem::exists(files.user),
             "a live edit modified the previous snapshot or wrote to disk before Save");
 
     Require(store.Save(), "save failed");
@@ -219,7 +219,7 @@ void CheckPageResets()
                                   "IncludeTextures=glass,window\nDiagnostics=1\nGlassTint=0.42\n";
     {
         std::ofstream ini(files.base);
-        ini << "[Windowsill]\nPaneRange=3500\nCaptureRadius=10000\nExcludeTextures=decoration\n";
+        ini << "[Windowsill]\nCaptureRadius=10000\nExcludeTextures=decoration\n";
         std::ofstream user(files.user);
         user << overrides;
     }
@@ -291,31 +291,24 @@ void CheckPageResets()
             "a page reset ignored the latest save or overwrote a later edit on another page");
 }
 
-// Keep unlimited panes as the shipped default and preserve explicit limits through load/save.
-void CheckPaneLimit(const std::filesystem::path& shippedIni)
+// Ignore obsolete distance and count settings in both INIs, including after saving.
+void CheckObsoletePaneLimits()
 {
-    Require(LiveSettings{}.maxPanes == 0, "default settings limited visible glass surfaces");
-    SettingsStore shipped;
-    shipped.Load(shippedIni);
-    Require(shipped.Read().current->maxPanes == 0, "the shipped INI limited visible glass surfaces");
-
-    const SettingsFiles files("pane-limit");
+    const SettingsFiles files("obsolete-pane-limits");
     {
         std::ofstream ini(files.base);
-        ini << "[Windowsill]\nMaxPanes=96\n";
+        ini << "[Windowsill]\nMaxPanes=96\nPaneRange=5000\n";
+        std::ofstream user(files.user);
+        user << "[Windowsill]\nMaxPanes=1\nPaneRange=256\nBrightness=1.5\n";
     }
     SettingsStore store;
     store.Load(files.base);
-    Require(store.Read().current->maxPanes == 96, "an existing explicit pane budget was discarded");
-    for (unsigned limit : {0u, 12u, 0u})
-    {
-        auto edited = *store.Read().current;
-        edited.maxPanes = limit;
-        store.Publish(edited, false);
-        Require(store.Read().current->maxPanes == limit && store.Save(), "pane limit was clamped or could not be saved");
-        store.Load(files.base);
-        Require(store.Read().current->maxPanes == limit, "pane limit did not survive restart");
-    }
+    LiveSettings expected;
+    expected.brightness = 1.5f;
+    Require(*store.Read().current == expected && store.Save(), "legacy limits interfered with active settings");
+    SettingsStore restarted;
+    restarted.Load(files.base);
+    Require(*restarted.Read().current == expected, "saving settings reactivated an obsolete window limit");
 }
 
 // Verify edits remain active after a save failure and can be saved on retry.
@@ -496,7 +489,7 @@ int main(int argc, char** argv)
                       {"per-control tooltip order and fallback", CheckMenuHelpOrder},
                       {"live edits and restart persistence", CheckRoundTrip},
                       {"per-page reset to saved values", CheckPageResets},
-                      {"unlimited and explicit pane limits", [&] { CheckPaneLimit(argv[1]); }},
+                      {"ignore obsolete pane limits", CheckObsoletePaneLimits},
                       {"save error and retry", CheckFailedSave},
                       {"live capture and discovery changes", CheckCaptureChanges},
                       {"live master switch and restart persistence", CheckEnabledToggle},
