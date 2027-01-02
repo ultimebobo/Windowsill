@@ -1,4 +1,4 @@
-// Estimate exterior sight lines for texture budgeting without culling geometry or shadow casters.
+// Estimate exterior sight lines for scenery retention and texture budgeting.
 #pragma once
 #include "scene/BuildingFacade.h"
 #include <algorithm>
@@ -86,22 +86,19 @@ class WindowMaterialPriority
         return host && owner == host;
     }
 
-    // Include separately owned rails and masonry within roughly one person's height of the glass.
-    bool NearOpening(Vec3 center, float radius) const
+    // Measure the gap to the nearest pane in world units, including oblique and elevated views.
+    float OpeningDistance(Vec3 center, float radius) const
     {
-        if (!std::isfinite(radius) || radius < 0)
+        if (!std::isfinite(radius) || radius < 0 || openings.empty())
         {
-            return false;
+            return infinity;
         }
-        const float reach = radius + 128.f;
+        float squared = infinity;
         for (const auto opening : openings)
         {
-            if (Distance2(center, opening) <= reach * reach)
-            {
-                return true;
-            }
+            squared = std::min(squared, Distance2(center, opening));
         }
-        return false;
+        return std::max(std::sqrt(squared) - radius, 0.f);
     }
 
     // Prefer head-on views, then oblique views. No vertical cut excludes upper floors or terrain.

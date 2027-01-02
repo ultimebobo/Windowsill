@@ -464,6 +464,63 @@ void CheckDistantObjectBlockRetention(ID3D11Device& device)
             "the draw limit split a distant object block");
 }
 
+// Never expose a bare distant card when a packed atlas or its camera-facing transform is unavailable.
+void CheckDistantSurfaceRetention(ID3D11Device& device)
+{
+    Config settings;
+    settings.maxRetainedMiB = 1;
+    auto panel = MakeDraw(device);
+    panel.distant = panel.objectLODProxy = true;
+    panel.objectLODGroup = 1;
+    auto independent = MakeDraw(device);
+    independent.distant = true;
+    for (const unsigned levels : {1u, 11u})
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = 1024;
+        desc.MipLevels = levels;
+        desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> texture;
+        RequireD3D(device.CreateTexture2D(&desc, nullptr, &texture));
+        auto atlas = panel;
+        RequireD3D(device.CreateShaderResourceView(texture.Get(), nullptr, atlas.diffuse.ReleaseAndGetAddressOf()));
+        Snapshot tight;
+        tight.geometry = {panel, atlas, independent};
+        auto roomy = tight;
+        RetainWithinBudget(tight, settings);
+        Require(tight.geometry.size() == 1 && tight.geometry.front().vertices == independent.vertices &&
+                    tight.retainedBytes == 72 + 6 + 64 * 64 * 4,
+                "distant block retained a flat substitute, blurred atlas or orphaned panel");
+        auto generous = settings;
+        generous.maxRetainedMiB = 8;
+        RetainWithinBudget(roomy, generous);
+        Require(roomy.geometry.size() == 3 && std::ranges::contains(roomy.geometry, atlas.diffuse, &Draw::diffuse),
+                "an affordable atlas was lost or replaced during the skyline reservation");
+    }
+
+    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+    auto missingUV = panel;
+    missingUV.hasUV = false;
+    auto cloud = independent;
+    cloud.shaderFlags = static_cast<std::uint64_t>(Flag::kCloudLOD);
+    auto fixedCard = independent;
+    fixedCard.shaderFlags = static_cast<std::uint64_t>(Flag::kBillboard);
+    auto facing = fixedCard;
+    facing.billboards.push_back({Mat4::Identity(), 1});
+    auto animated = fixedCard;
+    auto motion = std::make_shared<ObjectMotion>();
+    motion->nodes.push_back({Mat4::Identity(), {}, ~0u, 3});
+    animated.motion = motion;
+    Snapshot mixed;
+    mixed.geometry = {panel, missingUV, cloud, fixedCard, facing, animated};
+    RetainWithinBudget(mixed, settings);
+    Require(mixed.geometry.size() == 2 && !mixed.geometry.front().billboards.empty() &&
+                mixed.geometry.back().motion == motion,
+            "distant selection exposed an unsupported sheet or dropped a working billboard");
+}
+
 // Check the production budgeting coroutine yields before processing a large candidate set.
 void CheckIncrementalRetention(ID3D11Device& device)
 {
@@ -853,6 +910,74 @@ void CheckWindowMaterialPriority(ID3D11Device& device)
         RequireD3D(device.CreateShaderResourceView(texture.Get(), nullptr, &surface->normal));
     }
     source.geometry = {window, shell, rear, side, front};
+    // A close multi-part structure must survive even when the outdoor camera favored another wall.
+    auto limited = settings;
+    limited.maxDraws = 4;
+    auto canopy = front;
+    canopy.owner = 30;
+    canopy.structure = true;
+    canopy.radius = 90;
+    auto post = canopy;
+    post.center = Transform(world, {0, 700, 0});
+    post.radius = 12;
+    auto backgroundWall = rear;
+    backgroundWall.owner = 40;
+    backgroundWall.structure = true;
+    auto tight = source;
+    tight.geometry = {window, backgroundWall, shell, post, canopy};
+    RetainWithinBudget(tight, limited);
+    Require(tight.geometry.size() == 4 &&
+                std::ranges::count(tight.geometry, canopy.owner, &Draw::owner) == 2 &&
+                std::ranges::contains(tight.geometry, window.owner, &Draw::owner) &&
+                std::ranges::contains(tight.geometry, shell.owner, &Draw::owner),
+            "background scenery displaced a structure at the glass or its supporting window");
+
+    // Smaller stationary pieces can be captured as details instead of building groups.
+    canopy.structure = false;
+    canopy.facadeDetail = true;
+    canopy.center = Transform(world, {0, 500, 0});
+    limited.maxDraws = 3;
+    tight = source;
+    tight.geometry = {window, shell, backgroundWall, canopy};
+    RetainWithinBudget(tight, limited);
+    Require(tight.geometry.size() == 3 && std::ranges::contains(tight.geometry, canopy.owner, &Draw::owner),
+            "a stationary foreground detail lost its slot to the background");
+
+    // A side corner, furniture and foliage should beat a farther wall, clutter and skyline.
+    auto corner = post;
+    corner.owner = 51;
+    corner.center = Transform(world, {-590, 150, 0});
+    auto chair = MakeDraw(device);
+    chair.owner = 52;
+    chair.center = Transform(world, {10, 300, -70});
+    auto plant = MakeDraw(device);
+    plant.owner = 53;
+    plant.alphaBlend = true;
+    plant.center = Transform(world, {20, 200, -50});
+    auto farProp = chair;
+    farProp.owner = 54;
+    farProp.center = Transform(world, {0, 980, 0});
+    auto skyline = farProp;
+    skyline.distant = true;
+    backgroundWall.center = Transform(world, {0, 900, 0});
+    tight = source;
+    tight.geometry = {skyline, window, shell, backgroundWall, corner, farProp, chair, plant};
+    limited.maxDraws = 5;
+    RetainWithinBudget(tight, limited);
+    Require(tight.geometry.size() == 5 && tight.geometry[2].owner == corner.owner &&
+                tight.geometry[3].owner == chair.owner && tight.geometry[4].owner == plant.owner,
+            "distant scenery displaced nearby objects or changed their submission order");
+
+    // Byte pressure must favor the nearest object even when both fit the foreground range.
+    tight = source;
+    chair.vertices = MakeBuffer(device, 600 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    plant.vertices = MakeBuffer(device, 600 * 1024, D3D11_BIND_VERTEX_BUFFER);
+    tight.geometry = {window, shell, chair, plant};
+    RetainWithinBudget(tight, limited);
+    Require(tight.geometry.size() == 3 && tight.geometry.back().owner == plant.owner &&
+                tight.retainedBytes <= 1024 * 1024,
+            "an earlier, farther prop consumed the memory needed for nearby foliage");
+
     auto direct = source;
     RetainWithinBudget(direct, settings);
     Require(direct.geometry.size() == 5 && direct.geometry[2].vertices == rear.vertices &&
@@ -883,6 +1008,18 @@ void CheckWindowMaterialPriority(ID3D11Device& device)
     view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     view.Texture2D = {0, 12};
     RequireD3D(device.CreateShaderResourceView(bricks.Get(), &view, front.diffuse.ReleaseAndGetAddressOf()));
+    // The full foliage texture fits alone. Its authored mips leave room for the chair as well.
+    limited.maxRetainedMiB = 3;
+    plant.diffuse = front.diffuse;
+    plant.vertices = front.vertices;
+    tight = source;
+    tight.geometry = {window, shell, chair, plant};
+    RetainWithinBudget(tight, limited);
+    Require(tight.geometry.size() == 4 && tight.geometry.back().alphaBlend &&
+                tight.geometry.back().diffuse && tight.geometry.back().diffuse != plant.diffuse &&
+                tight.retainedBytes <= 3 * 1024 * 1024,
+            "a full foliage texture displaced nearby geometry or lost its alpha material");
+
     rear.diffuse = front.diffuse;
     rear.structure = front.structure = true;
     rear.owner = 30;
@@ -924,6 +1061,8 @@ void CheckWindowMaterialPriority(ID3D11Device& device)
         }
     }
     auto prop = MakeDraw(device);
+    // Keep this optional load outside the immediate window surroundings.
+    prop.center = Transform(world, {0, 2500, 0});
     prop.vertices = MakeBuffer(device, 8 * 1024 * 1024 - 112 * 1024, D3D11_BIND_VERTEX_BUFFER);
     crowded.geometry.push_back(prop);
     RetainWithinBudget(crowded, settings);
@@ -965,6 +1104,35 @@ void CheckWindowMaterialPriority(ID3D11Device& device)
     Require(view.Texture2D.MipLevels == 12, "nearby masonry lost its 2048-pixel authored diffuse chain");
     host->normal->GetDesc(&view);
     Require(view.Texture2D.MipLevels == 11, "nearby masonry lost its 1024-pixel authored normal chain");
+
+    // An elevated roof can be a separate structure or a small detail with an alpha cutout.
+    // A distant wall must not take its material allowance even if it is captured first.
+    for (const bool structure : {false, true})
+    {
+        Snapshot terrace;
+        terrace.origin = source.origin;
+        terrace.doors = source.doors;
+        terrace.shells = source.shells;
+        auto roof = balcony;
+        roof.structure = structure;
+        roof.facadeDetail = !structure;
+        roof.surface.x = .5f;
+        roof.center = Transform(world, {0, 340, 220});
+        roof.radius = 110;
+        auto distantWall = backgroundWall;
+        distantWall.center = Transform(world, {0, 3000, 0});
+        distantWall.vertices = MakeBuffer(device, 35 * 1024 * 1024, D3D11_BIND_VERTEX_BUFFER);
+        terrace.geometry = {window, source.geometry[1], distantWall, roof};
+        RetainWithinBudget(terrace, settings);
+        const auto retainedRoof = std::ranges::find(terrace.geometry, roof.owner, &Draw::owner);
+        Require(retainedRoof != terrace.geometry.end() && retainedRoof->diffuse && retainedRoof->normal &&
+                    retainedRoof->surface.x == roof.surface.x && terrace.retainedBytes <= 36 * 1024 * 1024,
+                "foreground roof lost its material, cutout or budget limit");
+        retainedRoof->diffuse->GetDesc(&view);
+        Require(view.Texture2D.MipLevels == 12, "distant geometry displaced the roof's 2048-pixel texture");
+        retainedRoof->normal->GetDesc(&view);
+        Require(view.Texture2D.MipLevels == 11, "foreground roof lost its 1024-pixel normal map");
+    }
 }
 
 // Render budgeted terrain, windows, and simplified building surfaces with the exterior shader.
@@ -3052,6 +3220,7 @@ int main(int argc, char** argv)
         CheckTerrainAndStructureRetention(*device.Get());
         CheckAttachedFacadeRetention(*device.Get());
         CheckDistantObjectBlockRetention(*device.Get());
+        CheckDistantSurfaceRetention(*device.Get());
         CheckIncrementalRetention(*device.Get());
         CheckPaneCaptureReuse(*device.Get());
         CheckCancelledPaneRetirement(*device.Get());

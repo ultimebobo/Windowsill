@@ -15,3 +15,7 @@ Never hardcode a result for a particular input. Derive production behavior from 
 ## Non-regression tests
 
 Always add non-regression tests to make sure each new specification is met.
+
+## Task completion
+
+At the end of every task, including documentation and rules changes, rebuild the installable Windowsill mod ZIP in `dist`. Run `./Build.ps1 -DependenciesRoot <installed-dependency-path>` after the final edits and verify that the package checks pass. A DLL build alone is insufficient. Report the rebuilt ZIP path or explain what blocked packaging or validation.

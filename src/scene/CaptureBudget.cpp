@@ -259,9 +259,9 @@ struct StructureMaterials
     {
     }
 
-    // Spend spare bytes on sharper opaque surfaces without changing cutout coverage or shadow silhouettes.
+    // Reuse authored mip levels, including their alpha, for surfaces near the glass.
     void Sharpen(Draw& draw, const Draw& original, Budget& budget, Snapshot& snapshot, std::uint64_t limit,
-                 unsigned maxDimension = 512)
+                 unsigned maxDimension = 512, unsigned minimumDimension = 129)
     {
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         original.diffuse->GetDesc(&view);
@@ -278,8 +278,8 @@ struct StructureMaterials
         {
             return;
         }
-        auto replacement = CopyCoarseMips(*source.Get(), view, limit - snapshot.retainedBytes, renderer, 129,
-                                          maxDimension);
+        auto replacement = CopyCoarseMips(*source.Get(), view, limit - snapshot.retainedBytes, renderer,
+                                          minimumDimension, maxDimension);
         if (!replacement)
         {
             return;
@@ -293,11 +293,13 @@ struct StructureMaterials
         draw.diffuseSRGB = original.diffuseSRGB;
     }
 
-    // Simplify a building's material while keeping the mesh, transforms and cutout settings.
+    // Keep the original mesh, transforms and cutout settings when reducing scenery materials.
     std::optional<Draw> Reduce(const Draw& draw, Budget& budget, std::uint64_t availableBytes)
     {
-        if (!(draw.structure || draw.objectLODGroup || draw.landscape) || draw.windowCandidate || draw.water ||
-            draw.alphaBlend || draw.decal || !draw.diffuse)
+        // A whole object atlas cannot be reduced like a single wall texture.
+        if (draw.objectLODGroup || draw.objectLODProxy || (draw.distant && !draw.landscape) ||
+            draw.windowCandidate || draw.water || draw.decal || !draw.diffuse || draw.effect.x != 0 ||
+            (draw.alphaBlend && (draw.structure || draw.landscape)))
         {
             return {};
         }
@@ -326,7 +328,8 @@ struct StructureMaterials
         }
         else
         {
-            diffuse = CopyCoarseMips(*source.Get(), desc, textureBytes, renderer);
+            const bool prop = !draw.structure && !draw.landscape;
+            diffuse = CopyCoarseMips(*source.Get(), desc, textureBytes, renderer, 1, prop ? 512 : 128);
             if (diffuse)
             {
                 coarse.Get().emplace(key, diffuse);
@@ -335,7 +338,8 @@ struct StructureMaterials
         const bool useNeutral = !diffuse;
         if (useNeutral)
         {
-            if (draw.surface.x >= 0)
+            // Small details need authored color. Only broad scenery can use a neutral silhouette.
+            if (draw.distant || draw.surface.x >= 0 || !(draw.structure || draw.landscape))
             {
                 return {};
             }
@@ -445,12 +449,38 @@ struct SceneryNormals
 struct SceneryGroup
 {
     std::vector<std::size_t> surfaces;
+    float openingDistance{std::numeric_limits<float>::infinity()};
     bool retained{};
 };
+
+// Reject distant sheets that need a native shader pass or lack a usable texture or facing transform.
+bool CanRenderDistantSurface(const Draw& draw)
+{
+    if (draw.water || (!draw.distant && !draw.objectLODProxy && !draw.objectLODGroup))
+    {
+        return true;
+    }
+    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+    if (!draw.diffuse || !draw.hasUV || (draw.shaderFlags & static_cast<std::uint64_t>(Flag::kCloudLOD)))
+    {
+        return false;
+    }
+    if (!(draw.shaderFlags & static_cast<std::uint64_t>(Flag::kBillboard)))
+    {
+        return true;
+    }
+    // Both rigid and animated hierarchies can supply the camera-facing rotation.
+    return std::ranges::any_of(draw.billboards, SupportedBillboard, &BillboardStep::mode) ||
+           (draw.motion && std::ranges::any_of(draw.motion->nodes, SupportedBillboard, &MotionNode::billboard));
+}
 
 // Account for the draw's geometry, textures, and animation before retaining it.
 bool RetainDraw(const Draw& draw, Budget& budget, Snapshot& snapshot, std::uint64_t limit, bool grouped)
 {
+    if (!CanRenderDistantSurface(draw))
+    {
+        return false;
+    }
     profiling::Scope accounting(profiling::Phase::ResourceAccounting);
     const auto diffuse = Resource(draw.diffuse.Get());
     const auto environment = Resource(draw.environment.Get());
@@ -763,16 +793,43 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             }
         }
     }
+    // Rank complete structures and individual props together regardless of outdoor camera order.
+    struct NearbyCandidate
+    {
+        float distance;
+        std::size_t index;
+    };
+    constexpr float foregroundRange = 1024.f;
+    std::vector<NearbyCandidate> nearby;
     // Mounted windows, doors, and their companion meshes depend on the same captured building.
     std::vector<const SceneryGroup*> dependencies(candidates);
     for (std::size_t index = 0; index < candidates; ++index)
     {
         co_await IncrementalTask::Pause{};
         const auto& draw = snapshot.geometry[index];
-        if (draw.structure || draw.landscape || draw.water ||
+        // All openings are known now. One close surface promotes the entire structure.
+        if (draw.structure)
+        {
+            auto& facade = facades.at(draw.owner);
+            if (!draw.distant)
+            {
+                facade.openingDistance = std::min(facade.openingDistance,
+                                                  views.OpeningDistance(draw.center, draw.radius));
+            }
+            continue;
+        }
+        if (draw.landscape || draw.water ||
             (draw.distant && draw.objectLODProxy && !draw.windowCandidate))
         {
             continue;
+        }
+        if (!draw.distant && !draw.windowCandidate && !draw.objectLODGroup && !draw.decal)
+        {
+            const float distance = views.OpeningDistance(draw.center, draw.radius);
+            if (distance <= foregroundRange)
+            {
+                nearby.push_back({distance, index});
+            }
         }
         auto host = draw.glazingHost ? draw.glazingHost : draw.owner;
         if (!draw.glazingHost)
@@ -787,32 +844,53 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             dependencies[index] = &facade->second;
         }
     }
+    for (const auto* facade : facadeOrder)
+    {
+        co_await IncrementalTask::Pause{};
+        if (facade->openingDistance <= foregroundRange)
+        {
+            nearby.push_back({facade->openingDistance, facade->surfaces.front()});
+        }
+    }
+    // Break equal distances by capture order so shared surfaces remain deterministic.
+    co_await SortIncrementally(nearby, [](const NearbyCandidate& left, const NearbyCandidate& right)
+    {
+        return std::tie(left.distance, left.index) < std::tie(right.distance, right.index);
+    });
     // Unassociated scenery can be considered independently of the building groups.
     const auto hasSupport = [&](std::size_t index)
     { return !dependencies[index] || dependencies[index]->retained; };
     using Rank = WindowMaterialPriority::Rank;
     std::array<std::vector<Draw*>, 3> simplifiedFacades;
     std::vector<std::pair<Draw*, std::size_t>> directWalls;
-    std::array<std::vector<std::pair<Draw*, std::size_t>>, 2> foreground;
+    struct ForegroundMaterial
+    {
+        Draw* draw;
+        std::size_t original;
+        float distance;
+        bool adjacentWall;
+    };
+    std::vector<ForegroundMaterial> foreground;
     // Publish a smaller material with the unchanged geometry and retire its full-detail owners.
     const auto keepMaterial = [&](Draw& draw, Draw&& reduced)
     {
-        if (draw.structure && !draw.distant)
+        if (!draw.distant && !draw.landscape)
         {
             const auto rank = views.Classify(draw.center, draw.radius, false);
-            if (draw.normal)
+            const auto distance = views.OpeningDistance(draw.center, draw.radius);
+            const bool adjacentWall = draw.structure && (views.IsHost(draw.owner) || distance <= 128.f);
+            const auto original = structureMaterials.originals.Get().size();
+            if (adjacentWall || (distance <= foregroundRange && (distance <= 128.f || rank != Rank::Behind)))
+            {
+                foreground.push_back({&draw, original, distance, adjacentWall});
+            }
+            if (draw.structure && draw.normal)
             {
                 simplifiedFacades[static_cast<std::size_t>(rank)].push_back(&draw);
             }
-            const bool host = views.IsHost(draw.owner);
-            const bool nearby = host || views.NearOpening(draw.center, draw.radius);
-            if (nearby)
+            if (draw.structure && (adjacentWall || rank == Rank::Direct) && draw.surface.x < 0)
             {
-                foreground[host ? 0 : 1].emplace_back(&draw, structureMaterials.originals.Get().size());
-            }
-            if ((nearby || rank == Rank::Direct) && draw.surface.x < 0)
-            {
-                directWalls.emplace_back(&draw, structureMaterials.originals.Get().size());
+                directWalls.emplace_back(&draw, original);
             }
         }
         structureMaterials.originals.Get().push_back(std::exchange(draw, std::move(reduced)));
@@ -869,8 +947,9 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
         budget.addedTracks.clear();
     };
     const auto foregroundBytes = sceneryBytes / 8;
-    // Try complete facades in capture order, sharing capacity with the other buildings on the first pass.
-    const auto retainFacades = [&](bool shareBudget, bool allowReducedMaterials) -> IncrementalTask
+    enum class FacadePass { Host, SharedFull, SharedReduced, Remaining };
+    // Give foreground groups a fair full-material trial, then let compact geometry use the remaining space.
+    const auto retainFacades = [&](FacadePass pass) -> IncrementalTask
     {
         for (auto* facade : facadeOrder)
         {
@@ -883,26 +962,25 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             {
                 continue;
             }
+            const auto owner = snapshot.geometry[facade->surfaces.front()].owner;
+            if (pass == FacadePass::Host && !views.IsHost(owner))
+            {
+                continue;
+            }
             auto maxBytes = limit;
-            if (shareBudget)
+            if (pass != FacadePass::Remaining)
             {
                 maxBytes = snapshot.retainedBytes + (limit - snapshot.retainedBytes) /
                                (supported.size() - covered.size());
             }
-            // Only restrict full material trials. Geometry can still use the entire allowance.
-            auto fullLimit = maxBytes;
-            if (!foreground[0].empty() || !foreground[1].empty())
+            co_await retainGroup(*facade, maxBytes, false);
+            if (!facade->retained && pass != FacadePass::SharedFull)
             {
-                fullLimit = std::min(maxBytes, std::max(snapshot.retainedBytes, limit - foregroundBytes));
-            }
-            co_await retainGroup(*facade, fullLimit, false);
-            if (!facade->retained && allowReducedMaterials)
-            {
-                co_await retainGroup(*facade, maxBytes, true);
+                co_await retainGroup(*facade, pass == FacadePass::SharedReduced ? maxBytes : limit, true);
             }
         }
     };
-    // Keep baked object LOD materials together within the available skyline capacity.
+    // Preserve each complete object's atlas and cutouts or omit the block. Retry with spare capacity later.
     const auto retainObjectLODs = [&](unsigned maxDraws, std::uint64_t maxBytes) -> IncrementalTask
     {
         for (auto* block : objectLODOrder)
@@ -915,48 +993,68 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             if (!block->retained && block->surfaces.size() <= maxDraws - retained.size())
             {
                 co_await retainGroup(*block, maxBytes, false);
-                if (!block->retained)
-                {
-                    co_await retainGroup(*block, maxBytes, true);
-                }
             }
         }
     };
     // Retain scenery independently of the structure groups, respecting any attachment dependencies.
     const auto retainPass = [&](auto matches, unsigned maxDraws, std::uint64_t maxBytes,
-                                bool simplifyTerrain = false) -> IncrementalTask
+                                bool simplifyMaterials = false, bool byWindowDistance = false) -> IncrementalTask
     {
-        for (size_t index = 0; index < candidates; ++index)
+        const auto count = byWindowDistance ? nearby.size() : candidates;
+        for (size_t position = 0; position < count; ++position)
         {
             co_await IncrementalTask::Pause{};
             if (retained.size() >= maxDraws || snapshot.retainedBytes > maxBytes)
             {
                 break;
             }
+            const auto index = byWindowDistance ? nearby[position].index : position;
             auto& draw = snapshot.geometry[index];
+            if (byWindowDistance && draw.structure && !selected[index])
+            {
+                auto& facade = facades.at(draw.owner);
+                if (facade.surfaces.size() <= maxDraws - retained.size())
+                {
+                    const auto share = (maxBytes - snapshot.retainedBytes) / (supported.size() - covered.size());
+                    co_await retainGroup(facade, snapshot.retainedBytes + share, false);
+                    if (!facade.retained)
+                    {
+                        co_await retainGroup(facade, maxBytes, true);
+                    }
+                }
+                continue;
+            }
             if (selected[index] || draw.structure || draw.objectLODGroup || !matches(draw) || !hasSupport(index))
             {
                 continue;
             }
             if (!draw.skinGroup)
             {
-                if (RetainDraw(draw, budget, snapshot, maxBytes, false))
+                // Try a compact authored texture before one expensive prop crowds out its neighbors.
+                const auto remaining = maxBytes - snapshot.retainedBytes;
+                const bool preferCompact = byWindowDistance && draw.diffuse &&
+                    budget.Cost(Resource(draw.diffuse.Get()).Get()) > remaining / (count - position);
+                if (!preferCompact && RetainDraw(draw, budget, snapshot, maxBytes, false))
                 {
                     keep(index);
                 }
-                else if (simplifyTerrain && draw.landscape)
+                else if (simplifyMaterials && (draw.landscape || byWindowDistance))
                 {
-                    auto reduced = structureMaterials.Reduce(draw, budget, maxBytes - snapshot.retainedBytes);
+                    auto reduced = structureMaterials.Reduce(draw, budget, remaining);
                     if (reduced && RetainDraw(*reduced, budget, snapshot, maxBytes, false))
                     {
                         keepMaterial(draw, std::move(*reduced));
+                        keep(index);
+                    }
+                    else if (preferCompact && RetainDraw(draw, budget, snapshot, maxBytes, false))
+                    {
                         keep(index);
                     }
                 }
                 continue;
             }
             const auto& group = skinGroups.at(draw.skinGroup);
-            if (index != group.front() || group.size() > maxDraws - retained.size())
+            if ((!byWindowDistance && index != group.front()) || group.size() > maxDraws - retained.size())
             {
                 continue;
             }
@@ -980,11 +1078,68 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
             }
         }
     };
+    if (!nearby.empty())
+    {
+        co_await retainFacades(FacadePass::Host);
+        // Mounted glazing becomes eligible only after its supporting shell is retained.
+        co_await retainPass([&](const Draw& draw)
+        {
+            return draw.windowCandidate && !draw.distant &&
+                   views.IsHost(draw.glazingHost ? draw.glazingHost : draw.owner);
+        }, settings.maxDraws, limit);
+        const auto firstNearby = retained.size();
+        co_await retainPass([](const Draw&) { return true; }, settings.maxDraws, limit, true, true);
+        // Keep submission and blending in capture order after deciding which draws fit.
+        std::vector<std::size_t> submission;
+        for (auto position = firstNearby; position < retained.size(); ++position)
+        {
+            co_await IncrementalTask::Pause{};
+            submission.push_back(retained[position]);
+        }
+        co_await SortIncrementally(submission, std::less<>{});
+        for (std::size_t i = 0; i < submission.size(); ++i)
+        {
+            co_await IncrementalTask::Pause{};
+            retained[firstNearby + i] = submission[i];
+        }
+    }
+    // Secure nearby geometry first, then spend the existing material allowance before distant scenery.
+    co_await SortIncrementally(foreground, [](const ForegroundMaterial& left, const ForegroundMaterial& right)
+    {
+        return left.distance < right.distance;
+    });
+    SceneryNormals normals(retirement, renderer);
+    const auto foregroundLimit = std::min(limit, snapshot.retainedBytes + foregroundBytes);
+    const auto colorLimit = foregroundLimit - (foregroundLimit - snapshot.retainedBytes) / 3;
+    for (const auto& entry : foreground)
+    {
+        co_await IncrementalTask::Pause{};
+        // Props can already have a 512-pixel copy. Leave smaller upgrades to the ordinary wall pass.
+        const unsigned minimum = entry.adjacentWall ? 129 : 513;
+        structureMaterials.Sharpen(*entry.draw, structureMaterials.originals.Get()[entry.original],
+                                   budget, snapshot, colorLimit, 2048, minimum);
+    }
+    for (const auto& entry : foreground)
+    {
+        co_await IncrementalTask::Pause{};
+        if (entry.draw->normal)
+        {
+            constexpr std::uint64_t perNormal = 2 * 1024 * 1024;
+            const auto normalLimit = std::min(foregroundLimit, snapshot.retainedBytes + perNormal);
+            normals.Retain(*entry.draw, budget, snapshot, normalLimit, 1024);
+        }
+    }
+    // Reserve skyline capacity from the space left after the immediate surroundings.
+    const auto skylineStart = static_cast<unsigned>(retained.size());
+    const auto skylineBytes = snapshot.retainedBytes;
+    const auto freeDraws = settings.maxDraws - skylineStart;
+    const auto freeBytes = limit - skylineBytes;
     const auto distant = [](const Draw& draw) { return draw.distant; };
     co_await retainPass([](const Draw& draw) { return draw.distant && draw.water; },
-                        std::max(1u, settings.maxDraws / 16), placementBytes + sceneryBytes / 16);
-    const auto skylineDrawLimit = settings.maxDraws / 4;
-    const auto skylineByteLimit = placementBytes + sceneryBytes / 4;
+                        skylineStart + std::min(freeDraws, std::max(1u, freeDraws / 16)),
+                        skylineBytes + freeBytes / 16);
+    const auto skylineDrawLimit = skylineStart + freeDraws / 4;
+    const auto skylineByteLimit = skylineBytes + freeBytes / 4;
     co_await retainPass([](const Draw& draw) { return draw.distant && draw.landscape; },
                         skylineDrawLimit, skylineByteLimit, true);
     co_await retainObjectLODs(skylineDrawLimit, skylineByteLimit);
@@ -998,39 +1153,9 @@ IncrementalTask RetainWithinBudgetIncrementally(Snapshot& snapshot, const Config
         const auto firstDrawLimit = retained.size() + (settings.maxDraws - retained.size()) / 2;
         const auto firstByteLimit = snapshot.retainedBytes + (limit - snapshot.retainedBytes) / 2;
         co_await retainPass(localEssential, static_cast<unsigned>(firstDrawLimit), firstByteLimit, true);
-        co_await retainFacades(true, false);
-        co_await retainFacades(true, true);
-        co_await retainFacades(false, true);
-    }
-    // Fund the host first, then adjacent structures, before additional terrain and clutter.
-    SceneryNormals normals(retirement, renderer);
-    const auto foregroundLimit = std::min(limit, snapshot.retainedBytes + foregroundBytes);
-    const auto colorLimit = foregroundLimit - (foregroundLimit - snapshot.retainedBytes) / 3;
-    for (const auto& group : foreground)
-    {
-        for (const auto& [wall, original] : group)
-        {
-            co_await IncrementalTask::Pause{};
-            if (wall->surface.x < 0)
-            {
-                structureMaterials.Sharpen(*wall, structureMaterials.originals.Get()[original], budget,
-                                           snapshot, colorLimit, 2048);
-            }
-        }
-    }
-    for (const auto& group : foreground)
-    {
-        for (const auto& entry : group)
-        {
-            co_await IncrementalTask::Pause{};
-            auto& wall = *entry.first;
-            if (wall.normal)
-            {
-                constexpr std::uint64_t perNormal = 2 * 1024 * 1024;
-                const auto normalLimit = std::min(foregroundLimit, snapshot.retainedBytes + perNormal);
-                normals.Retain(wall, budget, snapshot, normalLimit, 1024);
-            }
-        }
+        co_await retainFacades(FacadePass::SharedFull);
+        co_await retainFacades(FacadePass::SharedReduced);
+        co_await retainFacades(FacadePass::Remaining);
     }
     co_await retainPass(localEssential, settings.maxDraws, limit, true);
     co_await retainObjectLODs(settings.maxDraws, limit);
